@@ -7,7 +7,7 @@ interface Props {
 }
 
 export default function TagPill({ name, count, href }: Props) {
-  const target = href || `/tag/${encodeURIComponent(name)}`;
+  const target = href || `/search?tag=${encodeURIComponent(name)}`;
   return (
     <Link
       href={target}

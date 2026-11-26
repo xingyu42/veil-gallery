@@ -1,0 +1,182 @@
+name: Search Index Sync
+
+on:
+  schedule:
+    # Incremental Displayable Gallery list sync every 6 hours
+    - cron: "0 */6 * * *"
+    # Full ~159k tags refresh every 24 hours at 03:00 UTC
+    - cron: "0 3 * * *"
+    # Low-rate Gallery Enrichment backfill (<= 80 galleries/hour, >= 3.5s pacing)
+    - cron: "15 * * * *"
+  workflow_dispatch:
+    inputs:
+      job:
+        description: "Sync job to run"
+        type: choice
+        required: true
+        default: "galleries"
+        options:
+          - galleries
+          - tags
+          - enrichment
+          - all
+      galleries_mode:
+        description: "Gallery list sync mode (use baseline for first full dense-tail sync)"
+        type: choice
+        required: true
+        default: "incremental"
+        options:
+          - incremental
+          - baseline
+      enrichment_limit:
+        description: "Optional enrichment batch cap (clamped to max 80)"
+        type: string
+        required: false
+        default: "80"
+
+permissions:
+  contents: read
+
+jobs:
+  migrate:
+    name: Database Migration
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    concurrency:
+      group: search-sync-migrate
+      cancel-in-progress: false
+    env:
+      DATABASE_URL: ${{ secrets.DATABASE_URL }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: "npm"
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Run database migration
+        run: npm run db:migrate
+
+  sync-galleries:
+    name: Sync Galleries
+    needs: migrate
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    if: >-
+      (github.event_name == 'schedule' && github.event.schedule == '0 */6 * * *') ||
+      (github.event_name == 'workflow_dispatch' && (inputs.job == 'galleries' || inputs.job == 'all'))
+    concurrency:
+      group: search-sync-galleries
+      cancel-in-progress: false
+    env:
+      DATABASE_URL: ${{ secrets.DATABASE_URL }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: "npm"
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Run gallery list sync
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ] && [ "${{ inputs.galleries_mode }}" = "baseline" ]; then
+            deadline_epoch=$(( $(date +%s) + 330 * 60 ))
+            for attempt in $(seq 1 10); do
+              remaining_min=$(( (deadline_epoch - $(date +%s)) / 60 ))
+              if [ "$remaining_min" -lt 10 ]; then
+                echo "::notice::Gallery baseline paused within job time safety buffer (attempt ${attempt}/10) with Neon checkpoint saved; re-dispatch baseline to resume."
+                break
+              fi
+              slice_min="$remaining_min"
+              if [ "$slice_min" -gt 150 ]; then
+                slice_min=150
+              fi
+              rc=0
+              npm run sync:galleries -- --full --max-duration-minutes="$slice_min" || rc=$?
+              if [ "$rc" -eq 0 ]; then
+                break
+              elif [ "$rc" -ne 75 ]; then
+                exit "$rc"
+              fi
+              echo "::notice::Gallery baseline paused at time budget (attempt ${attempt}/10), resuming from checkpoint..."
+            done
+          else
+            rc=0
+            npm run sync:galleries -- --max-duration-minutes=25 || rc=$?
+            if [ "$rc" -eq 75 ]; then
+              echo "::notice::Gallery incremental sync paused at time budget with Neon checkpoint saved; next scheduled run will resume."
+            elif [ "$rc" -ne 0 ]; then
+              exit "$rc"
+            fi
+          fi
+
+  sync-tags:
+    name: Sync Tags
+    needs: migrate
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    if: >-
+      (github.event_name == 'schedule' && github.event.schedule == '0 3 * * *') ||
+      (github.event_name == 'workflow_dispatch' && (inputs.job == 'tags' || inputs.job == 'all'))
+    concurrency:
+      group: search-sync-tags
+      cancel-in-progress: false
+    env:
+      DATABASE_URL: ${{ secrets.DATABASE_URL }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: "npm"
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Run full tag sync
+        run: npm run sync:tags
+
+  sync-enrichment:
+    name: Sync Gallery Enrichment
+    needs: migrate
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    if: >-
+      (github.event_name == 'schedule' && github.event.schedule == '15 * * * *') ||
+      (github.event_name == 'workflow_dispatch' && (inputs.job == 'enrichment' || inputs.job == 'all'))
+    concurrency:
+      group: search-sync-enrichment
+      cancel-in-progress: false
+    env:
+      DATABASE_URL: ${{ secrets.DATABASE_URL }}
+      ENRICHMENT_BATCH_LIMIT: ${{ inputs.enrichment_limit || '80' }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: "npm"
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Run slow gallery enrichment backfill
+        run: npm run sync:enrichment

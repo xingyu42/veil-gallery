@@ -2,6 +2,7 @@ import Link from "next/link";
 import { redirect } from "next/navigation";
 import { Suspense } from "react";
 import { getSiteConfig, getFeaturedTags } from "@/lib/api";
+import { firstQueryParam } from "@/lib/search-sql";
 import FeaturedBar from "@/components/FeaturedBar";
 import HomeGalleryPreview from "@/components/HomeGalleryPreview";
 
@@ -9,7 +10,7 @@ export const dynamic = "force-dynamic";
 export const maxDuration = 180;
 
 interface Props {
-  searchParams: Promise<{ category?: string }>;
+  searchParams: Promise<{ category?: string | string[] }>;
 }
 
 async function SiteScale() {
@@ -45,9 +46,9 @@ async function FeaturedTagsSection() {
 
 export default async function HomePage({ searchParams }: Props) {
   const params = await searchParams;
-  // Legacy category links no longer filter; send to plain galleries list.
-  if (params.category?.trim()) {
-    redirect("/galleries");
+  const category = firstQueryParam(params.category);
+  if (category) {
+    redirect(`/galleries?category=${encodeURIComponent(category)}`);
   }
 
   return (

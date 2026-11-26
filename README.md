@@ -76,7 +76,7 @@ cp .env.example .env.local
 | 无限滚动 | `IntersectionObserver` + `/api/galleries` |
 | 主题切换 | 自实现 ThemeProvider + localStorage + CSS 变量 |
 | 图片灯箱 | [yet-another-react-lightbox](https://github.com/igordanchenko/yet-another-react-lightbox)（`AppLightbox`）+ 自定义元数据侧栏，元数据走 `/api/image/[id]/meta` |
-| 限流保护 | JSON 共享桶 100/5min/区域 + 可配置图片代理池桶 + tag-preview 专属桶；图片 CDN 永久缓存 |
+| 限流保护 | JSON 共享桶 100/5min/区域 + 可配置图片代理池桶；图片 CDN 永久缓存 |
 | 图集热度 | 详情页 beacon → Redis ZSET `gallery:pv`（无图片预热）；导航「热门」→ `/popular` RSC Top-N |
 | 图集边界 | 首次/容灾窗口二分；正常运行用稠密尾长游标 + 100 条局部窗口校正 |
 | 图集列表 / 随机预览 | CSS Grid（1–4 列） |
@@ -92,7 +92,7 @@ src/
     popular/page.tsx            # 热门图集（Redis PV Top-N）
     gallery/[id]/page.tsx       # 图集详情 + 灯箱
     tags/page.tsx
-    tag/[name]/page.tsx
+    tag/[name]/page.tsx         # 308 永久重定向至 /search?tag=<name>
     api/image/[id]/route.ts     # Edge 图片代理（Vercel CDN 缓存）
     api/galleries/route.ts      # 客户端分页代理
   components/
@@ -130,10 +130,5 @@ src/
   - Resin 文档也展示过 `/./` 空身份写法，但标准 `fetch` 会删除该点段；项目会兼容转换，生产配置仍推荐显式 `Default`
   - Resin 自身不提供 TLS，必须由 Caddy、Nginx 或 Cloudflare Tunnel 提供 HTTPS
   - Resin Token 位于 URL 路径；TLS 前置层和 Resin 的访问日志必须关闭或脱敏该路径
-- **tag-preview 专属**（`/v1/tag/.../preview`，对齐上游 60/5min，**不镜像上游 ban**）：
-  - 独立桶 `rl:tag-preview`：60 次 / 5 分钟 / 区域
-  - 扣费：`getTagPreview` + `/api/tag-preview`（先专属桶，再共享桶）
-  - 「换一批」客户端冷却 5s，降低误触
-  - 免费档约 ~166K 次限流检查/月（两桶合计命令消耗更高）
 - 部分图集封面可能 404（源站未上传完成），已做空状态处理。
 - 内容含成人向写真，请遵守平台与当地法规。

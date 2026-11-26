@@ -10,17 +10,14 @@ import type {
   FeaturedTag,
   ImageMeta,
 } from "./types";
-import {
-  consumeTagPreviewRateLimit,
-  consumeUpstreamRateLimit,
-} from "./rate-limit";
+import { availableImages } from "./search-sql";
+import { consumeUpstreamRateLimit } from "./rate-limit";
 import { USER_AGENT, upstreamUrl } from "./upstream";
 import { getUpstreamError } from "./upstream-error";
 
 /**
  * JSON upstream fetch. Consumes one shared per-region quota unit before fetch
- * (same bucket as image MISS / random / calibrate). Tag-preview uses a stricter
- * dedicated bucket in addition — see getTagPreview / /api/tag-preview.
+ * (same bucket as image MISS / random / calibrate).
  *
  * Note: Next data-cache may still satisfy the subsequent fetch without a network
  * hop; we intentionally charge first (conservative). Prefer route/CDN cache so
@@ -211,15 +208,7 @@ function getImageTotal(payload: unknown, fallback: number): number {
   return fallback;
 }
 
-export function availableImages(images: GalleryImage[]): GalleryImage[] {
-  return images
-    .filter((image) => {
-      const statusOk = image.status === "active" || !image.status;
-      const uploaded = image.uploaded === true || image.uploaded === undefined;
-      return statusOk && uploaded;
-    })
-    .sort((a, b) => (a.sort_order ?? 0) - (b.sort_order ?? 0));
-}
+export { availableImages };
 
 export async function getGallery(id: number | string): Promise<GalleryDetail> {
   const gallery = await apiFetch<GalleryDetail>(`/v1/gallery/${id}`, 3600);
@@ -274,17 +263,6 @@ export async function getImageMeta(
   id: number | string
 ): Promise<ImageMeta> {
   return apiFetch(`/v1/image/${id}/meta`, 86400);
-}
-
-/**
- * Tag preview — upstream is stricter (60 / 300s / IP). Charge the dedicated
- * bucket first, then the shared IP bucket via apiFetch.
- */
-export async function getTagPreview(
-  name: string
-): Promise<{ image_ids: number[] }> {
-  await consumeTagPreviewRateLimit();
-  return apiFetch(`/v1/tag/${encodeURIComponent(name)}/preview`, 1800);
 }
 
 export function imageUrl(id: number | string): string {

@@ -7,9 +7,7 @@ import { UpstreamRateLimitError } from "./upstream-error";
  *
  * 1) Shared bucket (`rl:upstream`): generic JSON — 100 / 300s / region.
  * 2) Image bucket (`rl:image-upstream`): image attempts — configurable / 300s.
- * 3) Tag-preview bucket (`rl:tag-preview`): only `/v1/tag/.../preview`
- *    — 60 / 300s / region (stricter endpoint policy; no local ban tracking).
- * 4) Gallery view bucket (`rl:view`): 1 / 300s per IP + galleryId (beacon dedupe).
+ * 3) Gallery view bucket (`rl:view`): 1 / 300s per IP + galleryId (beacon dedupe).
  *
  * Fail-open when Redis is missing or errors.
  */
@@ -20,16 +18,12 @@ const SHARED_WINDOW = "300 s";
 const DEFAULT_IMAGE_LIMIT = 100;
 const IMAGE_WINDOW = "300 s";
 
-const TAG_PREVIEW_LIMIT = 60;
-const TAG_PREVIEW_WINDOW = "300 s";
-
 /** One counted view per IP per gallery within the window. */
 const VIEW_LIMIT = 1;
 const VIEW_WINDOW = "300 s";
 
 let sharedLimiter: Ratelimit | null = null;
 let imageLimiter: Ratelimit | null = null;
-let tagPreviewLimiter: Ratelimit | null = null;
 let viewLimiter: Ratelimit | null = null;
 let redisWarned = false;
 
@@ -81,16 +75,6 @@ function getImageLimiter() {
     "rl:image-upstream"
   );
   return imageLimiter;
-}
-
-function getTagPreviewLimiter() {
-  if (tagPreviewLimiter) return tagPreviewLimiter;
-  tagPreviewLimiter = createLimiter(
-    TAG_PREVIEW_LIMIT,
-    TAG_PREVIEW_WINDOW,
-    "rl:tag-preview"
-  );
-  return tagPreviewLimiter;
 }
 
 function getViewLimiter() {
@@ -179,26 +163,6 @@ export async function consumeUpstreamRateLimit(
   region: string = currentRegion()
 ): Promise<RateLimitResult> {
   return consume(checkUpstreamRateLimit, region);
-}
-
-/** Tag-preview endpoint quota: 60 / 300s / region (does not track upstream ban). */
-function checkTagPreviewRateLimit(
-  region: string = currentRegion()
-): Promise<RateLimitResult> {
-  return runLimit(
-    getTagPreviewLimiter(),
-    `region:${region}`,
-    TAG_PREVIEW_LIMIT
-  );
-}
-
-/**
- * Consume tag-preview quota. Throws UpstreamRateLimitError when exhausted.
- */
-export async function consumeTagPreviewRateLimit(
-  region: string = currentRegion()
-): Promise<RateLimitResult> {
-  return consume(checkTagPreviewRateLimit, region);
 }
 
 /**

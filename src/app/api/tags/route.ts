@@ -1,18 +1,74 @@
-import { NextResponse } from "next/server";
-import { getAllTags } from "@/lib/api";
-import { upstreamJsonError } from "@/lib/upstream-error";
+import { NextRequest, NextResponse } from "next/server";
+import { getDb } from "@/lib/db";
+import { sanitizeDbErrorMessage } from "@/lib/db-error";
+import { validatePagingParams } from "@/lib/search-sql";
+import {
+  DEFAULT_TAGS_LIMIT,
+  loadCachedTagPage,
+  MAX_TAGS_LIMIT,
+  TAGS_UNAVAILABLE,
+  TAGS_UNAVAILABLE_MESSAGE,
+  type TagSort,
+} from "@/lib/search-tags";
 
 export const dynamic = "force-dynamic";
 
-export async function GET() {
+const VALID_SORTS = new Set<TagSort>(["popular", "name"]);
+
+function badRequest(message: string) {
+  return NextResponse.json(
+    { error: "INVALID_TAGS_PARAMS", message },
+    { status: 400, headers: { "Cache-Control": "no-store" } }
+  );
+}
+
+export async function GET(req: NextRequest) {
+  const { searchParams } = req.nextUrl;
+  const q = searchParams.get("q") ?? "";
+
+  const rawSort = searchParams.get("sort")?.trim();
+  let sort: TagSort = "popular";
+  if (rawSort) {
+    if (!VALID_SORTS.has(rawSort as TagSort)) {
+      return badRequest("Invalid sort parameter");
+    }
+    sort = rawSort as TagSort;
+  }
+
+  const paging = validatePagingParams(
+    searchParams,
+    DEFAULT_TAGS_LIMIT,
+    MAX_TAGS_LIMIT
+  );
+  if (!paging.ok) {
+    return badRequest(paging.message);
+  }
+  const { limit, offset } = paging;
+
   try {
-    const data = await getAllTags();
+    const db = getDb();
+    if (!db) {
+      return NextResponse.json(
+        { error: TAGS_UNAVAILABLE, message: TAGS_UNAVAILABLE_MESSAGE },
+        { status: 503, headers: { "Cache-Control": "no-store" } }
+      );
+    }
+    const data = await loadCachedTagPage(db, "tags-api", {
+      q,
+      sort,
+      limit,
+      offset,
+    });
     return NextResponse.json(data, {
       headers: {
-        "Cache-Control": "public, s-maxage=1800, stale-while-revalidate=3600",
+        "Cache-Control": "public, s-maxage=300, stale-while-revalidate=1800",
       },
     });
   } catch (error) {
-    return upstreamJsonError(error, 500);
+    console.error("[api/tags] Query failed:", sanitizeDbErrorMessage(error));
+    return NextResponse.json(
+      { error: TAGS_UNAVAILABLE, message: TAGS_UNAVAILABLE_MESSAGE },
+      { status: 503, headers: { "Cache-Control": "no-store" } }
+    );
   }
 }
