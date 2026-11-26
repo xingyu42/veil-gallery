@@ -120,13 +120,17 @@ export async function isGalleryIndexReady(db: DbClient): Promise<boolean> {
   const cursor = await readSyncState<{
     lastFullSyncAt?: string;
     lastIncrementalSyncAt?: string;
+    denseCount?: number;
     maxSyncedId?: number | null;
   }>(db, "galleries_cursor");
   if (!cursor) return false;
   return Boolean(
     cursor.lastFullSyncAt ||
       cursor.lastIncrementalSyncAt ||
-      (typeof cursor.maxSyncedId === "number" && cursor.maxSyncedId > 0)
+      (typeof cursor.denseCount === "number" &&
+        cursor.denseCount > 0 &&
+        typeof cursor.maxSyncedId === "number" &&
+        cursor.maxSyncedId > 0)
   );
 }
 
@@ -403,19 +407,37 @@ async function resolveModelAliases(
   return collectNormalizedAliases(rows, normalizedQuery, tokens);
 }
 
-function buildPgSearchDirectMatch(paramRef: string): string {
-  return `(
-    model_name_cn ### ${paramRef}::pdb.boost(10)
-    OR model_name_cn &&& ${paramRef}::pdb.boost(6)
-    OR model_name ### ${paramRef}::pdb.boost(9)
-    OR model_name &&& ${paramRef}::pdb.boost(5.5)
-    OR search_title ### ${paramRef}::pdb.boost(4)
-    OR search_title &&& ${paramRef}::pdb.boost(2)
-    OR search_tags ### ${paramRef}::pdb.boost(1.5)
-    OR search_tags &&& ${paramRef}::pdb.boost(1)
-    OR category ### ${paramRef}::pdb.boost(0.8)
-    OR category &&& ${paramRef}::pdb.boost(0.4)
+function buildPgSearchDirectMatch(
+  tokens: readonly string[],
+  params: unknown[],
+  queryParamRef = "$1"
+): string {
+  const singleField = `(
+    model_name_cn ### ${queryParamRef}::pdb.boost(10)
+    OR model_name_cn &&& ${queryParamRef}::pdb.boost(6)
+    OR model_name ### ${queryParamRef}::pdb.boost(9)
+    OR model_name &&& ${queryParamRef}::pdb.boost(5.5)
+    OR search_title ### ${queryParamRef}::pdb.boost(4)
+    OR search_title &&& ${queryParamRef}::pdb.boost(2)
+    OR search_tags ### ${queryParamRef}::pdb.boost(1.5)
+    OR search_tags &&& ${queryParamRef}::pdb.boost(1)
+    OR category ### ${queryParamRef}::pdb.boost(0.8)
+    OR category &&& ${queryParamRef}::pdb.boost(0.4)
   )`;
+
+  if (tokens.length <= 1) {
+    return singleField;
+  }
+
+  const crossFieldAnd = tokens
+    .map((token) => {
+      params.push(token);
+      const tRef = `$${params.length}`;
+      return `(search_title &&& ${tRef}::pdb.boost(0.8) OR search_tags &&& ${tRef}::pdb.boost(0.6) OR model_name &&& ${tRef}::pdb.boost(1) OR model_name_cn &&& ${tRef}::pdb.boost(1) OR category &&& ${tRef}::pdb.boost(0.4))`;
+    })
+    .join(" AND ");
+
+  return `(${singleField} OR (${crossFieldAnd}))`;
 }
 
 function buildPgSearchAliasMatch(
@@ -465,12 +487,13 @@ async function searchWithPgSearch(
   offset: number,
   hasPgTrgm: boolean
 ): Promise<SearchGalleriesResult> {
-  const directMatch = buildPgSearchDirectMatch("$1");
+  const tokens = normalizedQuery.split(/\s+/).filter(Boolean);
 
   // Non-relevance sorts (latest / images): combine direct + alias in primary,
   // and on low hits re-query unified (direct | alias | fuzzy) sorted globally.
   if (sort !== "relevance") {
     const primaryParams: unknown[] = [normalizedQuery];
+    const directMatch = buildPgSearchDirectMatch(tokens, primaryParams, "$1");
     const primaryCombined =
       aliases.length > 0
         ? `(${directMatch} OR ${buildPgSearchAliasMatch(aliases, primaryParams)})`
@@ -509,6 +532,7 @@ async function searchWithPgSearch(
     const unifiedParams: unknown[] = hasPgTrgm
       ? [normalizedQuery, `%${escapeLikePattern(normalizedQuery)}%`]
       : [normalizedQuery];
+    const unifiedDirectMatch = buildPgSearchDirectMatch(tokens, unifiedParams, "$1");
     const fuzzyClause = hasPgTrgm
       ? `(
           search_title ||| $1::pdb.fuzzy(1)
@@ -527,8 +551,8 @@ async function searchWithPgSearch(
 
     const unifiedCombined =
       aliases.length > 0
-        ? `(${directMatch} OR ${buildPgSearchAliasMatch(aliases, unifiedParams)})`
-        : directMatch;
+        ? `(${unifiedDirectMatch} OR ${buildPgSearchAliasMatch(aliases, unifiedParams)})`
+        : unifiedDirectMatch;
     const unifiedCategoryClause = appendCategoryFilter(category, unifiedParams);
     const unifiedTagClause = appendHybridTagFilters(tags, unifiedParams, true);
     const unifiedWhere = `${DISPLAYABLE_GALLERY_SQL}${unifiedCategoryClause}${unifiedTagClause} AND (${unifiedCombined} OR ${fuzzyClause})`;
@@ -559,10 +583,11 @@ async function searchWithPgSearch(
 
   // Relevance sort: Tier 1 = direct query match
   const primaryParams: unknown[] = [normalizedQuery];
+  const primaryDirectMatch = buildPgSearchDirectMatch(tokens, primaryParams, "$1");
   const primaryCategoryClause = appendCategoryFilter(category, primaryParams);
   const primaryTagClause = appendHybridTagFilters(tags, primaryParams, true);
 
-  const primaryWhere = `${DISPLAYABLE_GALLERY_SQL}${primaryCategoryClause}${primaryTagClause} AND ${directMatch}`;
+  const primaryWhere = `${DISPLAYABLE_GALLERY_SQL}${primaryCategoryClause}${primaryTagClause} AND ${primaryDirectMatch}`;
   const primaryOrder = buildOrderBy(sort, "pdb.score(id) DESC");
   const primary = await queryPagedRows(
     db,
@@ -580,10 +605,11 @@ async function searchWithPgSearch(
   // Tier 2 (relevance): low-weight alias-only supplemental recall strictly after Tier 1
   if (aliases.length > 0) {
     const aliasParams: unknown[] = [normalizedQuery];
+    const aliasDirectMatch = buildPgSearchDirectMatch(tokens, aliasParams, "$1");
     const aliasMatch = buildPgSearchAliasMatch(aliases, aliasParams);
     const aliasCategoryClause = appendCategoryFilter(category, aliasParams);
     const aliasTagClause = appendHybridTagFilters(tags, aliasParams, true);
-    const aliasWhere = `${DISPLAYABLE_GALLERY_SQL}${aliasCategoryClause}${aliasTagClause} AND NOT (${directMatch}) AND ${aliasMatch}`;
+    const aliasWhere = `${DISPLAYABLE_GALLERY_SQL}${aliasCategoryClause}${aliasTagClause} AND NOT (${aliasDirectMatch}) AND ${aliasMatch}`;
     const aliasOrder = buildOrderBy(sort, "pdb.score(id) DESC");
 
     const aliasTier = await queryRemainingTier(
@@ -634,10 +660,11 @@ async function searchWithPgSearch(
   const fallbackParams: unknown[] = hasPgTrgm
     ? [normalizedQuery, `%${escapeLikePattern(normalizedQuery)}%`]
     : [normalizedQuery];
-  let excludeClause = `NOT (${directMatch})`;
+  const fallbackDirectMatch = buildPgSearchDirectMatch(tokens, fallbackParams, "$1");
+  let excludeClause = `NOT (${fallbackDirectMatch})`;
   if (aliases.length > 0) {
     const aliasMatch = buildPgSearchAliasMatch(aliases, fallbackParams);
-    excludeClause = `NOT (${directMatch} OR ${aliasMatch})`;
+    excludeClause = `NOT (${fallbackDirectMatch} OR ${aliasMatch})`;
   }
   const fallbackCategoryClause = appendCategoryFilter(category, fallbackParams);
   const fallbackTagClause = appendHybridTagFilters(tags, fallbackParams, true);

@@ -48,6 +48,9 @@ export default function TagsCloud({
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(initialError);
   const [failedPage, setFailedPage] = useState<number | null>(null);
+  const [committedKey, setCommittedKey] = useState(
+    `${initialQuery}::${initialSort}`
+  );
 
   const abortRef = useRef<AbortController | null>(null);
   const debounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -97,7 +100,9 @@ export default function TagsCloud({
       setError(null);
       setFailedPage(null);
       syncBrowserUrl(qVal, sortVal, pageNum);
-      lastFetchedQuerySortRef.current = `${qVal}::${sortVal}`;
+      const nextKey = `${qVal}::${sortVal}`;
+      lastFetchedQuerySortRef.current = nextKey;
+      setCommittedKey(nextKey);
 
       let timedOut = false;
       const timer = setTimeout(() => {
@@ -163,7 +168,9 @@ export default function TagsCloud({
     }
     setHasNext(initialData?.has_next ?? false);
     setError(initialError);
-    lastFetchedQuerySortRef.current = `${initialQuery}::${initialSort}`;
+    const initialKey = `${initialQuery}::${initialSort}`;
+    lastFetchedQuerySortRef.current = initialKey;
+    setCommittedKey(initialKey);
   }, [initialData, initialError, initialPage, initialQuery, initialSort]);
 
   // 300ms debounced search when query changes
@@ -212,8 +219,16 @@ export default function TagsCloud({
     void fetchTags("", sortMode, 1);
   };
 
+  const isQueryPending = `${query}::${sortMode}` !== committedKey;
+
   const handlePageChange = (nextPage: number) => {
-    if (nextPage < 1 || nextPage === page || loading) return;
+    if (nextPage < 1 || loading) return;
+    if (isQueryPending) {
+      if (debounceRef.current) clearTimeout(debounceRef.current);
+      void fetchTags(query, sortMode, 1, true);
+      return;
+    }
+    if (nextPage === page) return;
     if (debounceRef.current) clearTimeout(debounceRef.current);
     void fetchTags(query, sortMode, nextPage, true);
   };
@@ -347,7 +362,7 @@ export default function TagsCloud({
         >
           <button
             type="button"
-            disabled={loading || page <= 1}
+            disabled={loading || isQueryPending || page <= 1}
             onClick={() => handlePageChange(page - 1)}
             className="rounded-lg border border-[color:var(--border)] bg-[color:var(--card)] px-4 py-2 text-sm text-foreground transition hover:border-accent/60 hover:text-accent disabled:cursor-not-allowed disabled:opacity-40"
           >
@@ -358,7 +373,7 @@ export default function TagsCloud({
           </span>
           <button
             type="button"
-            disabled={loading || !hasNext}
+            disabled={loading || isQueryPending || !hasNext}
             onClick={() => handlePageChange(page + 1)}
             className="rounded-lg border border-[color:var(--border)] bg-[color:var(--card)] px-4 py-2 text-sm text-foreground transition hover:border-accent/60 hover:text-accent disabled:cursor-not-allowed disabled:opacity-40"
           >

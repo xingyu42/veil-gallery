@@ -296,7 +296,17 @@ export async function syncTags(
 
   if (startedFromZero && total > 0) {
     if (seenIdSet.size < total) {
-      await saveTagCheckpoint("incomplete");
+      // Clear stale offset-at-end checkpoint so next run restarts cleanly from offset 0
+      // rather than skipping past missing IDs.
+      if (existingCursor || activeCheckpoint) {
+        await upsertSyncState(db, TAGS_CURSOR_KEY, {
+          total: existingCursor?.total ?? 0,
+          pagesFetched: existingCursor?.pagesFetched ?? 0,
+          upsertedCount: existingCursor?.upsertedCount ?? 0,
+          lastFullSyncAt: existingCursor?.lastFullSyncAt,
+          checkpoint: null,
+        } satisfies TagsSyncCursor);
+      }
       console.warn(
         `[sync:tags] Skipping stale tag cleanup: collected ${seenIdSet.size} unique tags, expected ${total}.`
       );
@@ -304,7 +314,7 @@ export async function syncTags(
         total,
         pagesFetched,
         upsertedCount,
-        nextOffset: offset,
+        nextOffset: 0,
         stoppedEarly: true,
         stoppedReason: "incomplete",
       };

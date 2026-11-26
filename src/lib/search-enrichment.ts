@@ -79,34 +79,65 @@ async function executeEnrichmentUpsert(
     ? "NOW()"
     : "galleries.enriched_at";
 
+  const isDetailFresherOrEqual = "EXCLUDED.updated_at >= galleries.updated_at";
   const onConflictSet = payload.authoritativeSummary
-    ? `title = EXCLUDED.title,
-       search_title = EXCLUDED.search_title,
+    ? `title = CASE
+         WHEN ${isDetailFresherOrEqual} THEN EXCLUDED.title
+         ELSE galleries.title
+       END,
+       search_title = CASE
+         WHEN ${isDetailFresherOrEqual} THEN EXCLUDED.search_title
+         ELSE galleries.search_title
+       END,
        search_tags = EXCLUDED.search_tags,
-       series_number = COALESCE(EXCLUDED.series_number, galleries.series_number),
-       category = COALESCE(EXCLUDED.category, galleries.category),
+       series_number = CASE
+         WHEN ${isDetailFresherOrEqual} THEN COALESCE(EXCLUDED.series_number, galleries.series_number)
+         ELSE COALESCE(galleries.series_number, EXCLUDED.series_number)
+       END,
+       category = CASE
+         WHEN ${isDetailFresherOrEqual} THEN COALESCE(EXCLUDED.category, galleries.category)
+         ELSE COALESCE(galleries.category, EXCLUDED.category)
+       END,
        image_count = CASE
-         WHEN EXCLUDED.updated_at >= galleries.updated_at THEN EXCLUDED.image_count
+         WHEN ${isDetailFresherOrEqual} THEN EXCLUDED.image_count
          ELSE galleries.image_count
        END,
        uploaded_images = CASE
-         WHEN EXCLUDED.updated_at >= galleries.updated_at THEN EXCLUDED.uploaded_images
+         WHEN ${isDetailFresherOrEqual} THEN EXCLUDED.uploaded_images
          ELSE galleries.uploaded_images
        END,
-       status = EXCLUDED.status,
-       cover_image_id = COALESCE(EXCLUDED.cover_image_id, galleries.cover_image_id),
-       cover_width = COALESCE(EXCLUDED.cover_width, galleries.cover_width),
-       cover_height = COALESCE(EXCLUDED.cover_height, galleries.cover_height),
-       cover_orientation = COALESCE(EXCLUDED.cover_orientation, galleries.cover_orientation),
-       cover_file_name = COALESCE(EXCLUDED.cover_file_name, galleries.cover_file_name),
+       status = CASE
+         WHEN ${isDetailFresherOrEqual} THEN EXCLUDED.status
+         ELSE galleries.status
+       END,
+       cover_image_id = CASE
+         WHEN ${isDetailFresherOrEqual} THEN COALESCE(EXCLUDED.cover_image_id, galleries.cover_image_id)
+         ELSE COALESCE(galleries.cover_image_id, EXCLUDED.cover_image_id)
+       END,
+       cover_width = CASE
+         WHEN ${isDetailFresherOrEqual} THEN COALESCE(EXCLUDED.cover_width, galleries.cover_width)
+         ELSE COALESCE(galleries.cover_width, EXCLUDED.cover_width)
+       END,
+       cover_height = CASE
+         WHEN ${isDetailFresherOrEqual} THEN COALESCE(EXCLUDED.cover_height, galleries.cover_height)
+         ELSE COALESCE(galleries.cover_height, EXCLUDED.cover_height)
+       END,
+       cover_orientation = CASE
+         WHEN ${isDetailFresherOrEqual} THEN COALESCE(EXCLUDED.cover_orientation, galleries.cover_orientation)
+         ELSE COALESCE(galleries.cover_orientation, EXCLUDED.cover_orientation)
+       END,
+       cover_file_name = CASE
+         WHEN ${isDetailFresherOrEqual} THEN COALESCE(EXCLUDED.cover_file_name, galleries.cover_file_name)
+         ELSE COALESCE(galleries.cover_file_name, EXCLUDED.cover_file_name)
+       END,
        updated_at = GREATEST(galleries.updated_at, EXCLUDED.updated_at),
        model_name = COALESCE(EXCLUDED.model_name, galleries.model_name),
        model_name_cn = COALESCE(EXCLUDED.model_name_cn, galleries.model_name_cn),
        tags = EXCLUDED.tags,
        release_time = COALESCE(EXCLUDED.release_time, galleries.release_time),
        enriched_at = ${enrichedAtConflictExpr}`
-    : `title = COALESCE(NULLIF(EXCLUDED.title, ''), galleries.title),
-       search_title = CASE WHEN NULLIF(EXCLUDED.title, '') IS NOT NULL THEN EXCLUDED.search_title ELSE galleries.search_title END,
+    : `title = COALESCE(NULLIF(galleries.title, ''), NULLIF(EXCLUDED.title, '')),
+       search_title = CASE WHEN NULLIF(galleries.title, '') IS NULL AND NULLIF(EXCLUDED.title, '') IS NOT NULL THEN EXCLUDED.search_title ELSE galleries.search_title END,
        search_tags = CASE
          WHEN galleries.enriched_at IS NOT NULL THEN galleries.search_tags
          WHEN cardinality(EXCLUDED.tags) = 0 OR EXCLUDED.search_tags = '' THEN galleries.search_tags
@@ -124,7 +155,7 @@ async function executeEnrichmentUpsert(
          ), '')
        END,
        series_number = COALESCE(galleries.series_number, EXCLUDED.series_number),
-       category = COALESCE(EXCLUDED.category, galleries.category),
+       category = COALESCE(NULLIF(BTRIM(galleries.category), ''), EXCLUDED.category),
        image_count = GREATEST(galleries.image_count, EXCLUDED.image_count),
        uploaded_images = ${uploadedUpdateExpr},
        cover_image_id = COALESCE(galleries.cover_image_id, EXCLUDED.cover_image_id),
@@ -243,7 +274,7 @@ export async function upsertGalleryEnrichmentFromDetail(
     coverHeight: gallery.cover?.height ?? null,
     coverOrientation: gallery.cover?.orientation ?? null,
     coverFileName: gallery.cover?.file_name ?? null,
-    updatedAt: gallery.updated_at || new Date().toISOString(),
+    updatedAt: gallery.updated_at?.trim() || new Date().toISOString(),
     modelName: cleanOptionalText(gallery.model_name),
     modelNameCn: cleanOptionalText(gallery.model_name_cn),
     tags: Array.isArray(gallery.tags) ? gallery.tags : [],
@@ -317,7 +348,7 @@ export async function upsertGalleryEnrichmentFromImageMeta(
       gallery.cover?.orientation ??
       (usedMetaImageAsCover ? (meta.orientation ?? null) : null),
     coverFileName: gallery.cover?.file_name ?? null,
-    updatedAt: gallery.updated_at || new Date().toISOString(),
+    updatedAt: gallery.updated_at?.trim() || "1970-01-01T00:00:00.000Z",
     modelName,
     modelNameCn,
     tags: rawTags,

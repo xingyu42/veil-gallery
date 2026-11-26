@@ -396,6 +396,16 @@ export async function syncGalleries(
       let low = 0;
       let high = total;
       let bestStartOffset: number | null = null;
+      const probedNonDisplayable = new Map<number, GalleryListItem>();
+      const recordProbedHoles = (items: readonly GalleryListItem[]) => {
+        for (const item of items) {
+          if (!isDisplayableGallery(item)) {
+            probedNonDisplayable.set(item.id, item);
+          } else {
+            probedNonDisplayable.delete(item.id);
+          }
+        }
+      };
 
       // Local probe around cached denseCount when doing incremental sync
       if (existingCursor && existingCursor.denseCount > 0) {
@@ -408,6 +418,7 @@ export async function syncGalleries(
           probeStart,
           Math.min(windowSize, total - probeStart)
         );
+        recordProbedHoles(probe.items);
         if (probe.total !== total) {
           total = probe.total;
           high = Math.min(high, total);
@@ -439,6 +450,7 @@ export async function syncGalleries(
             ? low
             : Math.max(low, Math.floor((low + high - limit) / 2));
         const page = await fetchWindow(offset, limit);
+        recordProbedHoles(page.items);
         if (page.total !== total) {
           total = page.total;
           high = Math.min(high, total);
@@ -485,6 +497,7 @@ export async function syncGalleries(
           const prevOffset = Math.max(0, probeCursor - windowSize);
           const prevLimit = probeCursor - prevOffset;
           const backPage = await fetchWindow(prevOffset, prevLimit);
+          recordProbedHoles(backPage.items);
           if (backPage.total !== total) {
             total = backPage.total;
           }
@@ -497,6 +510,13 @@ export async function syncGalleries(
           }
           probeCursor = prevOffset;
         }
+      }
+
+      if (probedNonDisplayable.size > 0) {
+        await markNonDisplayableExisting(
+          db,
+          Array.from(probedNonDisplayable.values())
+        );
       }
 
       cursorOffset = Math.min(startOffset, total);
@@ -614,6 +634,26 @@ export async function syncGalleries(
           cursorOffset - Math.max(batchSize, Math.abs(totalDelta))
         );
         continue;
+      }
+      if (cursorOffset < total) {
+        if (upsertedCount > 0 || skippedCount > 0 || activeCheckpoint) {
+          await persistCheckpoint("incomplete");
+        }
+        console.warn(
+          `[sync:galleries] Stopping early at offset ${cursorOffset} (incomplete empty page; expected ${total}) after upserting ${upsertedCount} galleries.`
+        );
+        return {
+          mode: effectiveMode,
+          total,
+          startOffset,
+          pagesFetched,
+          upsertedCount,
+          skippedCount,
+          maxSyncedId,
+          nextOffset: cursorOffset,
+          stoppedEarly: true,
+          stoppedReason: "incomplete",
+        };
       }
       break;
     }

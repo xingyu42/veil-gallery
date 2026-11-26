@@ -45,7 +45,7 @@ export async function GET(req: NextRequest) {
         ? Math.max(0, Number.parseInt(rawOffset, 10) || 0)
         : 0;
     try {
-      const [page, categories] = await Promise.all([
+      const [page, categories, baselineReady] = await Promise.all([
         searchGalleries(db, {
           category: category || undefined,
           sort: "latest",
@@ -53,10 +53,10 @@ export async function GET(req: NextRequest) {
           offset: indexOffset,
         }),
         includeCategories ? getSearchCategories(db) : Promise.resolve(null),
+        isGalleryIndexReady(db),
       ]);
 
-      const ready =
-        page.total > 0 || Boolean(category) || (await isGalleryIndexReady(db));
+      const ready = baselineReady || (Boolean(category) && page.total > 0);
       if (ready) {
         const payload = {
           ...page,

@@ -36,7 +36,7 @@ export default async function GalleriesPage({ searchParams }: Props) {
   const db = getDb();
   if (db) {
     try {
-      const [indexPage, indexCategories] = await Promise.all([
+      const [indexPage, indexCategories, baselineReady] = await Promise.all([
         searchGalleries(db, {
           category: category || undefined,
           sort: "latest",
@@ -44,9 +44,9 @@ export default async function GalleriesPage({ searchParams }: Props) {
           offset: 0,
         }),
         getSearchCategories(db),
+        isGalleryIndexReady(db),
       ]);
-      const ready =
-        indexPage.total > 0 || Boolean(category) || (await isGalleryIndexReady(db));
+      const ready = baselineReady || (Boolean(category) && indexPage.total > 0);
       if (ready) {
         data = { ...indexPage, source: "index" };
         categories = indexCategories;

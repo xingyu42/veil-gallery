@@ -63,6 +63,7 @@ describe("search-enrichment", () => {
     expect(sql).toMatch(/INSERT\s+INTO\s+galleries/i);
     expect(sql).toMatch(/ON\s+CONFLICT\s*\(\s*id\s*\)\s+DO\s+UPDATE/i);
     expect(sql).toMatch(/enriched_at\s*=\s*NOW\(\)/i);
+    expect(sql).toMatch(/WHEN\s+EXCLUDED\.updated_at\s*>=\s*galleries\.updated_at\s+THEN\s+EXCLUDED\.title/i);
     expect(sql).toMatch(/WHEN\s+EXCLUDED\.updated_at\s*>=\s*galleries\.updated_at\s+THEN\s+EXCLUDED\.uploaded_images/i);
     expect(sql).toMatch(/WHEN\s+EXCLUDED\.updated_at\s*>=\s*galleries\.updated_at\s+THEN\s+EXCLUDED\.image_count/i);
 
@@ -156,9 +157,10 @@ describe("search-enrichment", () => {
     expect(sql).not.toMatch(/enriched_at\s*=\s*NOW\(\)/i);
     expect(sql).toMatch(/enriched_at\s*=\s*galleries\.enriched_at/i);
     expect(sql).toMatch(/uploaded_images\s*=\s*galleries\.uploaded_images/i);
-    // image_count=50 ($7), uploaded_images=1 ($8)
+    // image_count=50 ($7), uploaded_images=1 ($8), provisional updatedAt ($15) when gallery.updated_at is omitted
     expect(params[6]).toBe(50);
     expect(params[7]).toBe(1);
+    expect(params[14]).toBe("1970-01-01T00:00:00.000Z");
   });
 
   it("fails open when db is null, db throws, or gallery is non-displayable", async () => {

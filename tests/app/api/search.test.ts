@@ -564,6 +564,11 @@ describe("GET /api/search", () => {
     expect(titleAnd).toBeGreaterThan(tagsPhrase);
     expect(tagsPhrase).toBeGreaterThanOrEqual(tagsAnd);
     expect(tagsAnd).toBeGreaterThan(catPhrase);
+    // Multi-word query also emits cross-field AND clauses across search_title/category/tags/model
+    expect(pgSql).toMatch(/search_title\s+&&&\s+\$\d+::pdb\.boost\(0\.8\)/);
+    expect(pgSql).toMatch(/category\s+&&&\s+\$\d+::pdb\.boost\(0\.4\)/);
+    expect(executed[executed.length - 1]!.params).toContain("hoshilily");
+    expect(executed[executed.length - 1]!.params).toContain("cosplay");
 
     // Fallback mode also ranks model_name_cn / model_name > search_title > search_tags > category
     executed.length = 0;

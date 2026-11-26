@@ -785,5 +785,99 @@ describe("syncGalleries", () => {
 
     expect(bigInc.stoppedEarly).toBe(false);
     expect(bigIncSyncedIds).toContain(401);
+
+    // 6. Mid-scan incomplete empty page preserves checkpoint instead of advancing completion cursor
+    const incompleteDataset: GalleryListItem[] = Array.from(
+      { length: 8 },
+      (_, idx) => makeGallery(8 - idx)
+    );
+    const { db: incDb, cursorStore: incCursor } = createFakeDb();
+    let emptyInjected = false;
+    const incompleteRun = await syncGalleries(incDb, {
+      mode: "full",
+      batchSize: 2,
+      minDelayMs: 0,
+      fetchJson: vi.fn(async (path: string) => {
+        const url = new URL(path, "https://veil.ortlinde.com");
+        const limit = Number(url.searchParams.get("limit") ?? "2");
+        const offset = Number(url.searchParams.get("offset") ?? "0");
+        if (!emptyInjected && offset === 2 && limit === 2) {
+          emptyInjected = true;
+          return { items: [], total: 8, offset: 2, limit: 2 };
+        }
+        return {
+          items: incompleteDataset.slice(offset, offset + limit),
+          total: 8,
+          offset,
+          limit,
+        };
+      }),
+    });
+    expect(incompleteRun.stoppedEarly).toBe(true);
+    expect(incompleteRun.stoppedReason).toBe("incomplete");
+    expect(incompleteRun.nextOffset).toBe(2);
+    const incSaved = incCursor.get("galleries_cursor") as Record<string, unknown>;
+    expect(incSaved.lastFullSyncAt).toBeUndefined();
+    expect(incSaved.checkpoint).toEqual(
+      expect.objectContaining({ nextOffset: 2, stoppedReason: "incomplete" })
+    );
+
+    // Resume succeeds on remaining 6 items
+    const recoveredRun = await syncGalleries(incDb, {
+      mode: "incremental",
+      batchSize: 2,
+      minDelayMs: 0,
+      fetchJson: vi.fn(async (path: string) => {
+        const url = new URL(path, "https://veil.ortlinde.com");
+        const limit = Number(url.searchParams.get("limit") ?? "2");
+        const offset = Number(url.searchParams.get("offset") ?? "0");
+        return {
+          items: incompleteDataset.slice(offset, offset + limit),
+          total: 8,
+          offset,
+          limit,
+        };
+      }),
+    });
+    expect(recoveredRun.stoppedEarly).toBe(false);
+    expect(recoveredRun.upsertedCount).toBe(6);
+
+    // 7. Probed galleries that became non-displayable (8, 7) are delisted via markNonDisplayableExisting
+    const delistDataset: GalleryListItem[] = [
+      makeGallery(8, { uploaded_images: 0, cover: null }),
+      makeGallery(7, { uploaded_images: 0, cover: null }),
+      makeGallery(6),
+      makeGallery(5),
+      makeGallery(4),
+      makeGallery(3),
+      makeGallery(2),
+      makeGallery(1),
+    ];
+    const { db: delistDb, queries: delistQueries } = createFakeDb();
+    await syncGalleries(delistDb, {
+      mode: "full",
+      batchSize: 2,
+      minDelayMs: 0,
+      fetchJson: vi.fn(async (path: string) => {
+        const url = new URL(path, "https://veil.ortlinde.com");
+        const limit = Number(url.searchParams.get("limit") ?? "2");
+        const offset = Number(url.searchParams.get("offset") ?? "0");
+        return {
+          items: delistDataset.slice(offset, offset + limit),
+          total: delistDataset.length,
+          offset,
+          limit,
+        };
+      }),
+    });
+    expect(
+      delistQueries.some(
+        (q) =>
+          /UPDATE\s+galleries\s+AS\s+g/i.test(q.sql) &&
+          Array.isArray(q.params[0]) &&
+          (q.params[0] as number[]).includes(8) &&
+          (q.params[0] as number[]).includes(7)
+      )
+    ).toBe(true);
   });
 });

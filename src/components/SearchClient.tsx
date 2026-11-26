@@ -26,7 +26,10 @@ const SORT_OPTIONS: Array<{ value: SearchSort; label: string }> = [
   { value: "images", label: "图片最多" },
 ];
 
-type SearchPageData = SearchGalleriesResult & { matched_tags?: TagItem[] };
+type SearchPageData = SearchGalleriesResult & {
+  matched_tags?: TagItem[];
+  categories?: CategoryItem[];
+};
 
 interface SearchClientProps {
   initialQuery: string;
@@ -91,6 +94,7 @@ export default function SearchClient({
   const [matchedCategories, setMatchedCategories] = useState<CategoryItem[]>(
     initialData?.matched_categories ?? []
   );
+  const [categoryList, setCategoryList] = useState<CategoryItem[]>(categories);
   const [total, setTotal] = useState(initialData?.total ?? 0);
   const [offset, setOffset] = useState(
     initialData?.next_offset ?? initialData?.items.length ?? 0
@@ -135,10 +139,14 @@ export default function SearchClient({
       for (const tag of tagsVal) {
         if (tag.trim()) params.append("tag", tag.trim());
       }
-      if (off > 0) params.set("include_meta", "0");
+      if (off > 0) {
+        params.set("include_meta", "0");
+      } else if (categoryList.length === 0) {
+        params.set("include_categories", "1");
+      }
       return `/api/search?${params.toString()}`;
     },
-    []
+    [categoryList.length]
   );
 
   const syncBrowserUrl = useCallback(
@@ -223,6 +231,9 @@ export default function SearchClient({
         setItems(data.items);
         setMatchedTags(qVal.trim() ? (data.matched_tags ?? []) : []);
         setMatchedCategories(data.matched_categories ?? []);
+        if (Array.isArray(data.categories) && data.categories.length > 0) {
+          setCategoryList(data.categories);
+        }
         setTotal(data.total);
         setOffset(data.next_offset ?? data.items.length);
         setHasMore(Boolean(data.has_next));
@@ -366,6 +377,7 @@ export default function SearchClient({
     setItems(initialData?.items ?? []);
     setMatchedTags(initialData?.matched_tags ?? []);
     setMatchedCategories(initialData?.matched_categories ?? []);
+    setCategoryList(categories);
     setTotal(initialData?.total ?? 0);
     setOffset(initialData?.next_offset ?? initialData?.items.length ?? 0);
     setHasMore(initialData?.has_next ?? false);
@@ -384,6 +396,7 @@ export default function SearchClient({
       sort: initialSort,
     };
   }, [
+    categories,
     initialCategory,
     initialData,
     initialError,
@@ -564,9 +577,9 @@ export default function SearchClient({
     query.trim() || category.trim() || tags.length > 0
   );
   const categoryOptions =
-    category && !categories.some((item) => item.name === category)
-      ? [{ name: category, gallery_count: 0 }, ...categories]
-      : categories;
+    category && !categoryList.some((item) => item.name === category)
+      ? [{ name: category, gallery_count: 0 }, ...categoryList]
+      : categoryList;
 
   const summaryLabel = (() => {
     if (loading) return "正在搜索...";

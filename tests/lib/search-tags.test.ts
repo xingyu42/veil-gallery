@@ -342,8 +342,9 @@ describe("syncTags", () => {
     expect(emptyRes.stoppedReason).toBe("incomplete");
     expect(emptyPageQueries.some((q) => /\bDELETE\b/i.test(q.sql))).toBe(false);
 
-    // Duplicate IDs across pages -> seenIdSet.size < total must NOT delete stale tags
-    const { db: dupDb, queries: dupQueries } = createFakeSyncDb();
+    // Duplicate IDs across pages -> seenIdSet.size < total clears checkpoint so next run restarts at offset 0
+    const { db: dupDb, queries: dupQueries, cursorStore: dupCursor } =
+      createFakeSyncDb();
     const dupRes = await syncTags(dupDb, {
       batchSize: 2,
       minDelayMs: 0,
@@ -359,7 +360,9 @@ describe("syncTags", () => {
     });
     expect(dupRes.stoppedEarly).toBe(true);
     expect(dupRes.stoppedReason).toBe("incomplete");
+    expect(dupRes.nextOffset).toBe(0);
     expect(dupQueries.some((q) => /\bDELETE\b/i.test(q.sql))).toBe(false);
+    expect(dupCursor.get("tags_cursor")).toBeUndefined();
   });
 });
 

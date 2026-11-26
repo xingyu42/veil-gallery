@@ -77,6 +77,9 @@ describe("GET /api/galleries", () => {
     const executed: Array<{ sql: string; params: unknown[] }> = [];
     const query = vi.fn(async (sql: string, params: unknown[] = []) => {
       executed.push({ sql, params });
+      if (/FROM\s+sync_state/i.test(sql)) {
+        return [{ value: { lastFullSyncAt: "2026-10-05T00:00:00.000Z" } }];
+      }
       return [
         makeDbRow(1001, { category: "XiuRen秀人网", total_count: 25 }),
         makeDbRow(1002, { category: "Cosplay", total_count: 25 }),
@@ -259,6 +262,9 @@ describe("GET /api/galleries", () => {
 
   it("resets pagination from index offset 0 when switching from upstream to index mid-scroll", async () => {
     const query = vi.fn(async (sql: string) => {
+      if (/FROM\s+sync_state/i.test(sql)) {
+        return [{ value: { lastFullSyncAt: "2026-10-05T00:00:00.000Z" } }];
+      }
       if (/COUNT\(\*\)\s+OVER\(\)/i.test(sql)) {
         return [makeDbRow(101, { total_count: 50 })];
       }
@@ -277,9 +283,15 @@ describe("GET /api/galleries", () => {
     expect(body.next_offset).toBe(1);
   });
 
-  it("falls back to upstream for unfiltered requests when Neon index is empty before initial baseline sync", async () => {
+  it("falls back to upstream for unfiltered requests even if an orphan gallery exists before initial baseline sync", async () => {
     mocks.getDb.mockReturnValue({
-      query: vi.fn().mockResolvedValue([]),
+      query: vi.fn(async (sql: string) => {
+        if (/FROM\s+sync_state/i.test(sql)) return [];
+        if (/FROM\s+galleries/i.test(sql)) {
+          return [makeDbRow(9999, { total_count: 1 })];
+        }
+        return [];
+      }),
     });
     mocks.resolveGalleryBoundary.mockResolvedValue({
       status: "ready",
