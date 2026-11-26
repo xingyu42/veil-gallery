@@ -82,6 +82,14 @@ async function executeEnrichmentUpsert(
   const isStrictNewer = "EXCLUDED.updated_at > galleries.updated_at";
   const isExistingDisplayable =
     "(galleries.uploaded_images > 0 AND galleries.cover_image_id IS NOT NULL)";
+  const metaCoverAttrExpr = (
+    col: "cover_width" | "cover_height" | "cover_orientation" | "cover_file_name"
+  ) => `CASE
+         WHEN ${isExistingDisplayable}
+           AND (galleries.cover_image_id IS NULL OR galleries.cover_image_id = EXCLUDED.cover_image_id)
+           THEN COALESCE(galleries.${col}, EXCLUDED.${col})
+         ELSE galleries.${col}
+       END`;
   const enrichedAtConflictExpr = payload.markEnriched
     ? `CASE
          WHEN ${isDetailFresherOrEqual} THEN NOW()
@@ -258,25 +266,16 @@ async function executeEnrichmentUpsert(
          WHEN ${isExistingDisplayable} THEN COALESCE(galleries.cover_image_id, EXCLUDED.cover_image_id)
          ELSE galleries.cover_image_id
        END,
-       cover_width = CASE
-         WHEN ${isExistingDisplayable} THEN COALESCE(galleries.cover_width, EXCLUDED.cover_width)
-         ELSE galleries.cover_width
-       END,
-       cover_height = CASE
-         WHEN ${isExistingDisplayable} THEN COALESCE(galleries.cover_height, EXCLUDED.cover_height)
-         ELSE galleries.cover_height
-       END,
-       cover_orientation = CASE
-         WHEN ${isExistingDisplayable} THEN COALESCE(galleries.cover_orientation, EXCLUDED.cover_orientation)
-         ELSE galleries.cover_orientation
-       END,
-       cover_file_name = CASE
-         WHEN ${isExistingDisplayable} THEN COALESCE(galleries.cover_file_name, EXCLUDED.cover_file_name)
-         ELSE galleries.cover_file_name
-       END,
+       cover_width = ${metaCoverAttrExpr("cover_width")},
+       cover_height = ${metaCoverAttrExpr("cover_height")},
+       cover_orientation = ${metaCoverAttrExpr("cover_orientation")},
+       cover_file_name = ${metaCoverAttrExpr("cover_file_name")},
        updated_at = ${
          payload.authoritativeTimestamp
-           ? "GREATEST(galleries.updated_at, EXCLUDED.updated_at)"
+           ? `CASE
+                WHEN ${isExistingDisplayable} THEN GREATEST(galleries.updated_at, EXCLUDED.updated_at)
+                ELSE galleries.updated_at
+              END`
            : "galleries.updated_at"
        },
        model_name = CASE
@@ -307,19 +306,64 @@ async function executeEnrichmentUpsert(
        enriched_at = ${
          payload.authoritativeTimestamp
            ? `CASE
-                WHEN ${isStrictNewer} THEN NULL
+                WHEN ${isExistingDisplayable} AND ${isStrictNewer} THEN NULL
                 ELSE galleries.enriched_at
               END`
            : enrichedAtConflictExpr
        }`;
 
   const onConflictWhere = payload.authoritativeSummary
-    ? ""
-    : `WHERE (
+    ? `WHERE (
+         galleries.enriched_at IS NULL
+         OR ${isStrictNewer}
+         OR (
+           ${isDetailFresherOrEqual}
+           AND (
+             galleries.title IS DISTINCT FROM EXCLUDED.title
+             OR galleries.search_title IS DISTINCT FROM EXCLUDED.search_title
+             OR galleries.search_tags IS DISTINCT FROM EXCLUDED.search_tags
+             OR galleries.tags IS DISTINCT FROM EXCLUDED.tags
+             OR galleries.series_number IS DISTINCT FROM COALESCE(EXCLUDED.series_number, galleries.series_number)
+             OR galleries.category IS DISTINCT FROM COALESCE(EXCLUDED.category, galleries.category)
+             OR galleries.model_name IS DISTINCT FROM ${
+               payload.explicitModelName
+                 ? "EXCLUDED.model_name"
+                 : "COALESCE(EXCLUDED.model_name, galleries.model_name)"
+             }
+             OR galleries.model_name_cn IS DISTINCT FROM ${
+               payload.explicitModelNameCn
+                 ? "EXCLUDED.model_name_cn"
+                 : "COALESCE(EXCLUDED.model_name_cn, galleries.model_name_cn)"
+             }
+             OR galleries.release_time IS DISTINCT FROM ${
+               payload.explicitReleaseTime
+                 ? "EXCLUDED.release_time"
+                 : "COALESCE(EXCLUDED.release_time, galleries.release_time)"
+             }
+             ${
+               payload.authoritativeImageCount
+                 ? "OR galleries.image_count IS DISTINCT FROM EXCLUDED.image_count"
+                 : "OR (EXCLUDED.image_count > galleries.image_count)"
+             }
+             ${
+               payload.authoritativeUploadedImages
+                 ? "OR galleries.uploaded_images IS DISTINCT FROM EXCLUDED.uploaded_images"
+                 : "OR (EXCLUDED.uploaded_images > galleries.uploaded_images)"
+             }
+             OR galleries.status IS DISTINCT FROM EXCLUDED.status
+             ${
+               payload.hasExplicitCover
+                 ? "OR (EXCLUDED.cover_image_id IS NOT NULL AND galleries.cover_image_id IS DISTINCT FROM EXCLUDED.cover_image_id)"
+                 : ""
+             }
+           )
+         )
+       )`
+    : `WHERE ${isExistingDisplayable} AND (
          ${payload.authoritativeTimestamp ? `${isStrictNewer} OR ` : ""}
          (galleries.enriched_at IS NULL AND cardinality(EXCLUDED.tags) > 0)
-         OR (${isExistingDisplayable} AND galleries.image_count <= 0 AND EXCLUDED.image_count > 0)
-         OR (${isExistingDisplayable} AND galleries.cover_image_id IS NULL AND EXCLUDED.cover_image_id IS NOT NULL)
+         OR (galleries.image_count <= 0 AND EXCLUDED.image_count > 0)
+         OR (galleries.cover_image_id IS NULL AND EXCLUDED.cover_image_id IS NOT NULL)
          OR (NULLIF(galleries.title, '') IS NULL AND NULLIF(EXCLUDED.title, '') IS NOT NULL)
          OR (galleries.series_number IS NULL AND EXCLUDED.series_number IS NOT NULL)
          OR (NULLIF(BTRIM(galleries.category), '') IS NULL AND EXCLUDED.category IS NOT NULL)
@@ -409,6 +453,50 @@ export async function upsertGalleryEnrichmentFromDetail(
   const explicitCoverId =
     gallery.cover?.image_id ?? gallery.cover_image_id ?? null;
   const coverImageId = explicitCoverId ?? usableImages[0]?.id ?? null;
+
+  if (hasExplicitUploaded && gallery.uploaded_images! <= 0) {
+    // Detail explicitly reports zero uploaded images: version-conditionally delist any
+    // existing indexed row (without inserting placeholders) and return false.
+    const updatedAt = gallery.updated_at?.trim() || null;
+    try {
+      await db.query(
+        `UPDATE galleries
+         SET uploaded_images = $2,
+             status = $3,
+             cover_image_id = $4,
+             updated_at = COALESCE(GREATEST(updated_at, $5::timestamptz), updated_at),
+             enriched_at = NULL,
+             synced_at = NOW()
+         WHERE id = $1
+           AND (
+             uploaded_images > 0
+             OR cover_image_id IS NOT NULL
+             OR (
+               $5::timestamptz IS NOT NULL
+               AND updated_at IS NOT NULL
+               AND $5::timestamptz > updated_at
+             )
+           )
+           AND ($5::timestamptz IS NULL OR updated_at IS NULL OR $5::timestamptz >= updated_at)`,
+        [
+          gallery.id,
+          Math.max(0, gallery.uploaded_images!),
+          gallery.status ?? "ready",
+          explicitCoverId,
+          updatedAt,
+        ]
+      );
+    } catch (error) {
+      if (options?.throwOnDbError) {
+        throw error;
+      }
+      console.warn(
+        `[search-enrichment] Failed to delist zero-upload gallery ${gallery.id}:`,
+        sanitizeDbErrorMessage(error)
+      );
+    }
+    return false;
+  }
 
   if (uploadedImages <= 0 || coverImageId === null) {
     return false;
@@ -613,7 +701,10 @@ export async function updateExistingEnrichmentFromDetail(
            ELSE release_time
          END,
          updated_at = COALESCE(GREATEST(updated_at, $11::timestamptz), updated_at),
-         enriched_at = NOW(),
+         enriched_at = CASE
+           WHEN updated_at IS NULL OR $11::timestamptz IS NULL OR $11::timestamptz >= updated_at THEN NOW()
+           ELSE enriched_at
+         END,
          synced_at = NOW()
      WHERE id = $1
        AND uploaded_images > 0

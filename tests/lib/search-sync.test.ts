@@ -1310,5 +1310,112 @@ describe("syncGalleries", () => {
     const allDelisted = delistedBatches.flat();
     expect(allDelisted).toContain(3100); // offset 0 head item MUST be delisted!
     expect(markNonDisplayableSql).toMatch(/t\.updated_at\s*>\s*g\.updated_at/i);
+
+    // 14. P1: Incremental sync upserts newly displayable head gallery separated by holes without moving denseBoundaryId
+    const incHeadDataset: GalleryListItem[] = [
+      makeGallery(5000), // newly completed head item before holes
+      ...Array.from({ length: 10 }, (_, idx) =>
+        makeGallery(4999 - idx, { uploaded_images: 0, cover: null })
+      ),
+      ...Array.from({ length: 10 }, (_, idx) => makeGallery(4989 - idx)),
+    ];
+    const incHeadUpserted: number[] = [];
+    const { db: ihBaseDb, cursorStore: ihCursorStore } = createFakeDb({
+      total: 20,
+      denseCount: 10,
+      startOffset: 10,
+      maxSyncedId: 4988,
+      denseBoundaryId: 4989,
+    });
+    const origIhQuery = ihBaseDb.query.bind(ihBaseDb);
+    const ihDb: DbClient = {
+      async query(sql: string, params: unknown[] = []) {
+        if (/INSERT\s+INTO\s+galleries/i.test(sql)) {
+          incHeadUpserted.push(...((params[0] as number[]) ?? []));
+        }
+        return origIhQuery(sql, params);
+      },
+    };
+    const ihRes = await syncGalleries(ihDb, {
+      mode: "incremental",
+      batchSize: 4,
+      minDelayMs: 0,
+      fetchJson: vi.fn(async (path: string) => {
+        const url = new URL(path, "https://veil.ortlinde.com");
+        const limit = Number(url.searchParams.get("limit") ?? "4");
+        const offset = Number(url.searchParams.get("offset") ?? "0");
+        return {
+          items: incHeadDataset.slice(offset, offset + limit),
+          total: incHeadDataset.length,
+          offset,
+          limit,
+        };
+      }),
+    });
+    expect(ihRes.stoppedEarly).toBe(false);
+    expect(incHeadUpserted).toContain(5000);
+    expect(
+      (ihCursorStore.get("galleries_cursor") as { denseBoundaryId?: number })
+        .denseBoundaryId
+    ).toBe(4989);
+
+    // 15. P2: Head prepend during prefix scan re-enqueues [0, delta) AND prefix<->dense boundary bridges deleted gap 22 (23 -> 21)
+    const bridgeDataset: GalleryListItem[] = [
+      makeGallery(40),
+      makeGallery(39),
+      ...Array.from({ length: 12 }, (_, idx) =>
+        makeGallery(38 - idx, { uploaded_images: 0, cover: null })
+      ),
+      makeGallery(24, { uploaded_images: 0, cover: null }),
+      makeGallery(23, { uploaded_images: 0, cover: null }),
+      // 22 is deleted upstream right at the prefix[last]=23 <-> dense[first]=21 boundary!
+      ...Array.from({ length: 8 }, (_, idx) => makeGallery(21 - idx)),
+    ];
+    let bridgePrepended = false;
+    const bridgeSynced: number[] = [];
+    const bridgeReconciled: Array<{ min: number; max: number; seen: number[] }> = [];
+    const { db: brBaseDb } = createFakeDb();
+    const origBrQuery = brBaseDb.query.bind(brBaseDb);
+    const brDb: DbClient = {
+      async query(sql: string, params: unknown[] = []) {
+        if (/INSERT\s+INTO\s+galleries/i.test(sql)) {
+          bridgeSynced.push(...((params[0] as number[]) ?? []));
+        }
+        if (/UPDATE\s+galleries\s+AS\s+g[\s\S]*status\s*=\s*'deleted'/i.test(sql)) {
+          bridgeReconciled.push({
+            min: Number(params[0]),
+            max: Number(params[1]),
+            seen: (params[2] as number[]) ?? [],
+          });
+        }
+        return origBrQuery(sql, params);
+      },
+    };
+    await syncGalleries(brDb, {
+      mode: "full",
+      batchSize: 2,
+      minDelayMs: 0,
+      fetchJson: vi.fn(async (path: string) => {
+        const url = new URL(path, "https://veil.ortlinde.com");
+        const limit = Number(url.searchParams.get("limit") ?? "2");
+        const offset = Number(url.searchParams.get("offset") ?? "0");
+        if (!bridgePrepended && offset === 2 && limit === 2 && bridgeSynced.includes(21)) {
+          bridgePrepended = true;
+          bridgeDataset.unshift(makeGallery(41));
+        }
+        return {
+          items: bridgeDataset.slice(offset, offset + limit),
+          total: bridgeDataset.length,
+          offset,
+          limit,
+        };
+      }),
+    });
+    expect(bridgeSynced).toContain(41); // newly prepended displayable item during prefix loop MUST be synced!
+    expect(
+      bridgeReconciled.some(
+        (b) => b.min <= 21 && b.max >= 23 && !b.seen.includes(22)
+      )
+    ).toBe(true);
   });
 });

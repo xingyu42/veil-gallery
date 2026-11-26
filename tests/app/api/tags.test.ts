@@ -126,6 +126,8 @@ describe("GET /api/tags", () => {
       q: "",
     });
     expect(executed[0]!.sql).toMatch(/ORDER\s+BY\s+gallery_count\s+DESC/i);
+    expect(executed[0]!.sql).not.toMatch(/COUNT\(\*\)\s+OVER/i);
+    expect(executed.some((e) => /SELECT\s+COUNT\(\*\)::int/i.test(e.sql))).toBe(true);
 
     executed.length = 0;
     const nameRes = await GET(makeRequest("sort=name&limit=2&offset=2"));

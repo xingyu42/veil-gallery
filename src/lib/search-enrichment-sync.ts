@@ -3,7 +3,7 @@ import {
   updateExistingEnrichmentFromDetail,
   upsertGalleryEnrichmentFromDetail,
 } from "./search-enrichment";
-import { availableImages, DISPLAYABLE_GALLERY_SQL } from "./search-sql";
+import { DISPLAYABLE_GALLERY_SQL } from "./search-sql";
 import {
   UpstreamNotFoundError,
   type UpstreamStopReason,
@@ -82,40 +82,6 @@ async function markNotFoundGallery(
   );
 }
 
-async function markNonDisplayableDetail(
-  db: DbClient,
-  galleryId: number,
-  detail: GalleryDetail
-): Promise<void> {
-  const usableImages = Array.isArray(detail.images)
-    ? availableImages(detail.images)
-    : [];
-  const uploadedImages = Math.max(
-    0,
-    detail.uploaded_images ?? usableImages.length
-  );
-  const coverImageId =
-    detail.cover?.image_id ??
-    detail.cover_image_id ??
-    usableImages[0]?.id ??
-    null;
-  const status = detail.status ?? "ready";
-  const updatedAt = detail.updated_at?.trim() || null;
-
-  await db.query(
-    `UPDATE galleries
-     SET uploaded_images = $2,
-         status = $3,
-         cover_image_id = $4,
-         updated_at = COALESCE(GREATEST(updated_at, $5::timestamptz), updated_at),
-         enriched_at = NULL,
-         synced_at = NOW()
-     WHERE id = $1
-       AND ($5::timestamptz IS NULL OR $5::timestamptz >= updated_at)`,
-    [galleryId, uploadedImages, status, coverImageId, updatedAt]
-  );
-}
-
 /**
  * Select up to 80 un-enriched Displayable Galleries (ordered id DESC) and fetch
  * single-gallery detail directly from upstream to populate Gallery Enrichment.
@@ -140,7 +106,7 @@ export async function syncGalleryEnrichment(
   });
 
   const rows = await db.query(
-    `SELECT id, updated_at
+    `SELECT id, updated_at::text AS updated_at_text
      FROM galleries
      WHERE enriched_at IS NULL
        AND ${DISPLAYABLE_GALLERY_SQL}
@@ -153,11 +119,13 @@ export async function syncGalleryEnrichment(
     .map((row) => ({
       id: Number(row.id),
       updatedAt:
-        row.updated_at instanceof Date
-          ? row.updated_at.toISOString()
-          : typeof row.updated_at === "string" && row.updated_at.trim()
-            ? row.updated_at.trim()
-            : null,
+        typeof row.updated_at_text === "string" && row.updated_at_text.trim()
+          ? row.updated_at_text.trim()
+          : row.updated_at instanceof Date
+            ? row.updated_at.toISOString()
+            : typeof row.updated_at === "string" && row.updated_at.trim()
+              ? row.updated_at.trim()
+              : null,
     }))
     .filter((entry) => Number.isInteger(entry.id) && entry.id > 0);
 
@@ -209,7 +177,7 @@ export async function syncGalleryEnrichment(
         Number.isFinite(detail.uploaded_images) &&
         detail.uploaded_images <= 0;
       if (hasAuthoritativeZeroUploads) {
-        await markNonDisplayableDetail(db, id, detail);
+        // upsertGalleryEnrichmentFromDetail already executed the version-gated delist UPDATE.
         skippedCount += 1;
       } else {
         // Detail lacks cover/page-1 uploads without saying uploaded_images=0:

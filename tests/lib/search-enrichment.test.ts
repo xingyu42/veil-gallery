@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import type { DbClient, DbRow } from "@/lib/db";
 import type { GalleryDetail, ImageMeta } from "@/lib/types";
 import {
+  updateExistingEnrichmentFromDetail,
   upsertGalleryEnrichmentFromDetail,
   upsertGalleryEnrichmentFromImageMeta,
 } from "@/lib/search-enrichment";
@@ -201,12 +202,19 @@ describe("search-enrichment", () => {
     warnSpy.mockRestore();
 
     const { db, queries } = createSpyDb();
+    // Authoritative uploaded_images: 0 executes ONLY version-gated delisting UPDATE (no INSERT), returns false
     expect(
       await upsertGalleryEnrichmentFromDetail(
         makeDetail({ uploaded_images: 0, cover: null, cover_image_id: undefined, images: [] }),
         db
       )
     ).toBe(false);
+    expect(queries).toHaveLength(1);
+    expect(queries[0]!.sql).toMatch(/^UPDATE\s+galleries/i);
+    expect(queries[0]!.sql).toMatch(/enriched_at\s*=\s*NULL/i);
+    expect(queries[0]!.sql).toMatch(/\$5::timestamptz\s*>=\s*updated_at/i);
+
+    queries.length = 0;
     expect(
       await upsertGalleryEnrichmentFromImageMeta(
         {
@@ -307,6 +315,9 @@ describe("search-enrichment", () => {
     expect(detailSql).toMatch(
       /uploaded_images\s*=\s*CASE[\s\S]*THEN\s+GREATEST\(\s*galleries\.uploaded_images,\s*EXCLUDED\.uploaded_images\s*\)/i
     );
+    expect(detailSql).toMatch(
+      /ON\s+CONFLICT\s*\(\s*id\s*\)\s+DO\s+UPDATE[\s\S]*WHERE\s*\(\s*galleries\.enriched_at\s+IS\s+NULL\s+OR\s+EXCLUDED\.updated_at\s*>\s*galleries\.updated_at/i
+    );
 
     await upsertGalleryEnrichmentFromImageMeta(
       {
@@ -355,9 +366,15 @@ describe("search-enrichment", () => {
     const metaGuardSql = queries[0]!.sql;
     expect(metaGuardSql).not.toMatch(/WHEN\s+EXCLUDED\.updated_at\s*>\s*galleries\.updated_at[\s\S]*THEN\s+EXCLUDED\.image_count/i);
     expect(metaGuardSql).toMatch(
-      /enriched_at\s*=\s*CASE\s+WHEN\s+EXCLUDED\.updated_at\s*>\s*galleries\.updated_at\s+THEN\s+NULL\s+ELSE\s+galleries\.enriched_at\s+END/i
+      /enriched_at\s*=\s*CASE\s+WHEN\s+\(galleries\.uploaded_images\s*>\s*0\s+AND\s+galleries\.cover_image_id\s+IS\s+NOT\s+NULL\)\s+AND\s+EXCLUDED\.updated_at\s*>\s*galleries\.updated_at\s+THEN\s+NULL\s+ELSE\s+galleries\.enriched_at\s+END/i
     );
-    expect(metaGuardSql).toMatch(/ON\s+CONFLICT\s*\(\s*id\s*\)\s+DO\s+UPDATE[\s\S]*WHERE\s*\(/i);
+    expect(metaGuardSql).toMatch(
+      /updated_at\s*=\s*CASE\s+WHEN\s+\(galleries\.uploaded_images\s*>\s*0\s+AND\s+galleries\.cover_image_id\s+IS\s+NOT\s+NULL\)\s+THEN\s+GREATEST\(galleries\.updated_at,\s*EXCLUDED\.updated_at\)/i
+    );
+    expect(metaGuardSql).toMatch(
+      /cover_width\s*=\s*CASE[\s\S]*galleries\.cover_image_id\s+IS\s+NULL\s+OR\s+galleries\.cover_image_id\s*=\s*EXCLUDED\.cover_image_id/i
+    );
+    expect(metaGuardSql).toMatch(/ON\s+CONFLICT\s*\(\s*id\s*\)\s+DO\s+UPDATE[\s\S]*WHERE\s*\(galleries\.uploaded_images\s*>\s*0\s+AND\s+galleries\.cover_image_id\s+IS\s+NOT\s+NULL\)/i);
     expect(metaGuardSql).toMatch(/model_name\s*=\s*CASE\s+WHEN\s+galleries\.enriched_at\s+IS\s+NOT\s+NULL\s+THEN\s+galleries\.model_name/i);
     expect(metaGuardSql).toMatch(/model_name_cn\s*=\s*CASE\s+WHEN\s+galleries\.enriched_at\s+IS\s+NOT\s+NULL\s+THEN\s+galleries\.model_name_cn/i);
     expect(metaGuardSql).toMatch(/release_time\s*=\s*CASE\s+WHEN\s+galleries\.enriched_at\s+IS\s+NOT\s+NULL\s+THEN\s+galleries\.release_time/i);
@@ -391,6 +408,13 @@ describe("search-enrichment", () => {
     expect(queries[0]!.sql).toMatch(/image_count\s*=\s*CASE[\s\S]*THEN\s+GREATEST\(galleries\.image_count,\s*EXCLUDED\.image_count\)/i);
     expect(queries[0]!.sql).toMatch(
       /cover_image_id\s*=\s*CASE[\s\S]*COALESCE\(galleries\.cover_image_id,\s*EXCLUDED\.cover_image_id\)/i
+    );
+
+    queries.length = 0;
+    await updateExistingEnrichmentFromDetail(makeDetail({ id: 92 }), db);
+    expect(queries).toHaveLength(1);
+    expect(queries[0]!.sql).toMatch(
+      /enriched_at\s*=\s*CASE\s+WHEN\s+updated_at\s+IS\s+NULL\s+OR\s+\$11::timestamptz\s+IS\s+NULL\s+OR\s+\$11::timestamptz\s*>=\s*updated_at\s+THEN\s+NOW\(\)\s+ELSE\s+enriched_at\s+END/i
     );
   });
 });

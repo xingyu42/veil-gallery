@@ -1,5 +1,6 @@
 import type { DbClient, DbRow } from "./db";
 import { sanitizeDbErrorMessage } from "./db-error";
+import { withSearchCache } from "./search-cache";
 import { normalizeSearchQuery, normalizeSearchText } from "./search-normalize";
 import { getSearchCapabilities } from "./search-schema";
 import { escapeLikePattern, isPgSearchUnavailableError } from "./search-sql";
@@ -547,15 +548,34 @@ export async function searchTags(
 
   if (!rawQuery) {
     const orderBy = `ORDER BY ${buildTagSortTieBreaker(sort)}`;
-    const page = await queryPagedTagRows(db, "TRUE", orderBy, [], limit, offset);
-    const nextOffset = offset + page.items.length;
+    const rows = await db.query(
+      `SELECT id, name, normalized_name, gallery_count
+       FROM tags
+       ${orderBy}
+       LIMIT $1 OFFSET $2`,
+      [limit, offset]
+    );
+    const items = rows.map(mapRowToTagItem);
+    const total =
+      items.length === 0 && offset === 0
+        ? 0
+        : items.length > 0 && items.length < limit
+          ? offset + items.length
+          : await withSearchCache(["tags", "unfiltered-total"], 300, async () => {
+              const countRows = await db.query(
+                `SELECT COUNT(*)::int AS total_count FROM tags`,
+                []
+              );
+              return Number(countRows[0]?.total_count ?? 0);
+            });
+    const nextOffset = offset + items.length;
     return {
-      items: page.items,
-      total: page.total,
+      items,
+      total,
       limit,
       offset,
       has_prev: offset > 0,
-      has_next: nextOffset < page.total,
+      has_next: nextOffset < total,
       next_offset: nextOffset,
       sort,
       q: rawQuery,

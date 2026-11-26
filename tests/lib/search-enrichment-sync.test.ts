@@ -46,13 +46,17 @@ function createFakeEnrichmentDb(initialIds: number[]) {
     async query(sql: string, params: unknown[] = []): Promise<DbRow[]> {
       queries.push({ sql, params });
 
-      if (/SELECT\s+id(?:\s*,\s*updated_at)?\s+FROM\s+galleries/i.test(sql)) {
+      if (/SELECT\s+id(?:\s*,\s*updated_at(?:::\w+\s+AS\s+updated_at_text)?)?\s+FROM\s+galleries/i.test(sql)) {
         const limit = Number(params[0] ?? 80);
         return initialIds
           .filter((id) => !enrichedIds.has(id) && !nonDisplayableIds.has(id))
           .sort((a, b) => b - a)
           .slice(0, limit)
-          .map((id) => ({ id, updated_at: "2026-10-10T12:00:00.000Z" }));
+          .map((id) => ({
+            id,
+            updated_at: "2026-10-10T12:00:00.000Z",
+            updated_at_text: "2026-10-10 12:00:00.123456+00",
+          }));
       }
 
       if (/INSERT\s+INTO\s+galleries/i.test(sql)) {
@@ -65,7 +69,7 @@ function createFakeEnrichmentDb(initialIds: number[]) {
 
       if (/UPDATE\s+galleries\b/i.test(sql)) {
         const id = Number(params[0]);
-        if (/enriched_at\s*=\s*NOW\(\)/i.test(sql)) {
+        if (/enriched_at\s*=\s*(?:CASE[\s\S]*?THEN\s+)?NOW\(\)/i.test(sql)) {
           enrichedIds.add(id);
           return [{ id }];
         }
@@ -114,7 +118,9 @@ describe("syncGalleryEnrichment", () => {
 
     // Candidate selection SQL enforces Displayable Gallery, enriched_at IS NULL, id DESC, and clamped LIMIT 80
     const selectQuery = queries.find((q) =>
-      /SELECT\s+id(?:\s*,\s*updated_at)?\s+FROM\s+galleries/i.test(q.sql)
+      /SELECT\s+id(?:\s*,\s*updated_at(?:::\w+\s+AS\s+updated_at_text)?)?\s+FROM\s+galleries/i.test(
+        q.sql
+      )
     );
     expect(selectQuery).toBeDefined();
     expect(selectQuery!.sql).toMatch(/enriched_at\s+IS\s+NULL/i);
@@ -322,7 +328,7 @@ describe("syncGalleryEnrichment", () => {
             /enriched_at\s*=\s*NULL/i.test(q.sql) &&
             /updated_at\s+IS\s+NOT\s+DISTINCT\s+FROM\s+\$2::timestamptz/i.test(q.sql) &&
             q.params[0] === 602 &&
-            q.params[1] === "2026-10-10T12:00:00.000Z"
+            q.params[1] === "2026-10-10 12:00:00.123456+00"
         )
       ).toBe(true);
       expect([...enrichedIds]).toEqual([603, 601]);
@@ -343,7 +349,7 @@ describe("syncGalleryEnrichment", () => {
   it("aborts immediately on DB write error instead of burning remaining upstream fetches", async () => {
     const db: DbClient = {
       async query(sql: string): Promise<DbRow[]> {
-        if (/SELECT\s+id(?:\s*,\s*updated_at)?\s+FROM\s+galleries/i.test(sql)) {
+        if (/SELECT\s+id(?:\s*,\s*updated_at(?:::\w+\s+AS\s+updated_at_text)?)?\s+FROM\s+galleries/i.test(sql)) {
           return [{ id: 701 }, { id: 702 }, { id: 703 }];
         }
         if (/INSERT\s+INTO\s+galleries/i.test(sql)) {
