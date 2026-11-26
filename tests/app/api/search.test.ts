@@ -173,6 +173,7 @@ describe("GET /api/search", () => {
       q: "XingYan星颜社",
       matched_tags: [],
       category: null,
+      tags: [],
       matched_categories: [{ name: "XingYan星颜社", gallery_count: 142 }],
     });
 
@@ -401,5 +402,108 @@ describe("GET /api/search", () => {
     const emptyQueryBody = await emptyQueryRes.json();
     expect(emptyQueryBody.matched_tags).toEqual([]);
     expect(executed.some((e) => /FROM\s+tags/i.test(e.sql))).toBe(false);
+  });
+
+  it("supports tag-only browsing without q using Hybrid Tag Filter (tags @> ARRAY OR title/category phrase match)", async () => {
+    const executed: Array<{ sql: string; params: unknown[] }> = [];
+    const query = vi.fn(async (sql: string, params: unknown[] = []) => {
+      executed.push({ sql, params });
+      if (/FROM\s+sync_state/i.test(sql)) {
+        return [{ value: { pg_search: true, pg_trgm: true } }];
+      }
+      if (/FROM\s+galleries/i.test(sql)) {
+        return [
+          makeDbRow(801, {
+            title: "Unenriched 丝袜 Gallery (40P)",
+            total_count: 1,
+          }),
+        ];
+      }
+      return [];
+    });
+    mocks.getDb.mockReturnValue({ query });
+
+    const res = await GET(
+      makeRequest(`tag=${encodeURIComponent("丝袜")}&limit=12&offset=0`)
+    );
+    expect(res.status).toBe(200);
+    expect(res.headers.get("Cache-Control")).toBe(
+      "public, s-maxage=300, stale-while-revalidate=1800"
+    );
+
+    const body = await res.json();
+    expect(body.tags).toEqual(["丝袜"]);
+    expect(body.q).toBe("");
+    expect(body.items.map((i: { id: number }) => i.id)).toEqual([801]);
+    expect(body.matched_tags).toEqual([]);
+
+    const gallerySql = executed.find(
+      (e) => /FROM\s+galleries/i.test(e.sql) && !isCategoryAggSql(e.sql)
+    )!;
+    expect(gallerySql.sql).toMatch(/tags\s*@>\s*ARRAY\[\$\d+\]::text\[\]/i);
+    expect(gallerySql.sql).toMatch(/search_title\s*###\s*\$\d+/i);
+    expect(gallerySql.sql).toMatch(/category\s*###\s*\$\d+/i);
+    expect(gallerySql.params).toContain("丝袜");
+  });
+
+  it("intersects multiple tag filters with AND alongside q and category, and falls back to ILIKE when pg_search is unavailable", async () => {
+    const executed: Array<{ sql: string; params: unknown[] }> = [];
+    let pgSearchEnabled = true;
+    const query = vi.fn(async (sql: string, params: unknown[] = []) => {
+      executed.push({ sql, params });
+      if (/FROM\s+sync_state/i.test(sql)) {
+        return [{ value: { pg_search: pgSearchEnabled, pg_trgm: true } }];
+      }
+      if (isCategoryAggSql(sql)) {
+        return [{ name: "Cosplay", gallery_count: 50 }];
+      }
+      if (/FROM\s+galleries/i.test(sql)) {
+        return [makeDbRow(901, { title: "优香 丝袜 Cosplay", total_count: 6 })];
+      }
+      return [];
+    });
+    mocks.getDb.mockReturnValue({ query });
+
+    // Multi-tag with duplicate tag + q + category (pg_search enabled)
+    const res = await GET(
+      makeRequest(
+        `q=${encodeURIComponent("优香")}&category=Cosplay&tag=${encodeURIComponent("丝袜")}&tag=${encodeURIComponent("Cosplay")}&tag=${encodeURIComponent(" 丝袜 ")}`
+      )
+    );
+    expect(res.status).toBe(200);
+    const body = await res.json();
+    expect(body.tags).toEqual(["丝袜", "Cosplay"]);
+    expect(body.category).toBe("Cosplay");
+    expect(body.q).toBe("优香");
+
+    const pgSearchSql = executed.find(
+      (e) => /FROM\s+galleries/i.test(e.sql) && !isCategoryAggSql(e.sql)
+    )!;
+    const arrayMatches = pgSearchSql.sql.match(/tags\s*@>\s*ARRAY\[\$\d+\]::text\[\]/gi) ?? [];
+    expect(arrayMatches).toHaveLength(2);
+    expect(pgSearchSql.sql).toMatch(/AND\s+category\s*=\s*\$\d+/i);
+    expect(pgSearchSql.params).toContain("丝袜");
+    expect(pgSearchSql.params).toContain("Cosplay");
+    expect(pgSearchSql.params).toContain("cosplay");
+
+    // Tag-only browsing when pg_search is unavailable (falls back to ILIKE phrase match)
+    executed.length = 0;
+    pgSearchEnabled = false;
+    const fallbackRes = await GET(
+      makeRequest(
+        `tag=${encodeURIComponent("丝袜")}&tag=${encodeURIComponent("Cosplay")}`
+      )
+    );
+    expect(fallbackRes.status).toBe(200);
+    const fallbackSql = executed.find(
+      (e) => /FROM\s+galleries/i.test(e.sql) && !isCategoryAggSql(e.sql)
+    )!;
+    expect(fallbackSql.sql).not.toContain("###");
+    const fallbackArrayMatches =
+      fallbackSql.sql.match(/tags\s*@>\s*ARRAY\[\$\d+\]::text\[\]/gi) ?? [];
+    expect(fallbackArrayMatches).toHaveLength(2);
+    expect(fallbackSql.sql).toMatch(/search_title.*ILIKE/i);
+    expect(fallbackSql.params).toContain("% 丝袜 %");
+    expect(fallbackSql.params).toContain("% cosplay %");
   });
 });

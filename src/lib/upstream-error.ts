@@ -4,10 +4,6 @@ export const UPSTREAM_RATE_LIMIT = "RATE_LIMIT";
 export const UPSTREAM_FORBIDDEN = "UPSTREAM_FORBIDDEN";
 export const GALLERY_BOUNDARY_UNAVAILABLE = "GALLERY_BOUNDARY_UNAVAILABLE";
 
-/** Shared copy for tag-preview 429 UI (server page + client reshuffle). */
-export const TAG_PREVIEW_RATE_LIMIT_MESSAGE =
-  "标签预览接口限流（约 60 次/5 分钟），请稍后再试";
-
 /** Thrown when our per-region quota is exhausted (before upstream is contacted). */
 export class UpstreamRateLimitError extends Error {
   readonly resetMs: number;
