@@ -172,93 +172,97 @@ export async function syncGalleryEnrichment(
   let stoppedEarly = false;
   let stopReason: EnrichmentStopReason | null = null;
 
-  for (let i = 0; i < candidates.length; i += 1) {
-    const { id, updatedAt } = candidates[i]!;
-    await waitTurn();
+  try {
+    for (let i = 0; i < candidates.length; i += 1) {
+      const { id, updatedAt } = candidates[i]!;
+      await waitTurn();
 
-    let detail: GalleryDetail;
-    try {
-      detail = (await fetchJson(`/v1/gallery/${id}`)) as GalleryDetail;
-    } catch (error) {
-      if (isNotFoundError(error)) {
-        await markNotFoundGallery(db, id, updatedAt);
-        notFoundCount += 1;
-        if (deferred[String(id)]) {
-          delete deferred[String(id)];
-          backoffDirty = true;
+      let detail: GalleryDetail;
+      try {
+        detail = (await fetchJson(`/v1/gallery/${id}`)) as GalleryDetail;
+      } catch (error) {
+        if (isNotFoundError(error)) {
+          await markNotFoundGallery(db, id, updatedAt);
+          notFoundCount += 1;
+          if (deferred[String(id)]) {
+            delete deferred[String(id)];
+            backoffDirty = true;
+          }
+          options.onProgress?.({
+            galleryId: id,
+            processedCount: i + 1,
+            selectedCount: candidates.length,
+            enrichedCount,
+          });
+          continue;
         }
-        options.onProgress?.({
-          galleryId: id,
-          processedCount: i + 1,
-          selectedCount: candidates.length,
-          enrichedCount,
-        });
-        continue;
+        const reason = classifyUpstreamStopReason(error);
+        if (reason) {
+          stoppedEarly = true;
+          stopReason = reason;
+          console.warn(
+            `[sync:enrichment] Stopping early at gallery ${id} (${reason}) after enriching ${enrichedCount} galleries.`
+          );
+          break;
+        }
+        throw error;
       }
-      const reason = classifyUpstreamStopReason(error);
-      if (reason) {
-        stoppedEarly = true;
-        stopReason = reason;
-        console.warn(
-          `[sync:enrichment] Stopping early at gallery ${id} (${reason}) after enriching ${enrichedCount} galleries.`
-        );
-        break;
-      }
-      throw error;
-    }
 
-    const saved = await upsertGalleryEnrichmentFromDetail(detail, db, {
-      throwOnDbError: true,
-      expectedUpdatedAt: updatedAt,
-    });
-    if (saved) {
-      enrichedCount += 1;
-      if (deferred[String(id)]) {
-        delete deferred[String(id)];
-        backoffDirty = true;
-      }
-    } else {
-      const hasAuthoritativeZeroUploads =
-        typeof detail.uploaded_images === "number" &&
-        Number.isFinite(detail.uploaded_images) &&
-        detail.uploaded_images <= 0;
-      if (hasAuthoritativeZeroUploads) {
-        // upsertGalleryEnrichmentFromDetail already executed the version-gated delist UPDATE.
-        skippedCount += 1;
+      const saved = await upsertGalleryEnrichmentFromDetail(detail, db, {
+        throwOnDbError: true,
+        expectedUpdatedAt: updatedAt,
+      });
+      if (saved) {
+        enrichedCount += 1;
         if (deferred[String(id)]) {
           delete deferred[String(id)];
           backoffDirty = true;
         }
       } else {
-        // Detail lacks cover/page-1 uploads without saying uploaded_images=0:
-        // preserve existing display state and only stamp enriched_at when not rejected as stale.
-        const metadataSaved = await updateExistingEnrichmentFromDetail(detail, db);
-        if (metadataSaved) {
-          enrichedCount += 1;
+        const hasAuthoritativeZeroUploads =
+          typeof detail.uploaded_images === "number" &&
+          Number.isFinite(detail.uploaded_images) &&
+          detail.uploaded_images <= 0;
+        if (hasAuthoritativeZeroUploads) {
+          // upsertGalleryEnrichmentFromDetail already executed the version-gated delist UPDATE.
+          skippedCount += 1;
           if (deferred[String(id)]) {
             delete deferred[String(id)];
             backoffDirty = true;
           }
         } else {
-          skippedCount += 1;
-          deferred[String(id)] = new Date(
-            nowFn() + STALE_DETAIL_BACKOFF_MS
-          ).toISOString();
-          backoffDirty = true;
+          // Detail lacks cover/page-1 uploads without saying uploaded_images=0:
+          // preserve existing display state and only stamp enriched_at when not rejected as stale.
+          const metadataSaved = await updateExistingEnrichmentFromDetail(detail, db);
+          if (metadataSaved) {
+            enrichedCount += 1;
+            if (deferred[String(id)]) {
+              delete deferred[String(id)];
+              backoffDirty = true;
+            }
+          } else {
+            skippedCount += 1;
+            deferred[String(id)] = new Date(
+              nowFn() + STALE_DETAIL_BACKOFF_MS
+            ).toISOString();
+            backoffDirty = true;
+          }
         }
       }
+
+      options.onProgress?.({
+        galleryId: id,
+        processedCount: i + 1,
+        selectedCount: candidates.length,
+        enrichedCount,
+      });
     }
-
-    options.onProgress?.({
-      galleryId: id,
-      processedCount: i + 1,
-      selectedCount: candidates.length,
-      enrichedCount,
-    });
-  }
-
-  if (backoffDirty) {
-    await upsertSyncState(db, ENRICHMENT_BACKOFF_KEY, { deferred });
+  } finally {
+    if (backoffDirty) {
+      await upsertSyncState(db, ENRICHMENT_BACKOFF_KEY, { deferred }).catch(
+        () => {}
+      );
+    }
   }
 
   return {
