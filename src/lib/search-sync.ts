@@ -21,6 +21,8 @@ export interface HeadScanSegment {
   stopId: number | null;
   topId: number | null;
   catchup?: boolean;
+  minCrossId?: number | null;
+  lastMinId?: number | null;
 }
 
 export interface GalleriesSyncCheckpoint {
@@ -46,6 +48,8 @@ export interface GalleriesSyncCheckpoint {
   headScanPreviousHeadId?: number | null;
   headScanCatchup?: boolean;
   headScanTopId?: number | null;
+  headScanMinCrossId?: number | null;
+  headScanLastProcessedId?: number | null;
   headScanPendingSegments?: HeadScanSegment[];
   headMaxId?: number | null;
   prefixReachedDenseTailBoundary?: boolean;
@@ -609,14 +613,20 @@ export async function syncGalleries(
           }))
         : [];
       const prevTopId = activeCheckpoint.headScanTopId ?? null;
+      const persistedMinCrossId = activeCheckpoint.headScanMinCrossId ?? null;
       if (rawHeadOffset === 0 || savedOffset === 0) {
-        // Paused before advancing past offset 0 (or shifted back to 0): scan straight from 0 down to previousHeadId.
+        // Paused before advancing past offset 0 (or shifted back to 0): scan straight from 0 down to previousHeadId,
+        // ensuring we cross at least prevTopId if an older segment was coalesced into offset 0.
+        const coalesceMinCrossId =
+          persistedMinCrossId ??
+          (rawHeadOffset > 0 && prevTopId !== null ? prevTopId : null);
         headScanQueue.push(
           {
             offset: 0,
             stopId: activeCheckpoint.headScanPreviousHeadId ?? null,
             topId: initialHeadId,
             catchup: Boolean(activeCheckpoint.headScanCatchup),
+            minCrossId: coalesceMinCrossId,
           },
           ...trailingSegments
         );
@@ -628,6 +638,7 @@ export async function syncGalleries(
             stopId: activeCheckpoint.headScanPreviousHeadId ?? null,
             topId: initialHeadId,
             catchup: Boolean(activeCheckpoint.headScanCatchup),
+            minCrossId: persistedMinCrossId,
           },
           ...trailingSegments
         );
@@ -648,6 +659,8 @@ export async function syncGalleries(
             stopId: activeCheckpoint.headScanPreviousHeadId ?? null,
             topId: prevTopId,
             catchup: Boolean(activeCheckpoint.headScanCatchup),
+            minCrossId: persistedMinCrossId,
+            lastMinId: activeCheckpoint.headScanLastProcessedId ?? null,
           },
           ...trailingSegments
         );
@@ -666,6 +679,8 @@ export async function syncGalleries(
               ? (initialHeadId ?? prevTopId)
               : (prevTopId ?? initialHeadId),
             catchup: Boolean(activeCheckpoint.headScanCatchup),
+            minCrossId: persistedMinCrossId,
+            lastMinId: activeCheckpoint.headScanLastProcessedId ?? null,
           },
           ...trailingSegments
         );
@@ -1035,6 +1050,8 @@ export async function syncGalleries(
       previousHeadId: number | null;
       catchup?: boolean;
       topId?: number | null;
+      minCrossId?: number | null;
+      lastProcessedId?: number | null;
       pendingSegments?: HeadScanSegment[];
     }
   ): Promise<void> {
@@ -1077,6 +1094,8 @@ export async function syncGalleries(
         headScanPreviousHeadId: headCheckpoint?.previousHeadId,
         headScanCatchup: headCheckpoint?.catchup,
         headScanTopId: headCheckpoint?.topId,
+        headScanMinCrossId: headCheckpoint?.minCrossId ?? undefined,
+        headScanLastProcessedId: headCheckpoint?.lastProcessedId ?? undefined,
         headScanPendingSegments:
           headCheckpoint?.pendingSegments &&
           headCheckpoint.pendingSegments.length > 0
@@ -1124,31 +1143,45 @@ export async function syncGalleries(
       let headScanRewinds = 0;
       const segStopId = seg.stopId;
       const segCatchup = Boolean(seg.catchup);
+      const segMinCrossId: number | null = seg.minCrossId ?? null;
+      let segCrossedMinId = segMinCrossId === null;
+      let segLastVerifiedMinId: number | null = seg.lastMinId ?? null;
+      let segResumeOverlapVerified =
+        segLastVerifiedMinId === null || headScanOffset === 0;
       const segSeenIds = new Set<number>();
       let segMinId: number | null = null;
       let segMaxId: number | null = null;
       const flushHeadSegReconcile = async () => {
         if (segMinId !== null && segMaxId !== null && segSeenIds.size > 0) {
           await reconcileDeletedInRange(db, segMinId, segMaxId, segSeenIds);
+          if (segLastVerifiedMinId === null || segMinId < segLastVerifiedMinId) {
+            segLastVerifiedMinId = segMinId;
+          }
           segMinId = null;
           segMaxId = null;
           segSeenIds.clear();
         }
       };
+      const buildHeadCheckpointData = (offsetVal: number) => ({
+        offset: offsetVal,
+        previousHeadId: segStopId,
+        catchup: segCatchup,
+        topId: observedHeadMaxId ?? seg.topId,
+        minCrossId: segCrossedMinId ? null : segMinCrossId,
+        lastProcessedId: segLastVerifiedMinId,
+        pendingSegments: headScanQueue.slice(1),
+      });
       const resolveSegStopOffset = () =>
-        segCatchup || startOffset === 0 ? total : startOffset;
+        segCatchup || !segCrossedMinId || startOffset === 0 ? total : startOffset;
 
       while (headScanOffset < resolveSegStopOffset()) {
         const headStopOffset = resolveSegStopOffset();
         if (hasTimeBudgetElapsed()) {
           await flushHeadSegReconcile();
-          await persistCheckpoint("time_budget", {
-            offset: headScanOffset,
-            previousHeadId: segStopId,
-            catchup: segCatchup,
-            topId: observedHeadMaxId ?? seg.topId,
-            pendingSegments: headScanQueue.slice(1),
-          });
+          await persistCheckpoint(
+            "time_budget",
+            buildHeadCheckpointData(headScanOffset)
+          );
           console.warn(
             `[sync:galleries] Pausing during incremental head scan at offset ${headScanOffset} (time budget ${maxDurationMs}ms reached).`
           );
@@ -1173,13 +1206,10 @@ export async function syncGalleries(
           const reason = classifyUpstreamStopReason(error);
           if (reason) {
             await flushHeadSegReconcile();
-            await persistCheckpoint(reason, {
-              offset: headScanOffset,
-              previousHeadId: segStopId,
-              catchup: segCatchup,
-              topId: observedHeadMaxId ?? seg.topId,
-              pendingSegments: headScanQueue.slice(1),
-            });
+            await persistCheckpoint(
+              reason,
+              buildHeadCheckpointData(headScanOffset)
+            );
             console.warn(
               `[sync:galleries] Stopping early during incremental head scan at offset ${headScanOffset} (${reason}).`
             );
@@ -1208,35 +1238,37 @@ export async function syncGalleries(
               Math.min(total, trailing.offset + headDelta)
             );
           }
-        }
-        if (headDelta > 0) {
           if (startOffset > 0) {
-            startOffset = Math.min(total, startOffset + headDelta);
+            startOffset = Math.max(0, Math.min(total, startOffset + headDelta));
           }
-          if (headScanOffset > 0) {
+          if (cursorOffset > 0) {
+            cursorOffset = Math.max(0, Math.min(total, cursorOffset + headDelta));
+          }
+          if (
+            pendingPrefixRanges.length > 0 ||
+            (headDelta > 0 && headScanOffset > 0)
+          ) {
             pendingPrefixRanges = widenPendingRanges(
               pendingPrefixRanges,
               headDelta,
               total,
-              true
+              headDelta > 0 && headScanOffset > 0
             );
           }
-        } else if (headDelta < 0 && headScanOffset > 0) {
+        }
+        if (headDelta < 0 && headScanOffset > 0) {
           const safeOffset = Math.max(0, headScanOffset + headDelta);
+          await flushHeadSegReconcile();
           if (headScanRewinds < 10) {
             headScanRewinds += 1;
             headScanOffset = safeOffset;
             seg.offset = headScanOffset;
             continue;
           }
-          await flushHeadSegReconcile();
-          await persistCheckpoint("incomplete", {
-            offset: safeOffset,
-            previousHeadId: segStopId,
-            catchup: segCatchup,
-            topId: observedHeadMaxId ?? seg.topId,
-            pendingSegments: headScanQueue.slice(1),
-          });
+          await persistCheckpoint(
+            "incomplete",
+            buildHeadCheckpointData(safeOffset)
+          );
           console.warn(
             `[sync:galleries] Stopping early during incremental head scan at offset ${safeOffset} (rewind limit reached).`
           );
@@ -1259,13 +1291,10 @@ export async function syncGalleries(
             headScanOffset < resolveSegStopOffset()
           ) {
             await flushHeadSegReconcile();
-            await persistCheckpoint("incomplete", {
-              offset: headScanOffset,
-              previousHeadId: segStopId,
-              catchup: segCatchup,
-              topId: observedHeadMaxId ?? seg.topId,
-              pendingSegments: headScanQueue.slice(1),
-            });
+            await persistCheckpoint(
+              "incomplete",
+              buildHeadCheckpointData(headScanOffset)
+            );
             console.warn(
               `[sync:galleries] Stopping early during incremental head scan at offset ${headScanOffset} (incomplete empty page; expected ${headPage.total}).`
             );
@@ -1285,6 +1314,44 @@ export async function syncGalleries(
           break;
         }
         let minInHeadPage: number | null = null;
+        let maxInHeadPage: number | null = null;
+        for (const item of headPage.items) {
+          if (minInHeadPage === null || item.id < minInHeadPage) {
+            minInHeadPage = item.id;
+          }
+          if (maxInHeadPage === null || item.id > maxInHeadPage) {
+            maxInHeadPage = item.id;
+          }
+        }
+        if (
+          !segResumeOverlapVerified &&
+          segLastVerifiedMinId !== null &&
+          maxInHeadPage !== null &&
+          maxInHeadPage < segLastVerifiedMinId - 1 &&
+          headScanOffset > 0 &&
+          headScanRewinds < 10
+        ) {
+          headScanRewinds += 1;
+          headScanOffset = Math.max(0, headScanOffset - batchSize);
+          seg.offset = headScanOffset;
+          continue;
+        }
+        segResumeOverlapVerified = true;
+        // Flush any previously verified contiguous range before accepting a disjoint backward page.
+        if (
+          segMaxId !== null &&
+          maxInHeadPage !== null &&
+          maxInHeadPage > segMaxId
+        ) {
+          await flushHeadSegReconcile();
+        }
+        if (
+          segMinCrossId !== null &&
+          minInHeadPage !== null &&
+          minInHeadPage <= segMinCrossId
+        ) {
+          segCrossedMinId = true;
+        }
         const headDisplayable: GalleryListItem[] = [];
         const headNonDisplayable: GalleryListItem[] = [];
         for (const item of headPage.items) {
@@ -1297,9 +1364,6 @@ export async function syncGalleries(
           }
           if (observedHeadMaxId === null || item.id > observedHeadMaxId) {
             observedHeadMaxId = item.id;
-          }
-          if (minInHeadPage === null || item.id < minInHeadPage) {
-            minInHeadPage = item.id;
           }
           if (seenIds.has(item.id)) continue;
           seenIds.add(item.id);
@@ -1322,7 +1386,7 @@ export async function syncGalleries(
         headScanOffset += headPage.items.length;
         seg.offset = headScanOffset;
         if (
-          headScanOffset >= resolveSegStopOffset() ||
+          (segCrossedMinId && headScanOffset >= resolveSegStopOffset()) ||
           (segStopId !== null &&
             minInHeadPage !== null &&
             minInHeadPage <= segStopId)

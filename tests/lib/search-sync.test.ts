@@ -2821,9 +2821,338 @@ describe("syncGalleries", () => {
     );
     expect(rwRes.stoppedEarly).toBe(true);
     expect(rwRes.stoppedReason).toBe("incomplete");
-    // Live skipped item 188 in the unverified gap MUST NEVER be reconciled as deleted!
+    // ID 183 is still live in rwDataset in the unverified gap (between [185,184] and [182,181]) and MUST NOT be marked deleted!
+    expect(rwDataset.some((g) => g.id === 183)).toBe(true);
     expect(
-      rwReconciled.some((r) => r.min <= 188 && r.max >= 188 && !r.seen.includes(188))
+      rwReconciled.some((r) => r.min <= 183 && r.max >= 183 && !r.seen.includes(183))
     ).toBe(false);
+
+    // 21. Commit-only Codex regressions for 9bde453:
+    // - P1 #1: non-zero headScanOffset resume + tail shrinkage backward rewind across unread gap must NEVER delete live [179..185]
+    const tdRwDataset: GalleryListItem[] = Array.from({ length: 40 }, (_, idx) =>
+      makeGallery(200 - idx)
+    ); // 200..161
+    let tdRwFetches = 0;
+    const tdRwReconciled: Array<{ min: number; max: number; seen: number[] }> = [];
+    const { db: tdRwDb } = createFakeDb({
+      total: 40,
+      denseCount: 4,
+      startOffset: 36,
+      maxSyncedId: 164,
+      denseBoundaryId: 164,
+      headMaxId: 168,
+      checkpoint: {
+        mode: "incremental",
+        phase: "head",
+        nextOffset: 36,
+        startOffset: 36,
+        total: 40,
+        pagesFetched: 11,
+        upsertedCount: 22,
+        skippedCount: 0,
+        maxSyncedId: 200,
+        denseBoundaryId: 164,
+        headScanOffset: 22,
+        headScanPreviousHeadId: 168,
+        headScanTopId: 200,
+        previousMaxSyncedId: 164,
+        stoppedReason: "rate_limit",
+        stoppedAt: "2026-10-05T00:00:00.000Z",
+      },
+    });
+    const origTdRwQuery = tdRwDb.query.bind(tdRwDb);
+    const tdRwRes = await syncGalleries(
+      {
+        async query(sql: string, params: unknown[] = []) {
+          if (/UPDATE\s+galleries\s+AS\s+g[\s\S]*status\s*=\s*'deleted'/i.test(sql)) {
+            tdRwReconciled.push({
+              min: Number(params[0]),
+              max: Number(params[1]),
+              seen: (params[2] as number[]) ?? [],
+            });
+          }
+          return origTdRwQuery(sql, params);
+        },
+      },
+      {
+        mode: "incremental",
+        batchSize: 2,
+        minDelayMs: 0,
+        fetchJson: vi.fn(async (path: string) => {
+          const url = new URL(path, "https://veil.ortlinde.com");
+          const limit = Number(url.searchParams.get("limit") ?? "2");
+          const offset = Number(url.searchParams.get("offset") ?? "0");
+          tdRwFetches += 1;
+          // Starting after first resumed head page (fetch 3), delete from tail so rewinds jump left toward 185..179
+          if (tdRwFetches >= 3 && tdRwDataset.length > 10) {
+            tdRwDataset.pop();
+          }
+          return {
+            items: tdRwDataset.slice(offset, offset + limit),
+            total: tdRwDataset.length,
+            offset,
+            limit,
+          };
+        }),
+      }
+    );
+    expect(tdRwRes.stoppedEarly).toBe(true);
+    expect(tdRwRes.stoppedReason).toBe("incomplete");
+    for (let liveId = 179; liveId <= 185; liveId += 1) {
+      expect(tdRwDataset.some((g) => g.id === liveId)).toBe(true);
+      expect(
+        tdRwReconciled.some(
+          (r) => r.min <= liveId && r.max >= liveId && !r.seen.includes(liveId)
+        )
+      ).toBe(false);
+    }
+
+    // - P1 #2: headDelta < 0 shifts pendingPrefixRanges left before persisting rewind checkpoint
+    // so next run (with resumeDelta=0) still scans all 10 shifted galleries.
+    const prShiftDataset: GalleryListItem[] = Array.from({ length: 50 }, (_, idx) =>
+      makeGallery(150 - idx, { uploaded_images: 0, cover: null })
+    ); // 150..101 (holes initially)
+    for (let idx = 35; idx < 45; idx += 1) {
+      prShiftDataset[idx] = makeGallery(150 - idx); // offsets [35..45) = IDs 115..106 are displayable!
+    }
+    for (let idx = 46; idx < 50; idx += 1) {
+      prShiftDataset[idx] = makeGallery(150 - idx);
+    }
+    let prFetchIdx = 0;
+    const prSynced: number[] = [];
+    const { db: prBaseDb, cursorStore: prCursor } = createFakeDb({
+      total: 50,
+      denseCount: 4,
+      startOffset: 46,
+      maxSyncedId: 104,
+      denseBoundaryId: 104,
+      headMaxId: 105,
+      checkpoint: {
+        mode: "incremental",
+        phase: "head",
+        nextOffset: 46,
+        startOffset: 46,
+        total: 50,
+        pagesFetched: 0,
+        upsertedCount: 0,
+        skippedCount: 0,
+        maxSyncedId: 104,
+        denseBoundaryId: 104,
+        headScanOffset: 10,
+        headScanPreviousHeadId: 105,
+        headScanTopId: 150,
+        pendingPrefixRanges: [[35, 45]],
+        previousMaxSyncedId: 104,
+        stoppedReason: "rate_limit",
+        stoppedAt: "2026-10-05T00:00:00.000Z",
+      },
+    });
+    const origPrQuery = prBaseDb.query.bind(prBaseDb);
+    const prDb: DbClient = {
+      async query(sql: string, params: unknown[] = []) {
+        if (/INSERT\s+INTO\s+galleries/i.test(sql)) {
+          prSynced.push(...((params[0] as number[]) ?? []));
+        }
+        return origPrQuery(sql, params);
+      },
+    };
+    const prRun1 = await syncGalleries(prDb, {
+      mode: "incremental",
+      batchSize: 2,
+      minDelayMs: 0,
+      fetchJson: vi.fn(async (path: string) => {
+        const url = new URL(path, "https://veil.ortlinde.com");
+        const limit = Number(url.searchParams.get("limit") ?? "2");
+        const offset = Number(url.searchParams.get("offset") ?? "0");
+        prFetchIdx += 1;
+        // First 2 calls succeed (head probe + first page at offset 10), next 11 delete 1 item from head each
+        if (prFetchIdx >= 3 && prFetchIdx <= 13) {
+          prShiftDataset.shift();
+        }
+        return {
+          items: prShiftDataset.slice(offset, offset + limit),
+          total: prShiftDataset.length,
+          offset,
+          limit,
+        };
+      }),
+    });
+    expect(prRun1.stoppedEarly).toBe(true);
+    const prSavedRange = (
+      prCursor.get("galleries_cursor") as {
+        checkpoint?: { pendingPrefixRanges?: Array<[number, number]> };
+      }
+    ).checkpoint?.pendingPrefixRanges?.[0];
+    expect(prSavedRange).toEqual([24, 39]);
+
+    const prRun2 = await syncGalleries(prDb, {
+      mode: "incremental",
+      batchSize: 10,
+      minDelayMs: 0,
+      fetchJson: vi.fn(async (path: string) => {
+        const url = new URL(path, "https://veil.ortlinde.com");
+        const limit = Number(url.searchParams.get("limit") ?? "10");
+        const offset = Number(url.searchParams.get("offset") ?? "0");
+        return {
+          items: prShiftDataset.slice(offset, offset + limit),
+          total: prShiftDataset.length,
+          offset,
+          limit,
+        };
+      }),
+    });
+    expect(prRun2.stoppedEarly).toBe(false);
+    for (let id = 106; id <= 115; id += 1) {
+      expect(prSynced).toContain(id);
+    }
+
+    // - P2 #1: Coalesced savedOffset===0 when prevTopId=40 was deleted still crosses 40 past adjusted startOffset=2 and deletes 40
+    const coalDataset: GalleryListItem[] = [
+      makeGallery(43),
+      makeGallery(42),
+      // 40 deleted upstream!
+      makeGallery(39),
+      makeGallery(38),
+      makeGallery(37),
+      makeGallery(36),
+    ];
+    const coalReconciled: Array<{ min: number; max: number; seen: number[] }> = [];
+    const { db: coalBaseDb } = createFakeDb({
+      total: 8,
+      denseCount: 4,
+      startOffset: 4,
+      maxSyncedId: 39,
+      denseBoundaryId: 39,
+      headMaxId: 39,
+      checkpoint: {
+        mode: "incremental",
+        phase: "head",
+        nextOffset: 4,
+        startOffset: 4,
+        total: 8,
+        pagesFetched: 1,
+        upsertedCount: 2,
+        skippedCount: 0,
+        maxSyncedId: 40,
+        denseBoundaryId: 39,
+        headScanOffset: 2,
+        headScanPreviousHeadId: 39,
+        headScanTopId: 40,
+        previousMaxSyncedId: 39,
+        stoppedReason: "rate_limit",
+        stoppedAt: "2026-10-05T00:00:00.000Z",
+      },
+    });
+    const origCoalQuery = coalBaseDb.query.bind(coalBaseDb);
+    const coalRes = await syncGalleries(
+      {
+        async query(sql: string, params: unknown[] = []) {
+          if (/UPDATE\s+galleries\s+AS\s+g[\s\S]*status\s*=\s*'deleted'/i.test(sql)) {
+            coalReconciled.push({
+              min: Number(params[0]),
+              max: Number(params[1]),
+              seen: (params[2] as number[]) ?? [],
+            });
+          }
+          return origCoalQuery(sql, params);
+        },
+      },
+      {
+        mode: "incremental",
+        batchSize: 2,
+        minDelayMs: 0,
+        fetchJson: vi.fn(async (path: string) => {
+          const url = new URL(path, "https://veil.ortlinde.com");
+          const limit = Number(url.searchParams.get("limit") ?? "2");
+          const offset = Number(url.searchParams.get("offset") ?? "0");
+          return {
+            items: coalDataset.slice(offset, offset + limit),
+            total: coalDataset.length,
+            offset,
+            limit,
+          };
+        }),
+      }
+    );
+    expect(coalRes.stoppedEarly).toBe(false);
+    expect(
+      coalReconciled.some((r) => r.min <= 40 && r.max >= 40 && !r.seen.includes(40))
+    ).toBe(true);
+
+    // - P2 #2: Resume from headScanLastProcessedId=184 verifies overlap when 183 is deleted and page starts at [182, 181]
+    const ovDataset: GalleryListItem[] = [
+      makeGallery(190),
+      makeGallery(189),
+      makeGallery(185),
+      makeGallery(184),
+      // 183 deleted upstream!
+      makeGallery(182),
+      makeGallery(181),
+      makeGallery(180),
+      makeGallery(179),
+    ];
+    const ovReconciled: Array<{ min: number; max: number; seen: number[] }> = [];
+    const { db: ovBaseDb } = createFakeDb({
+      total: 8,
+      denseCount: 2,
+      startOffset: 6,
+      maxSyncedId: 180,
+      denseBoundaryId: 180,
+      headMaxId: 180,
+      checkpoint: {
+        mode: "incremental",
+        phase: "head",
+        nextOffset: 6,
+        startOffset: 6,
+        total: 8,
+        pagesFetched: 2,
+        upsertedCount: 4,
+        skippedCount: 0,
+        maxSyncedId: 190,
+        denseBoundaryId: 180,
+        headScanOffset: 4,
+        headScanPreviousHeadId: 180,
+        headScanTopId: 190,
+        headScanLastProcessedId: 184,
+        previousMaxSyncedId: 180,
+        stoppedReason: "incomplete",
+        stoppedAt: "2026-10-05T00:00:00.000Z",
+      },
+    });
+    const origOvQuery = ovBaseDb.query.bind(ovBaseDb);
+    const ovRes = await syncGalleries(
+      {
+        async query(sql: string, params: unknown[] = []) {
+          if (/UPDATE\s+galleries\s+AS\s+g[\s\S]*status\s*=\s*'deleted'/i.test(sql)) {
+            ovReconciled.push({
+              min: Number(params[0]),
+              max: Number(params[1]),
+              seen: (params[2] as number[]) ?? [],
+            });
+          }
+          return origOvQuery(sql, params);
+        },
+      },
+      {
+        mode: "incremental",
+        batchSize: 2,
+        minDelayMs: 0,
+        fetchJson: vi.fn(async (path: string) => {
+          const url = new URL(path, "https://veil.ortlinde.com");
+          const limit = Number(url.searchParams.get("limit") ?? "2");
+          const offset = Number(url.searchParams.get("offset") ?? "0");
+          return {
+            items: ovDataset.slice(offset, offset + limit),
+            total: ovDataset.length,
+            offset,
+            limit,
+          };
+        }),
+      }
+    );
+    expect(ovRes.stoppedEarly).toBe(false);
+    expect(
+      ovReconciled.some((r) => r.min <= 183 && r.max >= 183 && !r.seen.includes(183))
+    ).toBe(true);
   });
 });
