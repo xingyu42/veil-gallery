@@ -1195,12 +1195,12 @@ export async function loadCachedGallerySearch(
     );
     const totalPromise = getCachedBrowseGalleriesTotal(db, category);
     const [page, cachedTotal] = await Promise.all([pagePromise, totalPromise]);
-    const total = page.total >= 0 ? page.total : cachedTotal;
     const nextOffset = offset + page.items.length;
+    const total = page.total >= 0 ? page.total : Math.max(cachedTotal, nextOffset);
     return {
       ...page,
       total,
-      has_next: page.items.length > 0 && nextOffset < total,
+      has_next: page.has_next,
       next_offset: nextOffset,
     };
   }
@@ -1230,7 +1230,7 @@ async function browseWithoutQuery(
   offset: number,
   usePgSearch: boolean,
   skipBrowseCount = false
-): Promise<{ items: GalleryListItem[]; total: number }> {
+): Promise<{ items: GalleryListItem[]; total: number; hasNext?: boolean }> {
   const queryParams: unknown[] = [];
   const categoryClause = appendCategoryFilter(category, queryParams);
   const tagClause = appendHybridTagFilters(tags, queryParams, usePgSearch);
@@ -1238,7 +1238,7 @@ async function browseWithoutQuery(
   const orderBy = buildOrderBy(sort, "");
 
   if (tags.length === 0) {
-    const allParams = [...queryParams, limit, offset];
+    const allParams = [...queryParams, limit + 1, offset];
     const limitParam = `$${queryParams.length + 1}`;
     const offsetParam = `$${queryParams.length + 2}`;
     const rows = await db.query(
@@ -1249,16 +1249,22 @@ async function browseWithoutQuery(
        LIMIT ${limitParam} OFFSET ${offsetParam}`,
       allParams
     );
-    const items = rows.map(mapRowToGalleryListItem);
+    const hasNext = rows.length > limit;
+    const items = (hasNext ? rows.slice(0, limit) : rows).map(
+      mapRowToGalleryListItem
+    );
     const total =
-      items.length === 0 && offset === 0
+      !hasNext && items.length === 0 && offset === 0
         ? 0
-        : items.length > 0 && items.length < limit
+        : !hasNext && items.length > 0
           ? offset + items.length
           : skipBrowseCount
             ? -1
-            : await getCachedBrowseGalleriesTotal(db, category);
-    return { items, total };
+            : Math.max(
+                await getCachedBrowseGalleriesTotal(db, category),
+                offset + items.length
+              );
+    return { items, total, hasNext };
   }
 
   return queryPagedRows(db, whereClause, queryParams, orderBy, [], limit, offset);
@@ -1283,7 +1289,7 @@ export async function searchGalleries(
   const offset = Math.max(0, Math.floor(params.offset ?? 0));
 
   if (!rawQuery) {
-    let page: { items: GalleryListItem[]; total: number };
+    let page: { items: GalleryListItem[]; total: number; hasNext?: boolean };
     if (tags.length === 0) {
       page = await browseWithoutQuery(
         db,
@@ -1338,12 +1344,16 @@ export async function searchGalleries(
     }
 
     const nextOffset = offset + page.items.length;
+    const hasNext =
+      page.hasNext !== undefined
+        ? page.hasNext
+        : page.items.length > 0 && page.total >= 0 && nextOffset < page.total;
     return {
       items: page.items,
       total: page.total,
       limit,
       offset,
-      has_next: page.items.length > 0 && page.total >= 0 && nextOffset < page.total,
+      has_next: hasNext,
       next_offset: nextOffset,
       sort,
       q: rawQuery,

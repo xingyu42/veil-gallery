@@ -72,12 +72,13 @@ export async function GET(req: NextRequest) {
         getCachedBrowseGalleriesTotal(db, category || null),
       ]);
 
-      const resolvedTotal = page.total >= 0 ? page.total : browseTotal;
-      const nextOffset = indexOffset + page.items.length;
+      const resolvedTotal =
+        page.total >= 0
+          ? page.total
+          : Math.max(browseTotal, indexOffset + page.items.length);
       const resolvedPage = {
         ...page,
         total: resolvedTotal,
-        has_next: page.items.length > 0 && nextOffset < resolvedTotal,
       };
 
       const ready = baselineReady || (Boolean(category) && resolvedPage.total > 0);

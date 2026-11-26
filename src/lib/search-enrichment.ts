@@ -711,16 +711,19 @@ export async function updateExistingEnrichmentFromDetail(
   const searchTags = normalizeSearchTags(cleanedSearchTags, searchTitle ?? "");
   const updatedAt = gallery.updated_at?.trim() || null;
 
-  // Never let versionless (updated_at IS NULL) partial details overwrite already-enriched metadata
+  // Never let versionless (updated_at IS NULL) or known-stale partial details overwrite already-enriched metadata
   const isDetailFresherOrEqual =
     "($11::timestamptz IS NOT NULL AND (updated_at IS NULL OR $11::timestamptz >= updated_at))";
-  const canOverwriteEnrichmentFields = `(enriched_at IS NULL OR ${isDetailFresherOrEqual})`;
+  const isVersionlessUnenriched =
+    "($11::timestamptz IS NULL AND enriched_at IS NULL)";
+  const canOverwriteEnrichmentFields = `(${isDetailFresherOrEqual} OR ${isVersionlessUnenriched})`;
 
   const updatedRows = await db.query(
     `UPDATE galleries
      SET title = CASE
            WHEN $2::text IS NOT NULL AND ${isDetailFresherOrEqual} THEN $2
-           ELSE COALESCE(NULLIF(title, ''), $2)
+           WHEN $2::text IS NOT NULL AND NULLIF(title, '') IS NULL THEN $2
+           ELSE title
          END,
          search_title = CASE
            WHEN $3::text IS NOT NULL AND ${isDetailFresherOrEqual} THEN $3
@@ -745,26 +748,26 @@ export async function updateExistingEnrichmentFromDetail(
          END,
          model_name = CASE
            WHEN $12::boolean AND ${isDetailFresherOrEqual} THEN $8
-           WHEN enriched_at IS NULL THEN COALESCE($8, model_name)
+           WHEN ${isVersionlessUnenriched} THEN COALESCE($8, model_name)
            WHEN NOT $12::boolean THEN COALESCE(model_name, $8)
            ELSE model_name
          END,
          model_name_cn = CASE
            WHEN $13::boolean AND ${isDetailFresherOrEqual} THEN $9
-           WHEN enriched_at IS NULL THEN COALESCE($9, model_name_cn)
+           WHEN ${isVersionlessUnenriched} THEN COALESCE($9, model_name_cn)
            WHEN NOT $13::boolean THEN COALESCE(model_name_cn, $9)
            ELSE model_name_cn
          END,
          release_time = CASE
            WHEN $14::boolean AND ${isDetailFresherOrEqual} THEN $10::timestamptz
-           WHEN enriched_at IS NULL THEN COALESCE($10::timestamptz, release_time)
+           WHEN ${isVersionlessUnenriched} THEN COALESCE($10::timestamptz, release_time)
            WHEN NOT $14::boolean THEN COALESCE(release_time, $10::timestamptz)
            ELSE release_time
          END,
          updated_at = COALESCE(GREATEST(updated_at, $11::timestamptz), updated_at),
          enriched_at = CASE
            WHEN ${isDetailFresherOrEqual} THEN NOW()
-           WHEN enriched_at IS NULL THEN NOW()
+           WHEN ${isVersionlessUnenriched} THEN NOW()
            ELSE enriched_at
          END,
          synced_at = NOW()

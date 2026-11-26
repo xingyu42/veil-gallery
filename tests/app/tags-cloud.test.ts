@@ -1,5 +1,8 @@
 import { describe, expect, it } from "vitest";
-import { parseTagsUrlParams } from "@/components/TagsCloud";
+import {
+  parseTagsUrlParams,
+  shouldHandleTagsHistoryLocation,
+} from "@/components/TagsCloud";
 
 describe("TagsCloud URL parameter restoration", () => {
   it("parses q, sort, and page from window query strings after back navigation", () => {
@@ -23,5 +26,11 @@ describe("TagsCloud URL parameter restoration", () => {
       sort: "popular",
       page: 1,
     });
+  });
+
+  it("ignores history state synchronization when pathname is not /tags", () => {
+    expect(shouldHandleTagsHistoryLocation("/tags")).toBe(true);
+    expect(shouldHandleTagsHistoryLocation("/galleries")).toBe(false);
+    expect(shouldHandleTagsHistoryLocation("/search")).toBe(false);
   });
 });

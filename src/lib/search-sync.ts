@@ -37,6 +37,8 @@ export interface GalleriesSyncCheckpoint {
   prefixTailBoundaryMinId?: number | null;
   headScanOffset?: number;
   headScanPreviousHeadId?: number | null;
+  headScanCatchup?: boolean;
+  headScanTopId?: number | null;
   headMaxId?: number | null;
   prefixReachedDenseTailBoundary?: boolean;
   streamShifted?: boolean;
@@ -583,13 +585,21 @@ export async function syncGalleries(
       initialHeadId === resumePriorHead + 1;
     if (activeCheckpoint.phase === "head") {
       resumeHeadScan = true;
-      initialHeadScanOffset = Math.max(
-        0,
-        Math.min(
-          total,
-          (activeCheckpoint.headScanOffset ?? 0) + resumeDelta
-        )
-      );
+      isResumeCatchupHeadScan = Boolean(activeCheckpoint.headScanCatchup);
+      const headPrependedWhilePaused =
+        resumeDelta > 0 ||
+        (initialHeadId !== null &&
+          activeCheckpoint.headScanTopId != null &&
+          initialHeadId > activeCheckpoint.headScanTopId);
+      initialHeadScanOffset = headPrependedWhilePaused
+        ? 0
+        : Math.max(
+            0,
+            Math.min(
+              total,
+              (activeCheckpoint.headScanOffset ?? 0) + resumeDelta
+            )
+          );
       incrementalHeadTargetId =
         activeCheckpoint.headScanPreviousHeadId ?? null;
     } else if (
@@ -603,12 +613,13 @@ export async function syncGalleries(
       incrementalHeadTargetId = resumePriorHead;
       checkpointHeadMaxId = resumePriorHead;
     }
+    const headScanStartsAtZero = resumeHeadScan && initialHeadScanOffset === 0;
     if (head.items.length > 0) {
       const headItem = head.items[0]!;
       if (!isDisplayableGallery(headItem)) {
         await markNonDisplayableExisting(db, [headItem]);
       } else if (
-        !resumeHeadScan &&
+        !headScanStartsAtZero &&
         (effectiveMode === "incremental" || startOffset > 0 || hasSingleNewHeadOnly)
       ) {
         await upsertGalleryBatch(db, [headItem]);
@@ -626,7 +637,7 @@ export async function syncGalleries(
         activeCheckpoint.pendingPrefixRanges,
         resumeDelta,
         total,
-        !resumeHeadScan && resumeDelta > (headAlreadyCheckedHole ? 1 : 0)
+        !headScanStartsAtZero && resumeDelta > (headAlreadyCheckedHole ? 1 : 0)
       );
       if (
         headAlreadyCheckedHole &&
@@ -957,7 +968,8 @@ export async function syncGalleries(
         mode: effectiveMode,
         phase: headCheckpoint
           ? "head"
-          : pendingPrefixRanges.length > 0 && cursorOffset >= total
+          : (pendingPrefixRanges.length > 0 || prefixReachedDenseTailBoundary) &&
+              cursorOffset >= total
             ? "prefix"
             : "main",
         nextOffset: cursorOffset,
@@ -979,6 +991,8 @@ export async function syncGalleries(
         prefixTailBoundaryMinId,
         headScanOffset: headCheckpoint?.offset,
         headScanPreviousHeadId: headCheckpoint?.previousHeadId,
+        headScanCatchup: headCheckpoint ? isResumeCatchupHeadScan : undefined,
+        headScanTopId: headCheckpoint ? observedHeadMaxId : undefined,
         headMaxId: headScanCompleted
           ? (observedHeadMaxId ?? checkpointHeadMaxId)
           : checkpointHeadMaxId,
@@ -1599,67 +1613,69 @@ export async function syncGalleries(
         await persistCheckpoint(null);
       }
     }
+  }
 
-    // Reconcile any deleted ID sitting strictly between the end of the prefix scan
-    // and the start of the dense tail ONLY when the two scanned windows are confirmed adjacent.
-    if (
-      prefixReachedDenseTailBoundary &&
-      pendingPrefixRanges.length === 0 &&
-      prefixTailBoundaryMinId !== null &&
-      denseTailFirstMaxId !== null &&
-      prefixTailBoundaryMinId - 1 > denseTailFirstMaxId
-    ) {
-      const bridgeSeen = new Set<number>([
-        denseTailFirstMaxId,
-        prefixTailBoundaryMinId,
-      ]);
-      for (const id of seenIds) {
-        if (id >= denseTailFirstMaxId && id <= prefixTailBoundaryMinId) {
-          bridgeSeen.add(id);
-        }
-      }
-      let adjacencyConfirmed = !streamShifted;
-      if (streamShifted) {
-        let boundaryCheck: GalleryPageWindow;
-        try {
-          boundaryCheck = await fetchWindow(startOffset, 1);
-        } catch (error) {
-          const reason = classifyUpstreamStopReason(error);
-          if (reason) {
-            await persistCheckpoint(reason);
-            console.warn(
-              `[sync:galleries] Stopping early during prefix-dense adjacency check at offset ${startOffset} (${reason}).`
-            );
-            return {
-              mode: effectiveMode,
-              total,
-              startOffset,
-              pagesFetched,
-              upsertedCount,
-              skippedCount,
-              maxSyncedId,
-              nextOffset: cursorOffset,
-              stoppedEarly: true,
-              stoppedReason: reason,
-            };
-          }
-          throw error;
-        }
-        const checkId = boundaryCheck.items[0]?.id ?? null;
-        if (checkId !== null) {
-          bridgeSeen.add(checkId);
-          adjacencyConfirmed = checkId <= denseTailFirstMaxId;
-        }
-      }
-      if (adjacencyConfirmed) {
-        await reconcileDeletedInRange(
-          db,
-          denseTailFirstMaxId,
-          prefixTailBoundaryMinId,
-          bridgeSeen
-        );
+  // Reconcile any deleted ID sitting strictly between the end of the prefix scan
+  // and the start of the dense tail ONLY when the two scanned windows are confirmed adjacent
+  // (placed outside the prefix-range loop so an interrupted adjacency check still retries on resume).
+  if (
+    prefixReachedDenseTailBoundary &&
+    pendingPrefixRanges.length === 0 &&
+    prefixTailBoundaryMinId !== null &&
+    denseTailFirstMaxId !== null &&
+    prefixTailBoundaryMinId - 1 > denseTailFirstMaxId
+  ) {
+    const bridgeSeen = new Set<number>([
+      denseTailFirstMaxId,
+      prefixTailBoundaryMinId,
+    ]);
+    for (const id of seenIds) {
+      if (id >= denseTailFirstMaxId && id <= prefixTailBoundaryMinId) {
+        bridgeSeen.add(id);
       }
     }
+    let adjacencyConfirmed = !streamShifted;
+    if (streamShifted) {
+      let boundaryCheck: GalleryPageWindow;
+      try {
+        boundaryCheck = await fetchWindow(startOffset, 1);
+      } catch (error) {
+        const reason = classifyUpstreamStopReason(error);
+        if (reason) {
+          await persistCheckpoint(reason);
+          console.warn(
+            `[sync:galleries] Stopping early during prefix-dense adjacency check at offset ${startOffset} (${reason}).`
+          );
+          return {
+            mode: effectiveMode,
+            total,
+            startOffset,
+            pagesFetched,
+            upsertedCount,
+            skippedCount,
+            maxSyncedId,
+            nextOffset: cursorOffset,
+            stoppedEarly: true,
+            stoppedReason: reason,
+          };
+        }
+        throw error;
+      }
+      const checkId = boundaryCheck.items[0]?.id ?? null;
+      if (checkId !== null) {
+        bridgeSeen.add(checkId);
+        adjacencyConfirmed = checkId <= denseTailFirstMaxId;
+      }
+    }
+    if (adjacencyConfirmed) {
+      await reconcileDeletedInRange(
+        db,
+        denseTailFirstMaxId,
+        prefixTailBoundaryMinId,
+        bridgeSeen
+      );
+    }
+    prefixReachedDenseTailBoundary = false;
   }
 
   // Reconcile galleries deleted upstream within the scanned ID segment

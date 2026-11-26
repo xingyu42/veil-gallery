@@ -73,7 +73,7 @@ beforeEach(() => {
 });
 
 describe("GET /api/galleries", () => {
-  it("queries Neon index by default without touching upstream when configured and separates COUNT(*) from paged fetch", async () => {
+  it("queries Neon index by default without touching upstream when configured and separates COUNT(*) from limit+1 paged fetch", async () => {
     const executed: Array<{ sql: string; params: unknown[] }> = [];
     const query = vi.fn(async (sql: string, params: unknown[] = []) => {
       executed.push({ sql, params });
@@ -86,6 +86,7 @@ describe("GET /api/galleries", () => {
       return [
         makeDbRow(1001, { category: "XiuRen秀人网" }),
         makeDbRow(1002, { category: "Cosplay" }),
+        makeDbRow(1003, { category: "Cosplay" }), // limit+1 sentinel proves has_next=true even if cached total drifts
       ];
     });
     mocks.getDb.mockReturnValue({ query });
@@ -108,7 +109,26 @@ describe("GET /api/galleries", () => {
     );
     expect(listQueries).toHaveLength(1);
     expect(listQueries[0]!.sql).not.toMatch(/COUNT\(\*\)\s+OVER/i);
+    expect(listQueries[0]!.params).toContain(3); // limit + 1
     expect(executed.some((q) => /SELECT\s+COUNT\(\*\)::int/i.test(q.sql))).toBe(true);
+
+    // P2: Stale cached total (2) MUST NOT truncate has_next when limit+1 query sees a 3rd row
+    mocks.getDb.mockReturnValue({
+      query: vi.fn(async (sql: string) => {
+        if (/FROM\s+sync_state/i.test(sql)) {
+          return [{ value: { lastFullSyncAt: "2026-10-05T00:00:00.000Z" } }];
+        }
+        if (/SELECT\s+COUNT\(\*\)::int\s+AS\s+total_count/i.test(sql)) {
+          return [{ total_count: 2 }];
+        }
+        return [makeDbRow(1001), makeDbRow(1002), makeDbRow(1003)];
+      }),
+    });
+    const staleCountRes = await GET(makeRequest("limit=2&offset=0"));
+    expect(staleCountRes.status).toBe(200);
+    const staleCountBody = await staleCountRes.json();
+    expect(staleCountBody.items).toHaveLength(2);
+    expect(staleCountBody.has_next).toBe(true);
   });
 
   it("filters Neon index by exact category and aggregates categories when requested", async () => {

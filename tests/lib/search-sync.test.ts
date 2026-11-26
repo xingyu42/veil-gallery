@@ -1913,5 +1913,246 @@ describe("syncGalleries", () => {
     expect(
       (simCursor.get("galleries_cursor") as { headMaxId?: number }).headMaxId
     ).toBe(202);
+
+    // 19. Commit-only Codex regressions:
+    // - P1 #1: resuming phase="head" checkpoint after prepends (22, 21) during pause captures 22 & 21 before advancing headMaxId
+    const hrDataset: GalleryListItem[] = [
+      makeGallery(20),
+      makeGallery(19),
+      makeGallery(18, { uploaded_images: 0, cover: null }),
+      makeGallery(17),
+      makeGallery(16),
+    ];
+    const hrSynced: number[] = [];
+    const { db: hrBaseDb, cursorStore: hrCursor } = createFakeDb({
+      total: 3,
+      denseCount: 2,
+      startOffset: 1,
+      maxSyncedId: 17,
+      denseBoundaryId: 17,
+      headMaxId: 18,
+    });
+    const origHrQuery = hrBaseDb.query.bind(hrBaseDb);
+    const hrDb: DbClient = {
+      async query(sql: string, params: unknown[] = []) {
+        if (/INSERT\s+INTO\s+galleries/i.test(sql)) {
+          hrSynced.push(...((params[0] as number[]) ?? []));
+        }
+        return origHrQuery(sql, params);
+      },
+    };
+    const hrRun1 = await syncGalleries(hrDb, {
+      mode: "incremental",
+      batchSize: 1,
+      minDelayMs: 0,
+      fetchJson: vi.fn(async (path: string) => {
+        const url = new URL(path, "https://veil.ortlinde.com");
+        const limit = Number(url.searchParams.get("limit") ?? "1");
+        const offset = Number(url.searchParams.get("offset") ?? "0");
+        // Fail on offset=1 inside head scan after capturing 20 at offset=0
+        if (offset === 1 && hrSynced.includes(20)) {
+          throw new Error("RATE_LIMIT");
+        }
+        return {
+          items: hrDataset.slice(offset, offset + limit),
+          total: hrDataset.length,
+          offset,
+          limit,
+        };
+      }),
+    });
+    expect(hrRun1.stoppedEarly).toBe(true);
+    // Pause prepends 22, 21 while checkpoint is paused in phase="head"
+    hrDataset.unshift(makeGallery(22), makeGallery(21));
+    hrSynced.length = 0;
+    const hrRun2 = await syncGalleries(hrDb, {
+      mode: "incremental",
+      batchSize: 2,
+      minDelayMs: 0,
+      fetchJson: vi.fn(async (path: string) => {
+        const url = new URL(path, "https://veil.ortlinde.com");
+        const limit = Number(url.searchParams.get("limit") ?? "2");
+        const offset = Number(url.searchParams.get("offset") ?? "0");
+        return {
+          items: hrDataset.slice(offset, offset + limit),
+          total: hrDataset.length,
+          offset,
+          limit,
+        };
+      }),
+    });
+    expect(hrRun2.stoppedEarly).toBe(false);
+    expect(hrSynced).toContain(22);
+    expect(hrSynced).toContain(21);
+    expect(hrSynced).toContain(19);
+    expect(
+      (hrCursor.get("galleries_cursor") as { headMaxId?: number }).headMaxId
+    ).toBe(22);
+
+    // - P1 #2: catchup head scan exceeding startOffset=3 persists headScanCatchup across nested pause
+    const catDataset: GalleryListItem[] = [
+      makeGallery(200),
+      makeGallery(199),
+      makeGallery(198, { uploaded_images: 0, cover: null }),
+      ...Array.from({ length: 12 }, (_, idx) => makeGallery(197 - idx)),
+    ]; // startOffset = 3 (wait: offset 0 is displayable, make holes 200..198? Wait: use startOffset=3 dense=197..186!)
+    catDataset[0] = makeGallery(200, { uploaded_images: 0, cover: null });
+    catDataset[1] = makeGallery(199, { uploaded_images: 0, cover: null });
+    const catSynced: number[] = [];
+    const { db: catBaseDb, cursorStore: catCursor } = createFakeDb();
+    const origCatQuery = catBaseDb.query.bind(catBaseDb);
+    const catDb: DbClient = {
+      async query(sql: string, params: unknown[] = []) {
+        if (/INSERT\s+INTO\s+galleries/i.test(sql)) {
+          catSynced.push(...((params[0] as number[]) ?? []));
+        }
+        return origCatQuery(sql, params);
+      },
+    };
+    const catRun1 = await syncGalleries(catDb, {
+      mode: "full",
+      batchSize: 2,
+      minDelayMs: 0,
+      fetchJson: vi.fn(async (path: string) => {
+        const url = new URL(path, "https://veil.ortlinde.com");
+        const limit = Number(url.searchParams.get("limit") ?? "2");
+        const offset = Number(url.searchParams.get("offset") ?? "0");
+        if (offset === 5 && limit === 2 && catSynced.includes(197)) {
+          throw new Error("RATE_LIMIT");
+        }
+        return {
+          items: catDataset.slice(offset, offset + limit),
+          total: catDataset.length,
+          offset,
+          limit,
+        };
+      }),
+    });
+    expect(catRun1.stoppedEarly).toBe(true);
+    // Pause prepends 206..201 (+6) and deletes 6 tail records (-6) -> startOffset=3, resumeDelta=0
+    catDataset.unshift(
+      makeGallery(206),
+      makeGallery(205),
+      makeGallery(204),
+      makeGallery(203),
+      makeGallery(202),
+      makeGallery(201)
+    );
+    catDataset.splice(-6, 6);
+    catSynced.length = 0;
+    let catPauseTriggered = false;
+    const catRun2 = await syncGalleries(catDb, {
+      mode: "incremental",
+      batchSize: 2,
+      minDelayMs: 0,
+      fetchJson: vi.fn(async (path: string) => {
+        const url = new URL(path, "https://veil.ortlinde.com");
+        const limit = Number(url.searchParams.get("limit") ?? "2");
+        const offset = Number(url.searchParams.get("offset") ?? "0");
+        if (!catPauseTriggered && offset === 2 && limit === 2) {
+          catPauseTriggered = true;
+          throw new Error("RATE_LIMIT");
+        }
+        return {
+          items: catDataset.slice(offset, offset + limit),
+          total: catDataset.length,
+          offset,
+          limit,
+        };
+      }),
+    });
+    expect(catRun2.stoppedEarly).toBe(true);
+    expect(catSynced).toEqual(expect.arrayContaining([206, 205]));
+    const catRun3 = await syncGalleries(catDb, {
+      mode: "incremental",
+      batchSize: 2,
+      minDelayMs: 0,
+      fetchJson: vi.fn(async (path: string) => {
+        const url = new URL(path, "https://veil.ortlinde.com");
+        const limit = Number(url.searchParams.get("limit") ?? "2");
+        const offset = Number(url.searchParams.get("offset") ?? "0");
+        return {
+          items: catDataset.slice(offset, offset + limit),
+          total: catDataset.length,
+          offset,
+          limit,
+        };
+      }),
+    });
+    expect(catRun3.stoppedEarly).toBe(false);
+    expect(catSynced).toEqual(expect.arrayContaining([204, 203, 202, 201]));
+    expect(
+      (catCursor.get("galleries_cursor") as { headMaxId?: number }).headMaxId
+    ).toBe(206);
+
+    // - P2 #3: interrupted prefix-dense adjacency check retries on next resume even when pendingPrefixRanges is empty
+    const adjDataset: GalleryListItem[] = [
+      makeGallery(40),
+      makeGallery(39),
+      ...Array.from({ length: 12 }, (_, idx) =>
+        makeGallery(38 - idx, { uploaded_images: 0, cover: null })
+      ),
+      makeGallery(24, { uploaded_images: 0, cover: null }),
+      makeGallery(23, { uploaded_images: 0, cover: null }),
+      // 22 missing between 23 and 21
+      ...Array.from({ length: 8 }, (_, idx) => makeGallery(21 - idx)),
+    ];
+    let adjPrepended = false;
+    let adjCheckFailed = false;
+    const adjSynced: number[] = [];
+    const adjReconciled: Array<{ min: number; max: number; seen: number[] }> = [];
+    const { db: adjBaseDb } = createFakeDb();
+    const origAdjQuery = adjBaseDb.query.bind(adjBaseDb);
+    const adjDb: DbClient = {
+      async query(sql: string, params: unknown[] = []) {
+        if (/INSERT\s+INTO\s+galleries/i.test(sql)) {
+          adjSynced.push(...((params[0] as number[]) ?? []));
+        }
+        if (/UPDATE\s+galleries\s+AS\s+g[\s\S]*status\s*=\s*'deleted'/i.test(sql)) {
+          adjReconciled.push({
+            min: Number(params[0]),
+            max: Number(params[1]),
+            seen: (params[2] as number[]) ?? [],
+          });
+        }
+        return origAdjQuery(sql, params);
+      },
+    };
+    const adjFetch = vi.fn(async (path: string) => {
+      const url = new URL(path, "https://veil.ortlinde.com");
+      const limit = Number(url.searchParams.get("limit") ?? "2");
+      const offset = Number(url.searchParams.get("offset") ?? "0");
+      if (!adjPrepended && offset === 2 && limit === 2 && adjSynced.includes(21)) {
+        adjPrepended = true;
+        adjDataset.unshift(makeGallery(41));
+      }
+      if (!adjCheckFailed && adjPrepended && offset === 17 && limit === 1) {
+        adjCheckFailed = true;
+        throw new Error("RATE_LIMIT");
+      }
+      return {
+        items: adjDataset.slice(offset, offset + limit),
+        total: adjDataset.length,
+        offset,
+        limit,
+      };
+    });
+    const adjRun1 = await syncGalleries(adjDb, {
+      mode: "full",
+      batchSize: 2,
+      minDelayMs: 0,
+      fetchJson: adjFetch,
+    });
+    expect(adjRun1.stoppedEarly).toBe(true);
+    const adjRun2 = await syncGalleries(adjDb, {
+      mode: "full",
+      batchSize: 2,
+      minDelayMs: 0,
+      fetchJson: adjFetch,
+    });
+    expect(adjRun2.stoppedEarly).toBe(false);
+    expect(
+      adjReconciled.some((r) => r.min <= 21 && r.max >= 23 && !r.seen.includes(22))
+    ).toBe(true);
   });
 });

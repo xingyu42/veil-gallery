@@ -30,6 +30,10 @@ export function parseTagsUrlParams(search: string): {
   return { q, sort, page };
 }
 
+export function shouldHandleTagsHistoryLocation(pathname: string): boolean {
+  return pathname === "/tags";
+}
+
 interface TagsCloudProps {
   initialQuery: string;
   initialSort: TagSort;
@@ -93,7 +97,12 @@ export default function TagsCloud({
 
   const syncBrowserUrl = useCallback(
     (qVal: string, sortVal: TagSort, pageNum: number) => {
-      if (typeof window === "undefined") return;
+      if (
+        typeof window === "undefined" ||
+        !shouldHandleTagsHistoryLocation(window.location.pathname)
+      ) {
+        return;
+      }
       const params = new URLSearchParams();
       if (qVal.trim()) params.set("q", qVal.trim());
       if (sortVal !== "popular") params.set("sort", sortVal);
@@ -109,7 +118,8 @@ export default function TagsCloud({
       qVal: string,
       sortVal: TagSort,
       pageNum: number,
-      scrollToTop = false
+      scrollToTop = false,
+      syncUrl = true
     ) => {
       abortRef.current?.abort();
       const controller = new AbortController();
@@ -118,7 +128,9 @@ export default function TagsCloud({
       setLoading(true);
       setError(null);
       setFailedPage(null);
-      syncBrowserUrl(qVal, sortVal, pageNum);
+      if (syncUrl) {
+        syncBrowserUrl(qVal, sortVal, pageNum);
+      }
       const nextKey = `${qVal}::${sortVal}`;
       lastFetchedQuerySortRef.current = nextKey;
       setCommittedKey(nextKey);
@@ -196,7 +208,10 @@ export default function TagsCloud({
     abortRef.current = null;
     if (debounceRef.current) clearTimeout(debounceRef.current);
 
-    if (typeof window !== "undefined") {
+    if (
+      typeof window !== "undefined" &&
+      shouldHandleTagsHistoryLocation(window.location.pathname)
+    ) {
       const urlState = parseTagsUrlParams(window.location.search);
       if (
         urlState.q !== initialQuery.trim() ||
@@ -211,7 +226,7 @@ export default function TagsCloud({
         lastFetchedQuerySortRef.current = reconciledKey;
         setCommittedKey(reconciledKey);
         currentStateRef.current = urlState;
-        void fetchTags(urlState.q, urlState.sort, urlState.page);
+        void fetchTags(urlState.q, urlState.sort, urlState.page, false, false);
         return;
       }
     }
@@ -242,6 +257,9 @@ export default function TagsCloud({
   useEffect(() => {
     if (typeof window === "undefined") return;
     const handlePopState = () => {
+      if (!shouldHandleTagsHistoryLocation(window.location.pathname)) {
+        return;
+      }
       const urlState = parseTagsUrlParams(window.location.search);
       const cur = currentStateRef.current;
       if (
@@ -259,7 +277,7 @@ export default function TagsCloud({
       setSortMode(urlState.sort);
       setPage(urlState.page);
       currentStateRef.current = urlState;
-      void fetchTags(urlState.q, urlState.sort, urlState.page);
+      void fetchTags(urlState.q, urlState.sort, urlState.page, false, false);
     };
     window.addEventListener("popstate", handlePopState);
     return () => {

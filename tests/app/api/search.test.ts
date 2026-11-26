@@ -258,7 +258,7 @@ describe("GET /api/search", () => {
       (e) => /FROM\s+galleries/i.test(e.sql) && !isCategoryAggSql(e.sql) && !isAliasLookupSql(e.sql)
     )!;
     expect(categoryOnlySql.sql).toMatch(/category\s*=\s*\$1/i);
-    expect(categoryOnlySql.params).toEqual(["Cosplay", 12, 0]);
+    expect(categoryOnlySql.params).toEqual(["Cosplay", 13, 0]);
 
     // Combined q + category with matched_categories capped at 6 (exact match ranked first)
     executed.length = 0;
