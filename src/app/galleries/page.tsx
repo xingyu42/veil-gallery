@@ -5,6 +5,7 @@ import InfiniteGalleries from "@/components/InfiniteGalleries";
 import { getGalleries } from "@/lib/api";
 import { getDb } from "@/lib/db";
 import { sanitizeDbErrorMessage } from "@/lib/db-error";
+import { withSearchCache } from "@/lib/search-cache";
 import {
   CATEGORY_FILTER_UNAVAILABLE_MESSAGE,
   getSearchCategories,
@@ -36,20 +37,28 @@ export default async function GalleriesPage({ searchParams }: Props) {
   const db = getDb();
   if (db) {
     try {
-      const [indexPage, indexCategories, baselineReady] = await Promise.all([
-        searchGalleries(db, {
-          category: category || undefined,
-          sort: "latest",
-          limit: 12,
-          offset: 0,
-        }),
-        getSearchCategories(db),
-        isGalleryIndexReady(db),
-      ]);
-      const ready = baselineReady || (Boolean(category) && indexPage.total > 0);
-      if (ready) {
-        data = { ...indexPage, source: "index" };
-        categories = indexCategories;
+      const cached = await withSearchCache(
+        ["galleries-ssr", category],
+        300,
+        async () => {
+          const [indexPage, indexCategories, baselineReady] = await Promise.all([
+            searchGalleries(db, {
+              category: category || undefined,
+              sort: "latest",
+              limit: 12,
+              offset: 0,
+            }),
+            getSearchCategories(db),
+            isGalleryIndexReady(db),
+          ]);
+          const ready =
+            baselineReady || (Boolean(category) && indexPage.total > 0);
+          return { indexPage, indexCategories, ready };
+        }
+      );
+      if (cached.ready) {
+        data = { ...cached.indexPage, source: "index" };
+        categories = cached.indexCategories;
         usingIndex = true;
       }
     } catch (e) {

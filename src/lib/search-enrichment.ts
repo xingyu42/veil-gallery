@@ -73,9 +73,6 @@ async function executeEnrichmentUpsert(
   const cleanedTags = cleanGalleryTags(payload.tags, payload.title);
   const searchTags = normalizeSearchTags(cleanedTags, searchTitle);
 
-  const uploadedUpdateExpr = payload.authoritativeUploadedImages
-    ? "GREATEST(galleries.uploaded_images, EXCLUDED.uploaded_images)"
-    : "galleries.uploaded_images";
   const enrichedAtExpr = payload.markEnriched ? "NOW()" : "NULL";
   const enrichedAtConflictExpr = payload.markEnriched
     ? "NOW()"
@@ -196,14 +193,30 @@ async function executeEnrichmentUpsert(
        END,
        series_number = COALESCE(galleries.series_number, EXCLUDED.series_number),
        category = COALESCE(NULLIF(BTRIM(galleries.category), ''), EXCLUDED.category),
-       image_count = GREATEST(galleries.image_count, EXCLUDED.image_count),
+       image_count = ${
+         payload.authoritativeTimestamp
+           ? `CASE
+                WHEN ${isStrictNewer} THEN GREATEST(galleries.image_count, EXCLUDED.image_count)
+                WHEN galleries.image_count <= 0 THEN EXCLUDED.image_count
+                ELSE galleries.image_count
+              END`
+           : `CASE
+                WHEN galleries.image_count <= 0 THEN EXCLUDED.image_count
+                ELSE galleries.image_count
+              END`
+       },
        uploaded_images = ${
          payload.authoritativeUploadedImages
-           ? `CASE
-                WHEN galleries.uploaded_images > 0 AND galleries.cover_image_id IS NOT NULL THEN ${uploadedUpdateExpr}
-                WHEN ${isStrictNewer} THEN EXCLUDED.uploaded_images
-                ELSE galleries.uploaded_images
-              END`
+           ? payload.authoritativeTimestamp
+             ? `CASE
+                  WHEN ${isStrictNewer} THEN EXCLUDED.uploaded_images
+                  WHEN galleries.uploaded_images <= 0 AND galleries.cover_image_id IS NOT NULL THEN EXCLUDED.uploaded_images
+                  ELSE galleries.uploaded_images
+                END`
+             : `CASE
+                  WHEN galleries.uploaded_images <= 0 AND galleries.cover_image_id IS NOT NULL THEN EXCLUDED.uploaded_images
+                  ELSE galleries.uploaded_images
+                END`
            : "galleries.uploaded_images"
        },
        cover_image_id = CASE

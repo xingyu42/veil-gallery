@@ -2,6 +2,7 @@ import type { Metadata } from "next";
 import SearchClient from "@/components/SearchClient";
 import { getDb } from "@/lib/db";
 import { sanitizeDbErrorMessage } from "@/lib/db-error";
+import { withSearchCache } from "@/lib/search-cache";
 import {
   filterMatchedCategories,
   getSearchCategories,
@@ -63,28 +64,41 @@ export default async function SearchPage({ searchParams }: Props) {
     initialError = SEARCH_UNAVAILABLE_MESSAGE;
   } else {
     try {
-      const [galleriesResult, matchedTags, categoryItems] = await Promise.all([
-        searchGalleries(db, {
-          q,
-          category: category || undefined,
-          tags,
-          sort,
-          limit: 12,
-          offset: 0,
-          includeMatchedCategories: false,
-        }),
-        q ? searchMatchedTags(db, q, 12) : Promise.resolve([]),
-        getSearchCategories(db),
-      ]);
-      const matchedCategories = q
-        ? filterMatchedCategories(categoryItems, q, MAX_MATCHED_CATEGORIES)
-        : [];
-      initialData = {
-        ...galleriesResult,
-        matched_tags: matchedTags,
-        matched_categories: matchedCategories,
-      };
-      categories = categoryItems;
+      const cacheKey = [
+        "search-ssr",
+        q,
+        category,
+        tags.join("\u0000"),
+        sort,
+      ];
+      const payload = await withSearchCache(cacheKey, 300, async () => {
+        const [galleriesResult, matchedTags, categoryItems] = await Promise.all([
+          searchGalleries(db, {
+            q,
+            category: category || undefined,
+            tags,
+            sort,
+            limit: 12,
+            offset: 0,
+            includeMatchedCategories: false,
+          }),
+          q ? searchMatchedTags(db, q, 12) : Promise.resolve([]),
+          getSearchCategories(db),
+        ]);
+        const matchedCategories = q
+          ? filterMatchedCategories(categoryItems, q, MAX_MATCHED_CATEGORIES)
+          : [];
+        return {
+          initialData: {
+            ...galleriesResult,
+            matched_tags: matchedTags,
+            matched_categories: matchedCategories,
+          },
+          categories: categoryItems,
+        };
+      });
+      initialData = payload.initialData;
+      categories = payload.categories;
     } catch (error) {
       console.error(
         "[search/page] Initial query failed:",

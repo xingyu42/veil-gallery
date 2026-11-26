@@ -306,19 +306,55 @@ async function upsertGalleryBatch(
        updated_at
      ), LATERAL (SELECT NOW() AS synced_at) AS ts
      ON CONFLICT (id) DO UPDATE SET
-       title = EXCLUDED.title,
-       search_title = EXCLUDED.search_title,
-       series_number = EXCLUDED.series_number,
-       category = EXCLUDED.category,
-       image_count = EXCLUDED.image_count,
-       uploaded_images = EXCLUDED.uploaded_images,
-       status = EXCLUDED.status,
-       cover_image_id = EXCLUDED.cover_image_id,
-       cover_width = EXCLUDED.cover_width,
-       cover_height = EXCLUDED.cover_height,
-       cover_orientation = EXCLUDED.cover_orientation,
-       cover_file_name = EXCLUDED.cover_file_name,
-       updated_at = EXCLUDED.updated_at,
+       title = CASE
+         WHEN EXCLUDED.updated_at >= galleries.updated_at THEN EXCLUDED.title
+         ELSE galleries.title
+       END,
+       search_title = CASE
+         WHEN EXCLUDED.updated_at >= galleries.updated_at THEN EXCLUDED.search_title
+         ELSE galleries.search_title
+       END,
+       series_number = CASE
+         WHEN EXCLUDED.updated_at >= galleries.updated_at THEN EXCLUDED.series_number
+         ELSE galleries.series_number
+       END,
+       category = CASE
+         WHEN EXCLUDED.updated_at >= galleries.updated_at THEN EXCLUDED.category
+         ELSE galleries.category
+       END,
+       image_count = CASE
+         WHEN EXCLUDED.updated_at >= galleries.updated_at THEN EXCLUDED.image_count
+         ELSE galleries.image_count
+       END,
+       uploaded_images = CASE
+         WHEN EXCLUDED.updated_at >= galleries.updated_at THEN EXCLUDED.uploaded_images
+         ELSE galleries.uploaded_images
+       END,
+       status = CASE
+         WHEN EXCLUDED.updated_at >= galleries.updated_at THEN EXCLUDED.status
+         ELSE galleries.status
+       END,
+       cover_image_id = CASE
+         WHEN EXCLUDED.updated_at >= galleries.updated_at THEN EXCLUDED.cover_image_id
+         ELSE galleries.cover_image_id
+       END,
+       cover_width = CASE
+         WHEN EXCLUDED.updated_at >= galleries.updated_at THEN EXCLUDED.cover_width
+         ELSE galleries.cover_width
+       END,
+       cover_height = CASE
+         WHEN EXCLUDED.updated_at >= galleries.updated_at THEN EXCLUDED.cover_height
+         ELSE galleries.cover_height
+       END,
+       cover_orientation = CASE
+         WHEN EXCLUDED.updated_at >= galleries.updated_at THEN EXCLUDED.cover_orientation
+         ELSE galleries.cover_orientation
+       END,
+       cover_file_name = CASE
+         WHEN EXCLUDED.updated_at >= galleries.updated_at THEN EXCLUDED.cover_file_name
+         ELSE galleries.cover_file_name
+       END,
+       updated_at = GREATEST(galleries.updated_at, EXCLUDED.updated_at),
        synced_at = NOW()`,
     [
       ids,
@@ -454,7 +490,9 @@ export async function syncGalleries(
   let resumeDelta = 0;
   let pendingPrefixRanges: Array<[number, number]> = [];
   const checkedRanges: Array<[number, number]> = [];
-  addCheckedRange(checkedRanges, 0, Math.min(total, head.items.length));
+  if (head.items.length > 0 && !isDisplayableGallery(head.items[0]!)) {
+    addCheckedRange(checkedRanges, 0, 1);
+  }
 
   if (activeCheckpoint) {
     resumeDelta = total - activeCheckpoint.total;
@@ -908,6 +946,10 @@ export async function syncGalleries(
 
   // Verify any prefix ranges skipped by binary search in full baseline mode
   if (effectiveMode === "full" && pendingPrefixRanges.length > 0) {
+    if (upsertedCount > 0 || skippedCount > 0 || activeCheckpoint) {
+      await persistCheckpoint(null);
+    }
+    let prefixPages = 0;
     while (pendingPrefixRanges.length > 0) {
       const [rStart, rEnd] = pendingPrefixRanges[0]!;
       if (rEnd <= rStart) {
@@ -971,9 +1013,11 @@ export async function syncGalleries(
       for (const item of prefixPage.items) {
         if (prefixMinId === null || item.id < prefixMinId) prefixMinId = item.id;
         if (prefixMaxId === null || item.id > prefixMaxId) prefixMaxId = item.id;
+        // Record every ID returned on this page before deduping write batches so overlapping
+        // rows after head prepends are never flagged missing inside [prefixMinId, prefixMaxId].
+        prefixSeenIds.add(item.id);
         if (seenIds.has(item.id)) continue;
         seenIds.add(item.id);
-        prefixSeenIds.add(item.id);
         if (isDisplayableGallery(item)) {
           prefixDisplayable.push(item);
           if (maxSyncedId === null || item.id > maxSyncedId) {
@@ -999,6 +1043,13 @@ export async function syncGalleries(
         pendingPrefixRanges.shift();
       } else {
         pendingPrefixRanges[0] = [nextStart, rEnd];
+      }
+      prefixPages += 1;
+      if (
+        pendingPrefixRanges.length > 0 &&
+        prefixPages % checkpointEveryPages === 0
+      ) {
+        await persistCheckpoint(null);
       }
     }
   }

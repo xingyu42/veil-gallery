@@ -94,16 +94,19 @@ async function markNonDisplayableDetail(
     usableImages[0]?.id ??
     null;
   const status = detail.status ?? "ready";
+  const updatedAt = detail.updated_at?.trim() || null;
 
   await db.query(
     `UPDATE galleries
      SET uploaded_images = $2,
          status = $3,
          cover_image_id = $4,
+         updated_at = COALESCE(GREATEST(updated_at, $5::timestamptz), updated_at),
          enriched_at = NULL,
          synced_at = NOW()
-     WHERE id = $1`,
-    [galleryId, uploadedImages, status, coverImageId]
+     WHERE id = $1
+       AND ($5::timestamptz IS NULL OR $5::timestamptz >= updated_at)`,
+    [galleryId, uploadedImages, status, coverImageId, updatedAt]
   );
 }
 

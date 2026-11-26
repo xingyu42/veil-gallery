@@ -141,7 +141,13 @@ export default function TagsCloud({
           window.scrollTo({ top: 0, behavior: "smooth" });
         }
       } catch (err) {
-        if (controller.signal.aborted && !timedOut) return;
+        if (abortRef.current !== controller || controller.signal.aborted) {
+          if (timedOut) {
+            setFailedPage(pageNum);
+            setError("标签加载超时，请稍后重试");
+          }
+          return;
+        }
         setFailedPage(pageNum);
         setError(
           timedOut
@@ -162,6 +168,11 @@ export default function TagsCloud({
 
   // Sync props when navigating to /tags with new searchParams
   useEffect(() => {
+    abortRef.current?.abort();
+    abortRef.current = null;
+    if (debounceRef.current) clearTimeout(debounceRef.current);
+    setLoading(false);
+    setFailedPage(null);
     setQuery(initialQuery);
     setSortMode(initialSort);
     setPage(initialPage);

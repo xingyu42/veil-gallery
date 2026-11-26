@@ -387,9 +387,14 @@ describe("syncGalleryEnrichment", () => {
       queries.some(
         (q) =>
           /UPDATE\s+galleries/i.test(q.sql) &&
+          /updated_at\s*=\s*COALESCE\(GREATEST\(updated_at,\s*\$5::timestamptz\),\s*updated_at\)/i.test(
+            q.sql
+          ) &&
+          /\$5::timestamptz\s*>=\s*updated_at/i.test(q.sql) &&
           /enriched_at\s*=\s*NULL/i.test(q.sql) &&
           q.params[0] === 802 &&
-          q.params[1] === 0
+          q.params[1] === 0 &&
+          q.params[4] === "2026-10-10T12:00:00.000Z"
       )
     ).toBe(true);
 

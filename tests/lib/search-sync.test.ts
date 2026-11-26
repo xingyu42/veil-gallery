@@ -976,5 +976,67 @@ describe("syncGalleries", () => {
           /status\s*=\s*'deleted'/i.test(q.sql)
       )
     ).toBe(true);
+
+    // 10. Isolated displayable head.items[0], periodic prefix checkpoints, prefix overlap preservation,
+    // and updated_at version guard on upsertGalleryBatch
+    const headIsoDataset: GalleryListItem[] = [
+      makeGallery(20), // isolated displayable at offset 0!
+      ...Array.from({ length: 14 }, (_, idx) =>
+        makeGallery(19 - idx, { uploaded_images: 0, cover: null })
+      ),
+      ...Array.from({ length: 5 }, (_, idx) => makeGallery(5 - idx)),
+    ];
+    let headPrepended = false;
+    const headSyncedIds: number[] = [];
+    const prefixCheckpoints: unknown[] = [];
+    const { db: headBaseDb } = createFakeDb();
+    const origHeadQuery = headBaseDb.query.bind(headBaseDb);
+    let headUpsertSql = "";
+    const headDb: DbClient = {
+      async query(sql: string, params: unknown[] = []) {
+        if (/INSERT\s+INTO\s+galleries/i.test(sql)) {
+          headUpsertSql = sql;
+          headSyncedIds.push(...((params[0] as number[]) ?? []));
+        }
+        if (/INSERT\s+INTO\s+sync_state/i.test(sql) && typeof params[1] === "string") {
+          const parsed = JSON.parse(params[1]);
+          if (parsed.checkpoint?.pendingPrefixRanges?.length > 0) {
+            prefixCheckpoints.push(parsed.checkpoint.pendingPrefixRanges);
+          }
+        }
+        return origHeadQuery(sql, params);
+      },
+    };
+
+    let sawPrefixPage0 = false;
+    const headRes = await syncGalleries(headDb, {
+      mode: "full",
+      batchSize: 2,
+      checkpointEveryPages: 1,
+      minDelayMs: 0,
+      fetchJson: vi.fn(async (path: string) => {
+        const url = new URL(path, "https://veil.ortlinde.com");
+        const limit = Number(url.searchParams.get("limit") ?? "2");
+        const offset = Number(url.searchParams.get("offset") ?? "0");
+        if (offset === 0 && limit === 2) sawPrefixPage0 = true;
+        if (!headPrepended && sawPrefixPage0 && offset === 2 && limit === 2) {
+          headPrepended = true;
+          headIsoDataset.unshift(makeGallery(21));
+        }
+        return {
+          items: headIsoDataset.slice(offset, offset + limit),
+          total: headIsoDataset.length,
+          offset,
+          limit,
+        };
+      }),
+    });
+
+    expect(headRes.stoppedEarly).toBe(false);
+    expect(headSyncedIds).toContain(20); // head.items[0] WAS synced!
+    expect(prefixCheckpoints.length).toBeGreaterThanOrEqual(2); // periodic checkpoints persisted during prefix verification
+    expect(headUpsertSql).toMatch(
+      /WHEN\s+EXCLUDED\.updated_at\s*>=\s*galleries\.updated_at\s+THEN\s+EXCLUDED\.title/i
+    );
   });
 });

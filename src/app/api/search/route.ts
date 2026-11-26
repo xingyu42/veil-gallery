@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getDb } from "@/lib/db";
 import { sanitizeDbErrorMessage } from "@/lib/db-error";
+import { withSearchCache } from "@/lib/search-cache";
 import { getSearchCategories } from "@/lib/search-categories";
 import {
   SEARCH_UNAVAILABLE,
@@ -65,19 +66,39 @@ export async function GET(req: NextRequest) {
           ? true
           : offset === 0;
     const [data, matchedTags, categories] = await Promise.all([
-      searchGalleries(db, {
-        q,
-        category,
-        tags,
-        sort,
-        limit,
-        offset,
-        includeMatchedCategories: includeMeta,
-      }),
+      withSearchCache(
+        [
+          "search-api",
+          trimmedQ,
+          category ?? "",
+          tags.join("\u0000"),
+          sort,
+          String(limit),
+          String(offset),
+          includeMeta ? "1" : "0",
+        ],
+        300,
+        () =>
+          searchGalleries(db, {
+            q,
+            category,
+            tags,
+            sort,
+            limit,
+            offset,
+            includeMatchedCategories: includeMeta,
+          })
+      ),
       includeMeta && trimmedQ
-        ? searchMatchedTags(db, trimmedQ, 12)
+        ? withSearchCache(["matched-tags", trimmedQ], 300, () =>
+            searchMatchedTags(db, trimmedQ, 12)
+          )
         : Promise.resolve([]),
-      includeCategories ? getSearchCategories(db) : Promise.resolve(null),
+      includeCategories
+        ? withSearchCache(["search-categories"], 300, () =>
+            getSearchCategories(db)
+          )
+        : Promise.resolve(null),
     ]);
     return NextResponse.json(
       {

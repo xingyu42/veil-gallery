@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getDb } from "@/lib/db";
 import { sanitizeDbErrorMessage } from "@/lib/db-error";
+import { withSearchCache } from "@/lib/search-cache";
 import { validatePagingParams } from "@/lib/search-sql";
 import {
   DEFAULT_TAGS_LIMIT,
@@ -54,7 +55,11 @@ export async function GET(req: NextRequest) {
   }
 
   try {
-    const data = await searchTags(db, { q, sort, limit, offset });
+    const data = await withSearchCache(
+      ["tags-api", q.trim(), sort, String(limit), String(offset)],
+      300,
+      () => searchTags(db, { q, sort, limit, offset })
+    );
     return NextResponse.json(data, {
       headers: {
         "Cache-Control": "public, s-maxage=300, stale-while-revalidate=1800",

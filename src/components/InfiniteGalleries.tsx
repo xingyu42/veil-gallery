@@ -278,7 +278,16 @@ export default function InfiniteGalleries({
     };
   }, [loadMore, hasMore]);
 
+  const prevSyncPropsRef = useRef({ initial, category });
+
   useEffect(() => {
+    if (
+      prevSyncPropsRef.current.initial === initial &&
+      prevSyncPropsRef.current.category === category
+    ) {
+      return;
+    }
+    prevSyncPropsRef.current = { initial, category };
     generationRef.current += 1;
     loadAbortRef.current?.abort();
     prefetchAbortRef.current?.abort();
