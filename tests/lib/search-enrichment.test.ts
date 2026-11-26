@@ -1,0 +1,174 @@
+import { describe, expect, it, vi } from "vitest";
+import type { DbClient, DbRow } from "@/lib/db";
+import type { GalleryDetail, ImageMeta } from "@/lib/types";
+import {
+  upsertGalleryEnrichmentFromDetail,
+  upsertGalleryEnrichmentFromImageMeta,
+} from "@/lib/search-enrichment";
+
+function makeDetail(overrides: Partial<GalleryDetail> = {}): GalleryDetail {
+  return {
+    id: 447,
+    title: "[XingYan星颜社] Vol.447 Coser@星之迟迟Hoshilily (70P – 1V)",
+    series_number: "Vol.447",
+    category: "XingYan星颜社",
+    image_count: 70,
+    uploaded_images: 70,
+    status: "ready",
+    updated_at: "2026-10-10T12:00:00.000Z",
+    cover: {
+      image_id: 9001,
+      width: 1200,
+      height: 1800,
+      orientation: "portrait",
+    },
+    model_name: " Hoshilily ",
+    model_name_cn: " 星之迟迟 ",
+    release_time: "2026-10-09T00:00:00.000Z",
+    tags: [
+      "[XingYan星颜社] Vol.447 Coser@星之迟迟Hoshilily (70P – 1V)",
+      "丝袜",
+      " 丝袜 ",
+      "Cosplay",
+      "[XingYan星颜社] Vol.447 Coser@星之迟迟Hoshilily",
+      "白丝",
+    ],
+    images: [],
+    ...overrides,
+  };
+}
+
+function createSpyDb(impl?: (sql: string, params: unknown[]) => Promise<DbRow[]>) {
+  const queries: Array<{ sql: string; params: unknown[] }> = [];
+  const db: DbClient = {
+    async query(sql: string, params: unknown[] = []): Promise<DbRow[]> {
+      queries.push({ sql, params });
+      if (impl) return impl(sql, params);
+      return [];
+    },
+  };
+  return { db, queries };
+}
+
+describe("search-enrichment", () => {
+  it("upserts Gallery Enrichment from detail, stripping duplicate and redundant title tags and setting enriched_at", async () => {
+    const { db, queries } = createSpyDb();
+    const detail = makeDetail();
+
+    const ok = await upsertGalleryEnrichmentFromDetail(detail, db);
+
+    expect(ok).toBe(true);
+    expect(queries).toHaveLength(1);
+    const { sql, params } = queries[0]!;
+    expect(sql).toMatch(/INSERT\s+INTO\s+galleries/i);
+    expect(sql).toMatch(/ON\s+CONFLICT\s*\(\s*id\s*\)\s+DO\s+UPDATE/i);
+    expect(sql).toMatch(/enriched_at\s*=\s*NOW\(\)/i);
+
+    // Raw display title preserved; search_title normalized; redundant title tags stripped; tags deduplicated
+    expect(params).toContain(447);
+    expect(params).toContain(detail.title);
+    expect(params).toContain("xingyan 星颜社 vol 447 coser 星之迟迟 hoshilily");
+    expect(params).toContain("Hoshilily");
+    expect(params).toContain("星之迟迟");
+    expect(params).toContain("2026-10-09T00:00:00.000Z");
+
+    const tagsParam = params.find((p) => Array.isArray(p)) as string[];
+    expect(tagsParam).toEqual(["丝袜", "Cosplay", "白丝"]);
+    expect(params).toContain("丝袜 cosplay 白丝");
+  });
+
+  it("idempotently upserts an orphan Displayable Gallery from ImageMeta without clobbering existing summary fields", async () => {
+    const { db, queries } = createSpyDb();
+    const meta: ImageMeta = {
+      id: 88801,
+      width: 1000,
+      height: 1500,
+      orientation: "portrait",
+      gallery: {
+        id: 999,
+        title: "[XiuRen秀人网] No.12345 模特@杨晨晨 (80P)",
+        category: "XiuRen秀人网",
+      },
+      model_name_cn: "杨晨晨",
+      model_name: "Yang Chenchen",
+      release_time: "2026-10-12T00:00:00.000Z",
+      tags: [
+        "[XiuRen秀人网] No.12345 模特@杨晨晨 (80P)",
+        "黑丝",
+        " 黑丝 ",
+        "御姐",
+      ],
+    };
+
+    const ok = await upsertGalleryEnrichmentFromImageMeta(meta, db);
+
+    expect(ok).toBe(true);
+    expect(queries).toHaveLength(1);
+    const { sql, params } = queries[0]!;
+    expect(sql).toMatch(/INSERT\s+INTO\s+galleries/i);
+    expect(sql).toMatch(/ON\s+CONFLICT\s*\(\s*id\s*\)\s+DO\s+UPDATE/i);
+    expect(sql).toMatch(/enriched_at\s*=\s*NOW\(\)/i);
+    // Preserve existing gallery summary cover/counts on conflict
+    expect(sql).toMatch(/COALESCE\(\s*galleries\.cover_image_id/i);
+    expect(sql).toMatch(/GREATEST\(\s*galleries\.uploaded_images/i);
+
+    expect(params).toContain(999);
+    expect(params).toContain(88801);
+    expect(params).toContain("xiuren 秀人网 no 12345 模特 杨晨晨");
+    expect(params).toContain("杨晨晨");
+    expect(params).toContain("Yang Chenchen");
+    expect(params).toContain("黑丝 御姐");
+    const tagsParam = params.find((p) => Array.isArray(p)) as string[];
+    expect(tagsParam).toEqual(["黑丝", "御姐"]);
+  });
+
+  it("fails open when db is null, db throws, or gallery is non-displayable", async () => {
+    const detail = makeDetail();
+    expect(await upsertGalleryEnrichmentFromDetail(detail, null)).toBe(false);
+
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const failingDb: DbClient = {
+      query: vi.fn().mockRejectedValue(new Error("connection timeout")),
+    };
+
+    await expect(
+      upsertGalleryEnrichmentFromDetail(detail, failingDb)
+    ).resolves.toBe(false);
+    await expect(
+      upsertGalleryEnrichmentFromImageMeta(
+        {
+          id: 500,
+          width: 800,
+          height: 1200,
+          orientation: "portrait",
+          gallery: { id: 50, title: "Orphan Gallery" },
+          tags: ["丝袜"],
+        },
+        failingDb
+      )
+    ).resolves.toBe(false);
+    expect(warnSpy).toHaveBeenCalledTimes(2);
+    warnSpy.mockRestore();
+
+    const { db, queries } = createSpyDb();
+    expect(
+      await upsertGalleryEnrichmentFromDetail(
+        makeDetail({ uploaded_images: 0, cover: null, cover_image_id: undefined, images: [] }),
+        db
+      )
+    ).toBe(false);
+    expect(
+      await upsertGalleryEnrichmentFromImageMeta(
+        {
+          id: 501,
+          width: 800,
+          height: 1200,
+          orientation: "portrait",
+          gallery: { id: 51, title: "Placeholder", uploaded_images: 0 },
+        },
+        db
+      )
+    ).toBe(false);
+    expect(queries).toHaveLength(0);
+  });
+});

@@ -8,7 +8,20 @@ export interface ImageMeta {
     id: number;
     title: string;
     category?: string;
+    series_number?: string | null;
+    image_count?: number;
+    uploaded_images?: number;
+    status?: string;
+    updated_at?: string;
+    cover_image_id?: number | null;
+    cover?: GalleryCover | null;
+    model_name?: string | null;
+    model_name_cn?: string | null;
+    release_time?: string | null;
   };
+  model_name?: string | null;
+  model_name_cn?: string | null;
+  release_time?: string | null;
   tags?: string[];
 }
 
