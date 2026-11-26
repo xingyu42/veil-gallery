@@ -1,11 +1,13 @@
 "use client";
 
-import Link from "next/link";
-import { useRouter, useSearchParams, usePathname } from "next/navigation";
-import { useCallback, useTransition } from "react";
+import { useRouter, useSearchParams } from "next/navigation";
+import { useCallback, useMemo, useState, useTransition } from "react";
+import type { CategoryItem } from "@/lib/types";
+
+const DEFAULT_VISIBLE_COUNT = 12;
 
 interface Props {
-  categories: { name: string; gallery_count: number }[];
+  categories: CategoryItem[];
   currentCategory?: string;
   basePath?: string; // default /galleries
 }
@@ -16,9 +18,9 @@ export default function FilterBar({
   basePath = "/galleries",
 }: Props) {
   const router = useRouter();
-  const pathname = usePathname();
   const searchParams = useSearchParams();
   const [isPending, startTransition] = useTransition();
+  const [expanded, setExpanded] = useState(false);
 
   const setCategory = useCallback(
     (cat: string | null) => {
@@ -28,7 +30,7 @@ export default function FilterBar({
       } else {
         params.delete("category");
       }
-      params.delete("page"); // reset page
+      params.delete("page");
       const qs = params.toString();
       startTransition(() => {
         router.push(`${basePath}${qs ? `?${qs}` : ""}`);
@@ -37,9 +39,26 @@ export default function FilterBar({
     [router, searchParams, basePath]
   );
 
+  const canExpand = categories.length > DEFAULT_VISIBLE_COUNT;
+
+  const visibleCategories = useMemo(() => {
+    if (expanded || !canExpand) return categories;
+    const top = categories.slice(0, DEFAULT_VISIBLE_COUNT);
+    if (
+      currentCategory &&
+      !top.some((item) => item.name === currentCategory)
+    ) {
+      const activeItem = categories.find(
+        (item) => item.name === currentCategory
+      );
+      if (activeItem) return [...top, activeItem];
+    }
+    return top;
+  }, [categories, expanded, canExpand, currentCategory]);
+
   return (
     <div
-      className={`mb-8 flex flex-wrap gap-2 transition-opacity ${
+      className={`mb-8 flex flex-wrap items-center gap-2 transition-opacity ${
         isPending ? "opacity-60" : "opacity-100"
       }`}
     >
@@ -49,12 +68,12 @@ export default function FilterBar({
         className={`rounded-full px-3 py-1.5 text-sm transition ${
           !currentCategory
             ? "bg-accent/10 text-accent ring-1 ring-accent/40"
-            : "bg-card text-muted hover:bg-card"
+            : "border border-border bg-card text-muted hover:border-accent/40 hover:text-foreground"
         }`}
       >
         全部
       </button>
-      {categories.map((c) => (
+      {visibleCategories.map((c) => (
         <button
           key={c.name}
           type="button"
@@ -62,13 +81,23 @@ export default function FilterBar({
           className={`rounded-full px-3 py-1.5 text-sm transition ${
             currentCategory === c.name
               ? "bg-accent/10 text-accent ring-1 ring-accent/40"
-              : "bg-card text-muted hover:bg-card"
+              : "border border-border bg-card text-muted hover:border-accent/40 hover:text-foreground"
           }`}
         >
           {c.name}
-          <span className="ml-1 text-xs opacity-50">{c.gallery_count}</span>
+          <span className="ml-1.5 text-xs opacity-60">{c.gallery_count}</span>
         </button>
       ))}
+      {canExpand && (
+        <button
+          type="button"
+          onClick={() => setExpanded((prev) => !prev)}
+          aria-expanded={expanded}
+          className="rounded-full border border-dashed border-border px-3 py-1.5 text-xs text-subtle transition hover:border-accent/50 hover:text-accent"
+        >
+          {expanded ? "收起分类" : `展开全部分类 (${categories.length})`}
+        </button>
+      )}
     </div>
   );
 }

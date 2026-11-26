@@ -134,7 +134,7 @@ export default function InfiniteGalleries({
         });
         if (!res.ok) {
           const body = await res.json().catch(() => ({}));
-          throw new Error(body.error || `HTTP ${res.status}`);
+          throw new Error(body.message || body.error || `HTTP ${res.status}`);
         }
         data = await res.json();
       }
