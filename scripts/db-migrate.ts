@@ -1,17 +1,8 @@
-import { getDb } from "../src/lib/db";
 import { ensureSearchSchema } from "../src/lib/search-schema";
-import { loadLocalEnv } from "./load-env";
+import { requireDb } from "./cli-helpers";
 
 async function main(): Promise<void> {
-  loadLocalEnv();
-  const db = getDb();
-  if (!db) {
-    console.error(
-      "[db:migrate] Missing DATABASE_URL (or POSTGRES_URL) environment variable."
-    );
-    process.exit(1);
-  }
-
+  const db = requireDb("db:migrate");
   const capabilities = await ensureSearchSchema(db);
   console.log("[db:migrate] Schema ready:", JSON.stringify(capabilities));
 }

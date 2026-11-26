@@ -1,23 +1,8 @@
-import { getDb } from "../src/lib/db";
 import { syncTags } from "../src/lib/search-tags";
-import { loadLocalEnv } from "./load-env";
-
-function parseIntArg(args: string[], prefix: string): number | undefined {
-  const match = args.find((arg) => arg.startsWith(prefix));
-  if (!match) return undefined;
-  const parsed = Number.parseInt(match.slice(prefix.length), 10);
-  return Number.isFinite(parsed) && parsed > 0 ? parsed : undefined;
-}
+import { parseIntArg, requireDb } from "./cli-helpers";
 
 async function main(): Promise<void> {
-  loadLocalEnv();
-  const db = getDb();
-  if (!db) {
-    console.error(
-      "[sync:tags] Missing DATABASE_URL (or POSTGRES_URL) environment variable."
-    );
-    process.exit(1);
-  }
+  const db = requireDb("sync:tags");
 
   const args = process.argv.slice(2);
   const batchSize = parseIntArg(args, "--batch-size=");
@@ -30,6 +15,14 @@ async function main(): Promise<void> {
       );
     },
   });
+
+  if (result.stoppedEarly) {
+    console.log(
+      `[sync:tags] Paused (${result.stoppedReason}) with checkpoint saved:`,
+      JSON.stringify(result)
+    );
+    return;
+  }
 
   console.log("[sync:tags] Complete:", JSON.stringify(result));
 }

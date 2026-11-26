@@ -1,9 +1,16 @@
 import type { DbClient, DbRow } from "./db";
 import { normalizeSearchQuery, normalizeSearchText } from "./search-normalize";
 import { getSearchCapabilities } from "./search-schema";
+import { escapeLikePattern, isPgSearchUnavailableError } from "./search-sql";
+import {
+  type UpstreamStopReason,
+  classifyUpstreamStopReason,
+  createUpstreamPacer,
+  fetchUpstreamJson,
+  readSyncState,
+  upsertSyncState,
+} from "./search-sync-helpers";
 import type { Paginated, TagItem } from "./types";
-import { USER_AGENT, upstreamUrl } from "./upstream";
-import { getUpstreamError } from "./upstream-error";
 
 export const TAGS_UNAVAILABLE = "TAGS_UNAVAILABLE";
 export const TAGS_UNAVAILABLE_MESSAGE = "标签索引暂不可用，请稍后再试";
@@ -18,17 +25,28 @@ export const MAX_TAGS_LIMIT = 200;
 
 export type TagSort = "popular" | "name";
 
+export interface TagsSyncCheckpoint {
+  nextOffset: number;
+  total: number;
+  pagesFetched: number;
+  upsertedCount: number;
+  stoppedReason: UpstreamStopReason;
+  stoppedAt: string;
+}
+
 export interface TagsSyncCursor {
   total: number;
   pagesFetched: number;
   upsertedCount: number;
-  lastFullSyncAt: string;
+  lastFullSyncAt?: string;
+  checkpoint?: TagsSyncCheckpoint | null;
 }
 
 export interface SyncTagsOptions {
   batchSize?: number;
   upsertChunkSize?: number;
   minDelayMs?: number;
+  resume?: boolean;
   fetchJson?: (path: string) => Promise<unknown>;
   sleep?: (ms: number) => Promise<void>;
   now?: () => number;
@@ -44,6 +62,9 @@ export interface SyncTagsResult {
   total: number;
   pagesFetched: number;
   upsertedCount: number;
+  nextOffset: number;
+  stoppedEarly: boolean;
+  stoppedReason: UpstreamStopReason | null;
 }
 
 export interface SearchTagsParams {
@@ -65,27 +86,6 @@ interface TagPageWindow {
   items: TagItem[];
   total: number;
   offset: number;
-}
-
-function defaultSleep(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
-}
-
-async function defaultFetchJson(path: string): Promise<unknown> {
-  const res = await fetch(upstreamUrl(path), {
-    headers: {
-      Accept: "application/json",
-      "User-Agent": USER_AGENT,
-    },
-    cache: "no-store",
-    signal: AbortSignal.timeout(30_000),
-  });
-  if (!res.ok) {
-    const upstreamError = getUpstreamError(res.status);
-    if (upstreamError) throw upstreamError;
-    throw new Error(`API ${res.status}: ${path}`);
-  }
-  return res.json();
 }
 
 function parseTagPage(payload: unknown, expectedOffset: number): TagPageWindow {
@@ -149,23 +149,10 @@ async function upsertTagBatch(db: DbClient, tags: TagItem[]): Promise<void> {
   );
 }
 
-async function saveTagsCursor(
-  db: DbClient,
-  cursor: TagsSyncCursor
-): Promise<void> {
-  await db.query(
-    `INSERT INTO sync_state (key, value, updated_at)
-     VALUES ($1, $2::jsonb, NOW())
-     ON CONFLICT (key) DO UPDATE SET
-       value = EXCLUDED.value,
-       updated_at = NOW()`,
-    [TAGS_CURSOR_KEY, JSON.stringify(cursor)]
-  );
-}
-
 /**
  * Synchronize the full upstream tag directory (`/v1/tags?limit=20000&offset=X`)
- * into Neon Postgres using idempotent UPSERTs and >= 3.5s pacing between requests.
+ * into Neon Postgres using idempotent UPSERTs, >= 3.5s pacing, and resumable
+ * checkpoints on transient/quota failures.
  */
 export async function syncTags(
   db: DbClient,
@@ -189,28 +176,69 @@ export async function syncTags(
     0,
     options.minDelayMs ?? DEFAULT_TAG_SYNC_DELAY_MS
   );
-  const fetchJson = options.fetchJson ?? defaultFetchJson;
-  const sleep = options.sleep ?? defaultSleep;
-  const now = options.now ?? Date.now;
+  const fetchJson =
+    options.fetchJson ??
+    ((path: string) => fetchUpstreamJson(path, { timeoutMs: 30_000 }));
+  const waitTurn = createUpstreamPacer({
+    minDelayMs,
+    sleep: options.sleep,
+    now: options.now,
+  });
 
-  let lastRequestAt: number | null = null;
+  const existingCursor = await readSyncState<Partial<TagsSyncCursor>>(
+    db,
+    TAGS_CURSOR_KEY
+  );
+  const activeCheckpoint =
+    options.resume === false ? null : (existingCursor?.checkpoint ?? null);
+
   let pagesFetched = 0;
   let upsertedCount = 0;
-  let offset = 0;
-  let total = 0;
+  let offset = activeCheckpoint ? activeCheckpoint.nextOffset : 0;
+  let total = activeCheckpoint ? activeCheckpoint.total : 0;
 
   while (true) {
-    if (lastRequestAt !== null && minDelayMs > 0) {
-      const elapsed = now() - lastRequestAt;
-      if (elapsed < minDelayMs) {
-        await sleep(minDelayMs - elapsed);
-      }
-    }
-    lastRequestAt = now();
+    await waitTurn();
 
-    const payload = await fetchJson(
-      `/v1/tags?limit=${batchSize}&offset=${offset}`
-    );
+    let payload: unknown;
+    try {
+      payload = await fetchJson(`/v1/tags?limit=${batchSize}&offset=${offset}`);
+    } catch (error) {
+      const reason = classifyUpstreamStopReason(error);
+      if (reason) {
+        if (pagesFetched > 0 || activeCheckpoint) {
+          await upsertSyncState(db, TAGS_CURSOR_KEY, {
+            total: existingCursor?.total ?? total,
+            pagesFetched: existingCursor?.pagesFetched ?? 0,
+            upsertedCount: existingCursor?.upsertedCount ?? 0,
+            lastFullSyncAt: existingCursor?.lastFullSyncAt,
+            checkpoint: {
+              nextOffset: offset,
+              total,
+              pagesFetched:
+                (activeCheckpoint?.pagesFetched ?? 0) + pagesFetched,
+              upsertedCount:
+                (activeCheckpoint?.upsertedCount ?? 0) + upsertedCount,
+              stoppedReason: reason,
+              stoppedAt: new Date().toISOString(),
+            },
+          } satisfies TagsSyncCursor);
+        }
+        console.warn(
+          `[sync:tags] Stopping early at offset ${offset} (${reason}) after upserting ${upsertedCount} tags.`
+        );
+        return {
+          total,
+          pagesFetched,
+          upsertedCount,
+          nextOffset: offset,
+          stoppedEarly: true,
+          stoppedReason: reason,
+        };
+      }
+      throw error;
+    }
+
     pagesFetched += 1;
     const page = parseTagPage(payload, offset);
     total = page.total;
@@ -235,17 +263,21 @@ export async function syncTags(
     if (offset >= total) break;
   }
 
-  await saveTagsCursor(db, {
+  await upsertSyncState(db, TAGS_CURSOR_KEY, {
     total,
-    pagesFetched,
-    upsertedCount,
+    pagesFetched: (activeCheckpoint?.pagesFetched ?? 0) + pagesFetched,
+    upsertedCount: (activeCheckpoint?.upsertedCount ?? 0) + upsertedCount,
     lastFullSyncAt: new Date().toISOString(),
-  });
+    checkpoint: null,
+  } satisfies TagsSyncCursor);
 
   return {
     total,
     pagesFetched,
     upsertedCount,
+    nextOffset: offset,
+    stoppedEarly: false,
+    stoppedReason: null,
   };
 }
 
@@ -256,17 +288,6 @@ function mapRowToTagItem(row: DbRow): TagItem {
     normalized_name: String(row.normalized_name ?? ""),
     gallery_count: Number(row.gallery_count ?? 0),
   };
-}
-
-function escapeLikePattern(value: string): string {
-  return value.replace(/[\\%_]/g, (ch) => `\\${ch}`);
-}
-
-function isPgSearchOperatorError(error: unknown): boolean {
-  if (!(error instanceof Error)) return false;
-  return /pg_search|paradedb|pdb\.|operator does not exist|tags_bm25_idx/i.test(
-    error.message
-  );
 }
 
 async function queryPagedTagRows(
@@ -437,7 +458,7 @@ export async function searchTags(
         caps.pg_trgm
       );
     } catch (error) {
-      if (!isPgSearchOperatorError(error)) throw error;
+      if (!isPgSearchUnavailableError(error)) throw error;
       console.warn(
         "[search-tags] pg_search query failed, falling back to pg_trgm/ILIKE:",
         error

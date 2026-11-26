@@ -9,6 +9,11 @@ import {
   normalizeSearchText,
 } from "./search-normalize";
 import { getSearchCapabilities } from "./search-schema";
+import {
+  DISPLAYABLE_GALLERY_SQL,
+  escapeLikePattern,
+  isPgSearchUnavailableError,
+} from "./search-sql";
 import type { CategoryItem, GalleryListItem, Paginated } from "./types";
 
 export const SEARCH_UNAVAILABLE = "SEARCH_UNAVAILABLE";
@@ -16,9 +21,9 @@ export const SEARCH_UNAVAILABLE_MESSAGE = "搜索索引暂不可用，请稍后�
 
 const LOW_HIT_THRESHOLD = 5;
 const MAX_MODEL_ALIASES = 5;
-const DISPLAYABLE_FILTER = "uploaded_images > 0 AND cover_image_id IS NOT NULL";
 const NON_LATIN_CHAR_RE =
   /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u;
+const NON_ASCII_RE = /[^\x00-\x7F]/;
 const LATIN_LETTER_RE = /[a-z]/i;
 
 const SELECT_GALLERY_COLUMNS = `
@@ -90,17 +95,6 @@ function buildOrderBy(sort: SearchSort, relevanceExpr: string): string {
     : "ORDER BY updated_at DESC, id DESC";
 }
 
-function isPgSearchOperatorError(error: unknown): boolean {
-  if (!(error instanceof Error)) return false;
-  return /pg_search|paradedb|pdb\.|operator does not exist|galleries_bm25_idx/i.test(
-    error.message
-  );
-}
-
-function escapeLikePattern(value: string): string {
-  return value.replace(/[\\%_]/g, (ch) => `\\${ch}`);
-}
-
 function appendCategoryFilter(
   category: string | null,
   params: unknown[]
@@ -133,11 +127,16 @@ function appendHybridTagFilters(
       const normParam = `$${params.length}`;
       return `(tags @> ARRAY[${rawParam}]::text[] OR search_title ### ${normParam} OR category ### ${normParam})`;
     }
-    params.push(`% ${escapeLikePattern(normTag)} %`);
+    const hasNonAscii = NON_ASCII_RE.test(normTag);
+    const escapedNorm = escapeLikePattern(normTag);
+    params.push(hasNonAscii ? `%${escapedNorm}%` : `% ${escapedNorm} %`);
     const titleLikeParam = `$${params.length}`;
+    const titleMatchExpr = hasNonAscii
+      ? `search_title ILIKE ${titleLikeParam} ESCAPE '\\'`
+      : `(' ' || search_title || ' ') ILIKE ${titleLikeParam} ESCAPE '\\'`;
     params.push(`%${escapeLikePattern(tag)}%`);
     const catLikeParam = `$${params.length}`;
-    return `(tags @> ARRAY[${rawParam}]::text[] OR (' ' || search_title || ' ') ILIKE ${titleLikeParam} ESCAPE '\\' OR category ILIKE ${catLikeParam} ESCAPE '\\')`;
+    return `(tags @> ARRAY[${rawParam}]::text[] OR ${titleMatchExpr} OR category ILIKE ${catLikeParam} ESCAPE '\\')`;
   });
   return ` AND ${clauses.join(" AND ")}`;
 }
@@ -242,7 +241,7 @@ async function resolveModelAliases(
   const cjkTokens =
     tokens.length > 1 ? tokens.filter((t) => NON_LATIN_CHAR_RE.test(t)) : [];
 
-  const baseFilter = `${DISPLAYABLE_FILTER}
+  const baseFilter = `${DISPLAYABLE_GALLERY_SQL}
     AND model_name_cn IS NOT NULL AND BTRIM(model_name_cn) <> ''
     AND model_name IS NOT NULL AND BTRIM(model_name) <> ''`;
 
@@ -295,28 +294,28 @@ async function resolveModelAliases(
 
 function buildPgSearchDirectMatch(paramRef: string): string {
   return `(
-    (model_name_cn ### ${paramRef})::pdb.boost(10)
-    OR (model_name_cn &&& ${paramRef})::pdb.boost(6)
-    OR (model_name ### ${paramRef})::pdb.boost(9)
-    OR (model_name &&& ${paramRef})::pdb.boost(5.5)
-    OR (search_title ### ${paramRef})::pdb.boost(4)
-    OR (search_title &&& ${paramRef})::pdb.boost(2)
-    OR (search_tags ### ${paramRef})::pdb.boost(1.5)
-    OR (search_tags &&& ${paramRef})::pdb.boost(1)
-    OR (category ### ${paramRef})::pdb.boost(0.8)
-    OR (category &&& ${paramRef})::pdb.boost(0.4)
+    model_name_cn ### ${paramRef}::pdb.boost(10)
+    OR model_name_cn &&& ${paramRef}::pdb.boost(6)
+    OR model_name ### ${paramRef}::pdb.boost(9)
+    OR model_name &&& ${paramRef}::pdb.boost(5.5)
+    OR search_title ### ${paramRef}::pdb.boost(4)
+    OR search_title &&& ${paramRef}::pdb.boost(2)
+    OR search_tags ### ${paramRef}::pdb.boost(1.5)
+    OR search_tags &&& ${paramRef}::pdb.boost(1)
+    OR category ### ${paramRef}::pdb.boost(0.8)
+    OR category &&& ${paramRef}::pdb.boost(0.4)
   )`;
 }
 
 function buildPgSearchAliasMatch(aliasRefs: readonly string[]): string {
   const perAlias = aliasRefs.map(
     (ref) => `(
-      (model_name ### ${ref})::pdb.boost(0.3)
-      OR (model_name &&& ${ref})::pdb.boost(0.2)
-      OR (search_title ### ${ref})::pdb.boost(0.15)
-      OR (search_title &&& ${ref})::pdb.boost(0.1)
-      OR (search_tags ### ${ref})::pdb.boost(0.08)
-      OR (category ### ${ref})::pdb.boost(0.05)
+      model_name ### ${ref}::pdb.boost(0.3)
+      OR model_name &&& ${ref}::pdb.boost(0.2)
+      OR search_title ### ${ref}::pdb.boost(0.15)
+      OR search_title &&& ${ref}::pdb.boost(0.1)
+      OR search_tags ### ${ref}::pdb.boost(0.08)
+      OR category ### ${ref}::pdb.boost(0.05)
     )`
   );
   return `(${perAlias.join(" OR ")})`;
@@ -344,7 +343,7 @@ async function searchWithPgSearch(
     const primaryTagClause = appendHybridTagFilters(tags, primaryParams, true);
 
     const combinedMatch = `(${directMatch} OR ${aliasMatch})`;
-    const primaryWhere = `${DISPLAYABLE_FILTER}${primaryCategoryClause}${primaryTagClause} AND ${combinedMatch}`;
+    const primaryWhere = `${DISPLAYABLE_GALLERY_SQL}${primaryCategoryClause}${primaryTagClause} AND ${combinedMatch}`;
     const primaryOrder = buildOrderBy(sort, "");
     const primary = await queryPagedRows(
       db,
@@ -397,7 +396,7 @@ async function searchWithPgSearch(
     );
     const fallbackCategoryClause = appendCategoryFilter(category, fallbackParams);
     const fallbackTagClause = appendHybridTagFilters(tags, fallbackParams, true);
-    const fallbackWhere = `${DISPLAYABLE_FILTER}${fallbackCategoryClause}${fallbackTagClause} AND NOT (${directMatch} OR ${fallbackAliasMatch}) AND ${fuzzyClause}`;
+    const fallbackWhere = `${DISPLAYABLE_GALLERY_SQL}${fallbackCategoryClause}${fallbackTagClause} AND NOT (${directMatch} OR ${fallbackAliasMatch}) AND ${fuzzyClause}`;
     const fallbackOrder = buildOrderBy(sort, "");
 
     const fallback = await queryRemainingTier(
@@ -430,7 +429,7 @@ async function searchWithPgSearch(
   const primaryCategoryClause = appendCategoryFilter(category, primaryParams);
   const primaryTagClause = appendHybridTagFilters(tags, primaryParams, true);
 
-  const primaryWhere = `${DISPLAYABLE_FILTER}${primaryCategoryClause}${primaryTagClause} AND ${directMatch}`;
+  const primaryWhere = `${DISPLAYABLE_GALLERY_SQL}${primaryCategoryClause}${primaryTagClause} AND ${directMatch}`;
   const primaryOrder = buildOrderBy(sort, "pdb.score(id) DESC");
   const primary = await queryPagedRows(
     db,
@@ -451,7 +450,7 @@ async function searchWithPgSearch(
     const aliasMatch = buildPgSearchAliasMatch(aliasRefs);
     const aliasCategoryClause = appendCategoryFilter(category, aliasParams);
     const aliasTagClause = appendHybridTagFilters(tags, aliasParams, true);
-    const aliasWhere = `${DISPLAYABLE_FILTER}${aliasCategoryClause}${aliasTagClause} AND NOT (${directMatch}) AND ${aliasMatch}`;
+    const aliasWhere = `${DISPLAYABLE_GALLERY_SQL}${aliasCategoryClause}${aliasTagClause} AND NOT (${directMatch}) AND ${aliasMatch}`;
     const aliasOrder = buildOrderBy(sort, "pdb.score(id) DESC");
 
     const aliasTier = await queryRemainingTier(
@@ -512,7 +511,7 @@ async function searchWithPgSearch(
   }
   const fallbackCategoryClause = appendCategoryFilter(category, fallbackParams);
   const fallbackTagClause = appendHybridTagFilters(tags, fallbackParams, true);
-  const fallbackWhere = `${DISPLAYABLE_FILTER}${fallbackCategoryClause}${fallbackTagClause} AND ${excludeClause} AND ${fuzzyClause}`;
+  const fallbackWhere = `${DISPLAYABLE_GALLERY_SQL}${fallbackCategoryClause}${fallbackTagClause} AND ${excludeClause} AND ${fuzzyClause}`;
   const fallbackRelevance = hasPgTrgm
     ? `(CASE WHEN search_title ILIKE $2 THEN 1 ELSE 0 END) DESC, COALESCE(similarity(search_title, $1), 0) DESC, pdb.score(id) DESC`
     : "pdb.score(id) DESC";
@@ -635,7 +634,7 @@ async function searchWithTrgmFallback(
     const categoryClause = appendCategoryFilter(category, aliasParams);
     const tagClause = appendHybridTagFilters(tags, aliasParams, false);
 
-    const primaryWhere = `${DISPLAYABLE_FILTER}${categoryClause}${tagClause} AND ((${directMatch}) OR (${aliasMatch}))`;
+    const primaryWhere = `${DISPLAYABLE_GALLERY_SQL}${categoryClause}${tagClause} AND ((${directMatch}) OR (${aliasMatch}))`;
     const primary = await queryPagedRows(
       db,
       primaryWhere,
@@ -661,7 +660,7 @@ async function searchWithTrgmFallback(
       };
     }
 
-    const fallbackWhere = `${DISPLAYABLE_FILTER}${categoryClause}${tagClause} AND NOT ((${directMatch}) OR (${aliasMatch})) AND (search_title % $1 OR word_similarity($1, search_title) > 0.25)`;
+    const fallbackWhere = `${DISPLAYABLE_GALLERY_SQL}${categoryClause}${tagClause} AND NOT ((${directMatch}) OR (${aliasMatch})) AND (search_title % $1 OR word_similarity($1, search_title) > 0.25)`;
     const fallback = await queryRemainingTier(
       db,
       fallbackWhere,
@@ -691,7 +690,7 @@ async function searchWithTrgmFallback(
   const categoryClause = appendCategoryFilter(category, primaryParams);
   const tagClause = appendHybridTagFilters(tags, primaryParams, false);
 
-  const primaryWhere = `${DISPLAYABLE_FILTER}${categoryClause}${tagClause} AND (${directMatch})`;
+  const primaryWhere = `${DISPLAYABLE_GALLERY_SQL}${categoryClause}${tagClause} AND (${directMatch})`;
   const primaryRelevance = buildTrgmPrimaryRelevance(tokens.length, hasPgTrgm);
   const primaryOrder = buildOrderBy(sort, primaryRelevance);
 
@@ -720,7 +719,7 @@ async function searchWithTrgmFallback(
     );
     const aliasCategoryClause = appendCategoryFilter(category, aliasParams);
     const aliasTagClause = appendHybridTagFilters(tags, aliasParams, false);
-    const aliasWhere = `${DISPLAYABLE_FILTER}${aliasCategoryClause}${aliasTagClause} AND NOT (${directMatch}) AND ${aliasMatch}`;
+    const aliasWhere = `${DISPLAYABLE_GALLERY_SQL}${aliasCategoryClause}${aliasTagClause} AND NOT (${directMatch}) AND ${aliasMatch}`;
     const aliasOrder = buildOrderBy(
       sort,
       hasPgTrgm
@@ -760,7 +759,7 @@ async function searchWithTrgmFallback(
     };
   }
 
-  const fallbackWhere = `${DISPLAYABLE_FILTER}${fallbackCategoryClause}${fallbackTagClause} AND ${excludeClause} AND (search_title % $1 OR word_similarity($1, search_title) > 0.25)`;
+  const fallbackWhere = `${DISPLAYABLE_GALLERY_SQL}${fallbackCategoryClause}${fallbackTagClause} AND ${excludeClause} AND (search_title % $1 OR word_similarity($1, search_title) > 0.25)`;
   const fallbackOrder = buildOrderBy(
     sort,
     "GREATEST(similarity(search_title, $1), word_similarity($1, search_title)) DESC"
@@ -804,7 +803,7 @@ async function browseWithoutQuery(
   const queryParams: unknown[] = [];
   const categoryClause = appendCategoryFilter(category, queryParams);
   const tagClause = appendHybridTagFilters(tags, queryParams, usePgSearch);
-  const whereClause = `${DISPLAYABLE_FILTER}${categoryClause}${tagClause}`;
+  const whereClause = `${DISPLAYABLE_GALLERY_SQL}${categoryClause}${tagClause}`;
   const orderBy = buildOrderBy(sort, "");
   return queryPagedRows(db, whereClause, orderBy, queryParams, limit, offset);
 }
@@ -853,7 +852,7 @@ export async function searchGalleries(
             true
           );
         } catch (error) {
-          if (!isPgSearchOperatorError(error)) throw error;
+          if (!isPgSearchUnavailableError(error)) throw error;
           console.warn(
             "[search-galleries] pg_search tag filter failed, falling back to ILIKE:",
             error
@@ -945,7 +944,7 @@ export async function searchGalleries(
         matched_categories: matchedCategories,
       };
     } catch (error) {
-      if (!isPgSearchOperatorError(error)) throw error;
+      if (!isPgSearchUnavailableError(error)) throw error;
       console.warn(
         "[search-galleries] pg_search query failed, falling back to pg_trgm/ILIKE:",
         error

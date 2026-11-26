@@ -1,32 +1,12 @@
-import { getDb } from "../src/lib/db";
 import {
   DEFAULT_ENRICHMENT_SYNC_DELAY_MS,
   clampEnrichmentBatchLimit,
   syncGalleryEnrichment,
 } from "../src/lib/search-enrichment-sync";
-import { loadLocalEnv } from "./load-env";
-
-function parsePositiveInt(raw: string | undefined): number | undefined {
-  if (!raw) return undefined;
-  const parsed = Number.parseInt(raw, 10);
-  return Number.isFinite(parsed) && parsed > 0 ? parsed : undefined;
-}
-
-function parseIntArg(args: string[], prefix: string): number | undefined {
-  const match = args.find((arg) => arg.startsWith(prefix));
-  if (!match) return undefined;
-  return parsePositiveInt(match.slice(prefix.length));
-}
+import { parseIntArg, parsePositiveInt, requireDb } from "./cli-helpers";
 
 async function main(): Promise<void> {
-  loadLocalEnv();
-  const db = getDb();
-  if (!db) {
-    console.error(
-      "[sync:enrichment] Missing DATABASE_URL (or POSTGRES_URL) environment variable."
-    );
-    process.exit(1);
-  }
+  const db = requireDb("sync:enrichment");
 
   const args = process.argv.slice(2);
   const requestedLimit =
@@ -62,6 +42,14 @@ async function main(): Promise<void> {
       }
     },
   });
+
+  if (result.stoppedEarly) {
+    console.log(
+      `[sync:enrichment] Paused (${result.stopReason}):`,
+      JSON.stringify(result)
+    );
+    return;
+  }
 
   console.log("[sync:enrichment] Complete:", JSON.stringify(result));
 }

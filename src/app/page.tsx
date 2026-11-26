@@ -1,4 +1,5 @@
 import Link from "next/link";
+import { redirect } from "next/navigation";
 import { Suspense } from "react";
 import { getSiteConfig, getFeaturedTags } from "@/lib/api";
 import FeaturedBar from "@/components/FeaturedBar";
@@ -6,6 +7,10 @@ import HomeGalleryPreview from "@/components/HomeGalleryPreview";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 180;
+
+interface Props {
+  searchParams: Promise<{ category?: string }>;
+}
 
 async function SiteScale() {
   try {
@@ -38,7 +43,13 @@ async function FeaturedTagsSection() {
   }
 }
 
-export default async function HomePage() {
+export default async function HomePage({ searchParams }: Props) {
+  const params = await searchParams;
+  const category = params.category?.trim();
+  if (category) {
+    redirect(`/galleries?category=${encodeURIComponent(category)}`);
+  }
+
   return (
     <div className="mx-auto max-w-7xl px-4 py-8 sm:px-6 sm:py-12">
       <section className="relative mb-12 overflow-hidden border-y border-border py-12 text-center sm:py-16">

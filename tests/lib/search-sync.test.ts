@@ -247,7 +247,7 @@ describe("syncGalleries", () => {
     );
   });
 
-  it("aborts cleanly on upstream 429 rate limit without overwriting sync_state cursor", async () => {
+  it("stops gracefully on upstream 429 before scan without overwriting existing sync_state cursor", async () => {
     const initialCursor = {
       total: 10,
       denseCount: 6,
@@ -260,14 +260,155 @@ describe("syncGalleries", () => {
       throw new Error("RATE_LIMIT");
     });
 
+    const result = await syncGalleries(db, {
+      mode: "incremental",
+      minDelayMs: 0,
+      fetchJson,
+    });
+
+    expect(result.stoppedEarly).toBe(true);
+    expect(result.stoppedReason).toBe("rate_limit");
+    expect(result.upsertedCount).toBe(0);
+    expect(cursorStore.get("galleries_cursor")).toEqual(initialCursor);
+  });
+
+  it("persists mid-run checkpoint on 429/403/timeout/network failure and resumes cleanly on subsequent run", async () => {
+    const dataset: GalleryListItem[] = [
+      makeGallery(2009, { uploaded_images: 0, cover: null }),
+      makeGallery(2008, { uploaded_images: 0, cover: null }),
+      makeGallery(2007, { uploaded_images: 0, cover: null }),
+      makeGallery(2006, { uploaded_images: 0, cover: null }),
+      makeGallery(2005),
+      makeGallery(2004),
+      makeGallery(2003),
+      makeGallery(2002),
+      makeGallery(2001),
+      makeGallery(2000),
+    ];
+
+    const { db, cursorStore } = createFakeDb();
+    const run1Offsets: number[] = [];
+
+    // Run 1: baseline full sync succeeds on first page (offset=4: 2005, 2004) then hits 429 on offset=6
+    const run1 = await syncGalleries(db, {
+      mode: "full",
+      batchSize: 2,
+      minDelayMs: 0,
+      fetchJson: vi.fn(async (path: string) => {
+        const url = new URL(path, "https://veil.ortlinde.com");
+        const limit = Number(url.searchParams.get("limit") ?? "100");
+        const offset = Number(url.searchParams.get("offset") ?? "0");
+        run1Offsets.push(offset);
+        if (offset === 6 && limit === 2) {
+          throw new Error("RATE_LIMIT");
+        }
+        return {
+          items: dataset.slice(offset, offset + limit),
+          total: dataset.length,
+          offset,
+          limit,
+        };
+      }),
+    });
+
+    expect(run1.stoppedEarly).toBe(true);
+    expect(run1.stoppedReason).toBe("rate_limit");
+    expect(run1.upsertedCount).toBe(2);
+
+    const savedAfterRun1 = cursorStore.get("galleries_cursor") as Record<
+      string,
+      unknown
+    >;
+    expect(savedAfterRun1.maxSyncedId).toBeNull();
+    expect(savedAfterRun1.checkpoint).toEqual(
+      expect.objectContaining({
+        mode: "full",
+        nextOffset: 6,
+        startOffset: 4,
+        total: 10,
+        upsertedCount: 2,
+        maxSyncedId: 2005,
+        previousMaxSyncedId: null,
+        stoppedReason: "rate_limit",
+      })
+    );
+
+    // Run 2 (even when called in default incremental mode) resumes from checkpoint
+    // and adapts if 1 new placeholder gallery was added at offset 0 (total 10 -> 11, shift +1 -> offset 7)
+    const grownDataset = [
+      makeGallery(2010, { uploaded_images: 0, cover: null }),
+      ...dataset,
+    ];
+    const run2Offsets: number[] = [];
+    const run2 = await syncGalleries(db, {
+      mode: "incremental",
+      batchSize: 2,
+      minDelayMs: 0,
+      fetchJson: vi.fn(async (path: string) => {
+        const url = new URL(path, "https://veil.ortlinde.com");
+        const limit = Number(url.searchParams.get("limit") ?? "100");
+        const offset = Number(url.searchParams.get("offset") ?? "0");
+        run2Offsets.push(offset);
+        if (offset === 9 && limit === 2 && run2Offsets.filter((o) => o === 9).length === 1) {
+          throw new DOMException("Timed out", "TimeoutError");
+        }
+        return {
+          items: grownDataset.slice(offset, offset + limit),
+          total: grownDataset.length,
+          offset,
+          limit,
+        };
+      }),
+    });
+
+    // Stopped again on TimeoutError at offset=9 after upserting offset=7 (2003, 2002)
+    expect(run2.stoppedEarly).toBe(true);
+    expect(run2.stoppedReason).toBe("timeout");
+    expect(run2.upsertedCount).toBe(2);
+    expect(run2Offsets).toEqual([0, 7, 9]);
+
+    // Run 3 finishes remaining page (offset=9: 2001, 2000) and clears checkpoint
+    const run3Offsets: number[] = [];
+    const run3 = await syncGalleries(db, {
+      mode: "incremental",
+      batchSize: 2,
+      minDelayMs: 0,
+      fetchJson: vi.fn(async (path: string) => {
+        const url = new URL(path, "https://veil.ortlinde.com");
+        const limit = Number(url.searchParams.get("limit") ?? "100");
+        const offset = Number(url.searchParams.get("offset") ?? "0");
+        run3Offsets.push(offset);
+        return {
+          items: grownDataset.slice(offset, offset + limit),
+          total: grownDataset.length,
+          offset,
+          limit,
+        };
+      }),
+    });
+
+    expect(run3.stoppedEarly).toBe(false);
+    expect(run3.stoppedReason).toBeNull();
+    expect(run3.upsertedCount).toBe(2);
+    expect(run3.maxSyncedId).toBe(2005);
+    expect(run3Offsets).toEqual([0, 9]);
+
+    const finalCursor = cursorStore.get("galleries_cursor") as Record<
+      string,
+      unknown
+    >;
+    expect(finalCursor.checkpoint).toBeNull();
+    expect(finalCursor.maxSyncedId).toBe(2005);
+    expect(finalCursor.lastFullSyncAt).toBeTypeOf("string");
+  });
+
+  it("rethrows non-recoverable errors such as invalid upstream payload", async () => {
+    const { db } = createFakeDb();
     await expect(
       syncGalleries(db, {
-        mode: "incremental",
         minDelayMs: 0,
-        fetchJson,
+        fetchJson: vi.fn(async () => ({ bad: true })),
       })
-    ).rejects.toThrow("RATE_LIMIT");
-
-    expect(cursorStore.get("galleries_cursor")).toEqual(initialCursor);
+    ).rejects.toThrow("INVALID_UPSTREAM_GALLERY_PAGE");
   });
 });

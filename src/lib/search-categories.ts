@@ -1,5 +1,6 @@
 import type { DbClient } from "./db";
 import { normalizeSearchQuery, normalizeSearchText } from "./search-normalize";
+import { DISPLAYABLE_GALLERY_SQL } from "./search-sql";
 import type { CategoryItem } from "./types";
 
 export const CATEGORY_FILTER_UNAVAILABLE = "CATEGORY_FILTER_UNAVAILABLE";
@@ -7,8 +8,6 @@ export const CATEGORY_FILTER_UNAVAILABLE_MESSAGE =
   "分类筛选暂不可用，请稍后再试或浏览全部图集";
 
 export const MAX_MATCHED_CATEGORIES = 6;
-
-const DISPLAYABLE_FILTER = "uploaded_images > 0 AND cover_image_id IS NOT NULL";
 
 /**
  * Aggregate all real categories and exact Displayable Gallery counts from the
@@ -20,7 +19,7 @@ export async function getSearchCategories(
   const rows = await db.query(
     `SELECT category AS name, COUNT(*)::int AS gallery_count
      FROM galleries
-     WHERE ${DISPLAYABLE_FILTER}
+     WHERE ${DISPLAYABLE_GALLERY_SQL}
        AND category IS NOT NULL
        AND BTRIM(category) <> ''
      GROUP BY category
