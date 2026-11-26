@@ -1154,6 +1154,18 @@ export async function getCachedBrowseGalleriesTotal(
   );
 }
 
+export function resolveBrowseDisplayTotal(
+  pageTotal: number,
+  cachedTotal: number,
+  offset: number,
+  itemCount: number,
+  hasNext: boolean
+): number {
+  if (pageTotal >= 0) return pageTotal;
+  if (itemCount === 0) return cachedTotal;
+  return Math.max(cachedTotal, offset + itemCount + (hasNext ? 1 : 0));
+}
+
 /**
  * Load gallery search results via Next.js Data Cache, keeping queryless tagless
  * browse total counts in a parallel top-level cache entry (never nested `unstable_cache`).
@@ -1175,6 +1187,7 @@ export async function loadCachedGallerySearch(
     const pagePromise = withSearchCache(
       [
         cacheScope,
+        "browse-v2",
         "",
         category ?? "",
         "",
@@ -1196,7 +1209,13 @@ export async function loadCachedGallerySearch(
     const totalPromise = getCachedBrowseGalleriesTotal(db, category);
     const [page, cachedTotal] = await Promise.all([pagePromise, totalPromise]);
     const nextOffset = offset + page.items.length;
-    const total = page.total >= 0 ? page.total : Math.max(cachedTotal, nextOffset);
+    const total = resolveBrowseDisplayTotal(
+      page.total,
+      cachedTotal,
+      offset,
+      page.items.length,
+      page.has_next
+    );
     return {
       ...page,
       total,
@@ -1260,9 +1279,12 @@ async function browseWithoutQuery(
           ? offset + items.length
           : skipBrowseCount
             ? -1
-            : Math.max(
+            : resolveBrowseDisplayTotal(
+                -1,
                 await getCachedBrowseGalleriesTotal(db, category),
-                offset + items.length
+                offset,
+                items.length,
+                hasNext
               );
     return { items, total, hasNext };
   }

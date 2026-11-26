@@ -473,5 +473,74 @@ describe("syncGalleryEnrichment", () => {
       "/v1/gallery/902",
       "/v1/gallery/901",
     ]);
+
+    // P2: When coverless stale detail is rejected by DB version gate (UPDATE returns []),
+    // syncGalleryEnrichment counts it as skipped (not enriched) and persists backoff so next run moves on.
+    const backoffStore = new Map<string, unknown>();
+    const backoffEnriched = new Set<number>();
+    const backoffExecuted: Array<{ sql: string; params: unknown[] }> = [];
+    const backoffDb: DbClient = {
+      async query(sql: string, params: unknown[] = []): Promise<DbRow[]> {
+        backoffExecuted.push({ sql, params });
+        if (/SELECT\s+value\s+FROM\s+sync_state/i.test(sql)) {
+          const val = backoffStore.get(String(params[0] ?? ""));
+          return val !== undefined ? [{ value: val }] : [];
+        }
+        if (/INSERT\s+INTO\s+sync_state/i.test(sql)) {
+          backoffStore.set(String(params[0] ?? ""), JSON.parse(String(params[1])));
+          return [];
+        }
+        if (/SELECT\s+id[\s\S]*FROM\s+galleries/i.test(sql)) {
+          const lim = Number(params[0] ?? 80);
+          const exclude = new Set(Array.isArray(params[1]) ? (params[1] as number[]) : []);
+          return [912, 911]
+            .filter((id) => !backoffEnriched.has(id) && !exclude.has(id))
+            .slice(0, lim)
+            .map((id) => ({ id, updated_at_text: "2026-10-10T12:00:00.000Z" }));
+        }
+        if (/UPDATE\s+galleries\b/i.test(sql)) {
+          return []; // Simulate stale detail rejected by SQL version check!
+        }
+        if (/INSERT\s+INTO\s+galleries/i.test(sql)) {
+          backoffEnriched.add(Number(params[0]));
+          return [];
+        }
+        return [];
+      },
+    };
+    const backoffFetch = vi.fn(async (path: string) => {
+      if (path.endsWith("/912")) {
+        return makeGalleryDetail(912, {
+          updated_at: "2026-10-01T00:00:00.000Z", // strictly older than DB!
+          uploaded_images: undefined,
+          cover: null,
+          cover_image_id: undefined,
+        });
+      }
+      return makeGalleryDetail(911);
+    });
+
+    const bfRun1 = await syncGalleryEnrichment(backoffDb, {
+      limit: 1,
+      minDelayMs: 0,
+      fetchJson: backoffFetch,
+    });
+    expect(bfRun1.enrichedCount).toBe(0);
+    expect(bfRun1.skippedCount).toBe(1);
+    expect(backoffStore.has("enrichment_stale_backoff")).toBe(true);
+
+    const bfRun2 = await syncGalleryEnrichment(backoffDb, {
+      limit: 1,
+      minDelayMs: 0,
+      fetchJson: backoffFetch,
+    });
+    expect(bfRun2.enrichedCount).toBe(1);
+    expect(backoffFetch.mock.calls.map((c) => c[0])).toEqual([
+      "/v1/gallery/912",
+      "/v1/gallery/911",
+    ]);
+    expect(
+      backoffExecuted.some((q) => /NOT\s*\(\s*id\s*=\s*ANY\(\$2::int\[\]\)\)/i.test(q.sql))
+    ).toBe(true);
   });
 });

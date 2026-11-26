@@ -1915,21 +1915,27 @@ describe("syncGalleries", () => {
     ).toBe(202);
 
     // 19. Commit-only Codex regressions:
-    // - P1 #1: resuming phase="head" checkpoint after prepends (22, 21) during pause captures 22 & 21 before advancing headMaxId
+    // - P1 #1 + P2 #5: resuming phase="head" checkpoint (verified saved as phase="head", offset=1)
+    // after prepends (22, 21) during pause captures 22 & 21 before advancing headMaxId.
     const hrDataset: GalleryListItem[] = [
       makeGallery(20),
       makeGallery(19),
       makeGallery(18, { uploaded_images: 0, cover: null }),
-      makeGallery(17),
-      makeGallery(16),
+      makeGallery(17, { uploaded_images: 0, cover: null }),
+      makeGallery(16, { uploaded_images: 0, cover: null }),
+      makeGallery(15, { uploaded_images: 0, cover: null }),
+      makeGallery(14),
+      makeGallery(13),
+      makeGallery(12),
+      makeGallery(11),
     ];
     const hrSynced: number[] = [];
     const { db: hrBaseDb, cursorStore: hrCursor } = createFakeDb({
-      total: 3,
-      denseCount: 2,
-      startOffset: 1,
-      maxSyncedId: 17,
-      denseBoundaryId: 17,
+      total: 8,
+      denseCount: 4,
+      startOffset: 4,
+      maxSyncedId: 14,
+      denseBoundaryId: 14,
       headMaxId: 18,
     });
     const origHrQuery = hrBaseDb.query.bind(hrBaseDb);
@@ -1950,7 +1956,7 @@ describe("syncGalleries", () => {
         const limit = Number(url.searchParams.get("limit") ?? "1");
         const offset = Number(url.searchParams.get("offset") ?? "0");
         // Fail on offset=1 inside head scan after capturing 20 at offset=0
-        if (offset === 1 && hrSynced.includes(20)) {
+        if (offset === 1 && limit === 1 && hrSynced.includes(20)) {
           throw new Error("RATE_LIMIT");
         }
         return {
@@ -1962,6 +1968,12 @@ describe("syncGalleries", () => {
       }),
     });
     expect(hrRun1.stoppedEarly).toBe(true);
+    const hrSaved1 = hrCursor.get("galleries_cursor") as {
+      checkpoint?: { phase?: string; headScanOffset?: number; headScanTopId?: number | null };
+    };
+    expect(hrSaved1.checkpoint?.phase).toBe("head");
+    expect(hrSaved1.checkpoint?.headScanOffset).toBe(1);
+    expect(hrSaved1.checkpoint?.headScanTopId).toBe(20);
     // Pause prepends 22, 21 while checkpoint is paused in phase="head"
     hrDataset.unshift(makeGallery(22), makeGallery(21));
     hrSynced.length = 0;
@@ -1987,6 +1999,171 @@ describe("syncGalleries", () => {
     expect(hrSynced).toContain(19);
     expect(
       (hrCursor.get("galleries_cursor") as { headMaxId?: number }).headMaxId
+    ).toBe(22);
+
+    // - P1 #2 (starvation resistance): repeated +1 prepends between low-budget phase="head" resumes
+    // MUST still advance preserved headScanOffset past old progress instead of resetting to 0 forever.
+    const stvDataset: GalleryListItem[] = [
+      makeGallery(60),
+      makeGallery(59),
+      makeGallery(58),
+      makeGallery(57),
+      makeGallery(56),
+      ...Array.from({ length: 12 }, (_, idx) =>
+        makeGallery(55 - idx, { uploaded_images: 0, cover: null })
+      ),
+      makeGallery(43),
+      makeGallery(42),
+      makeGallery(41),
+      makeGallery(40),
+    ];
+    const stvSynced: number[] = [];
+    const { db: stvBaseDb, cursorStore: stvCursor } = createFakeDb({
+      total: 16,
+      denseCount: 4,
+      startOffset: 12,
+      maxSyncedId: 43,
+      denseBoundaryId: 43,
+      headMaxId: 55,
+    });
+    const origStvQuery = stvBaseDb.query.bind(stvBaseDb);
+    const stvDb: DbClient = {
+      async query(sql: string, params: unknown[] = []) {
+        if (/INSERT\s+INTO\s+galleries/i.test(sql)) {
+          stvSynced.push(...((params[0] as number[]) ?? []));
+        }
+        return origStvQuery(sql, params);
+      },
+    };
+    // Pause after scanning 2 items (offsets 0, 1) on run 1, then +1 prepend (61) before run 2
+    const stvRun1 = await syncGalleries(stvDb, {
+      mode: "incremental",
+      batchSize: 1,
+      minDelayMs: 0,
+      fetchJson: vi.fn(async (path: string) => {
+        const url = new URL(path, "https://veil.ortlinde.com");
+        const limit = Number(url.searchParams.get("limit") ?? "1");
+        const offset = Number(url.searchParams.get("offset") ?? "0");
+        if (limit === 1 && offset === 2 && stvSynced.includes(59)) {
+          throw new Error("RATE_LIMIT");
+        }
+        return {
+          items: stvDataset.slice(offset, offset + limit),
+          total: stvDataset.length,
+          offset,
+          limit,
+        };
+      }),
+    });
+    expect(stvRun1.stoppedEarly).toBe(true);
+    const stvCkpt1 = (
+      stvCursor.get("galleries_cursor") as {
+        checkpoint?: { phase?: string; headScanOffset?: number };
+      }
+    ).checkpoint!;
+    expect(stvCkpt1.phase).toBe("head");
+    expect(stvCkpt1.headScanOffset).toBe(2);
+
+    // Prepend 61 before Run 2, pause after advancing preserved segment past 2 -> offset MUST advance strictly past 3!
+    stvDataset.unshift(makeGallery(61));
+    const stvRun2 = await syncGalleries(stvDb, {
+      mode: "incremental",
+      batchSize: 1,
+      minDelayMs: 0,
+      fetchJson: vi.fn(async (path: string) => {
+        const url = new URL(path, "https://veil.ortlinde.com");
+        const limit = Number(url.searchParams.get("limit") ?? "1");
+        const offset = Number(url.searchParams.get("offset") ?? "0");
+        if (offset >= 5 && limit === 1 && stvSynced.includes(57)) {
+          throw new Error("RATE_LIMIT");
+        }
+        return {
+          items: stvDataset.slice(offset, offset + limit),
+          total: stvDataset.length,
+          offset,
+          limit,
+        };
+      }),
+    });
+    expect(stvRun2.stoppedEarly).toBe(true);
+    const stvCkpt2 = (
+      stvCursor.get("galleries_cursor") as {
+        checkpoint?: { headScanOffset?: number };
+      }
+    ).checkpoint!;
+    expect(stvCkpt2.headScanOffset).toBeGreaterThan(3);
+
+    // - P2 #1: Legacy phase="head" checkpoint without headScanTopId + simultaneous +2/-2 prepends
+    const legDataset: GalleryListItem[] = [
+      makeGallery(22),
+      makeGallery(21),
+      makeGallery(20),
+      makeGallery(19),
+      makeGallery(18, { uploaded_images: 0, cover: null }),
+      makeGallery(17, { uploaded_images: 0, cover: null }),
+      makeGallery(16, { uploaded_images: 0, cover: null }),
+      makeGallery(15, { uploaded_images: 0, cover: null }),
+      makeGallery(14),
+      makeGallery(13),
+    ]; // paused with headScanOffset=2, headMaxId=18, NO headScanTopId, +2 prepended & -2 deleted -> resumeDelta=0
+    const legSynced: number[] = [];
+    const { db: legBaseDb, cursorStore: legCursor } = createFakeDb({
+      total: 10,
+      denseCount: 4,
+      startOffset: 6,
+      maxSyncedId: 14,
+      denseBoundaryId: 14,
+      headMaxId: 18,
+      checkpoint: {
+        mode: "incremental",
+        phase: "head",
+        nextOffset: 6,
+        startOffset: 6,
+        total: 10,
+        pagesFetched: 2,
+        upsertedCount: 2,
+        skippedCount: 0,
+        maxSyncedId: 20,
+        denseBoundaryId: 14,
+        headScanOffset: 2,
+        headScanPreviousHeadId: 18,
+        previousMaxSyncedId: 14,
+        stoppedReason: "rate_limit",
+        stoppedAt: "2026-10-05T00:00:00.000Z",
+      },
+    });
+    const origLegQuery = legBaseDb.query.bind(legBaseDb);
+    const legRes = await syncGalleries(
+      {
+        async query(sql: string, params: unknown[] = []) {
+          if (/INSERT\s+INTO\s+galleries/i.test(sql)) {
+            legSynced.push(...((params[0] as number[]) ?? []));
+          }
+          return origLegQuery(sql, params);
+        },
+      },
+      {
+        mode: "incremental",
+        batchSize: 2,
+        minDelayMs: 0,
+        fetchJson: vi.fn(async (path: string) => {
+          const url = new URL(path, "https://veil.ortlinde.com");
+          const limit = Number(url.searchParams.get("limit") ?? "2");
+          const offset = Number(url.searchParams.get("offset") ?? "0");
+          return {
+            items: legDataset.slice(offset, offset + limit),
+            total: legDataset.length,
+            offset,
+            limit,
+          };
+        }),
+      }
+    );
+    expect(legRes.stoppedEarly).toBe(false);
+    expect(legSynced).toContain(22);
+    expect(legSynced).toContain(21);
+    expect(
+      (legCursor.get("galleries_cursor") as { headMaxId?: number }).headMaxId
     ).toBe(22);
 
     // - P1 #2: catchup head scan exceeding startOffset=3 persists headScanCatchup across nested pause
@@ -2126,7 +2303,7 @@ describe("syncGalleries", () => {
         adjPrepended = true;
         adjDataset.unshift(makeGallery(41));
       }
-      if (!adjCheckFailed && adjPrepended && offset === 17 && limit === 1) {
+      if (!adjCheckFailed && adjPrepended && offset === 16 && limit === 2) {
         adjCheckFailed = true;
         throw new Error("RATE_LIMIT");
       }
@@ -2154,5 +2331,78 @@ describe("syncGalleries", () => {
     expect(
       adjReconciled.some((r) => r.min <= 21 && r.max >= 23 && !r.seen.includes(22))
     ).toBe(true);
+
+    // - P1 #1 negative check: if earlier deletion shifts startOffset so the straddling boundary window
+    // sees [22, 21, 20] WITHOUT seeing 23, adjacencyConfirmed is false and live 22 is NEVER marked deleted.
+    const shiftAdjDataset: GalleryListItem[] = [
+      makeGallery(40),
+      makeGallery(39),
+      ...Array.from({ length: 12 }, (_, idx) =>
+        makeGallery(38 - idx, { uploaded_images: 0, cover: null })
+      ),
+      makeGallery(24, { uploaded_images: 0, cover: null }),
+      makeGallery(23, { uploaded_images: 0, cover: null }),
+      makeGallery(22, { uploaded_images: 0, cover: null }), // live prefix hole!
+      ...Array.from({ length: 8 }, (_, idx) => makeGallery(21 - idx)),
+    ];
+    let shiftAdjPrepended = false;
+    let shiftAdjDeletedHead = false;
+    const shiftAdjSynced: number[] = [];
+    const shiftAdjReconciled: Array<{ min: number; max: number; seen: number[] }> = [];
+    const { db: shiftAdjBaseDb } = createFakeDb();
+    const origShiftAdjQuery = shiftAdjBaseDb.query.bind(shiftAdjBaseDb);
+    await syncGalleries(
+      {
+        async query(sql: string, params: unknown[] = []) {
+          if (/INSERT\s+INTO\s+galleries/i.test(sql)) {
+            shiftAdjSynced.push(...((params[0] as number[]) ?? []));
+          }
+          if (/UPDATE\s+galleries\s+AS\s+g[\s\S]*status\s*=\s*'deleted'/i.test(sql)) {
+            shiftAdjReconciled.push({
+              min: Number(params[0]),
+              max: Number(params[1]),
+              seen: (params[2] as number[]) ?? [],
+            });
+          }
+          return origShiftAdjQuery(sql, params);
+        },
+      },
+      {
+        mode: "full",
+        batchSize: 2,
+        minDelayMs: 0,
+        fetchJson: vi.fn(async (path: string) => {
+          const url = new URL(path, "https://veil.ortlinde.com");
+          const limit = Number(url.searchParams.get("limit") ?? "2");
+          const offset = Number(url.searchParams.get("offset") ?? "0");
+          // Prefix scan hits shifted window [40..23], prepends 41 -> triggers boundary check at startOffset-1;
+          // if 40 is deleted before the boundary check, check window returns [22, 21] (missing 23).
+          if (!shiftAdjPrepended && offset === 2 && limit === 2 && shiftAdjSynced.includes(21)) {
+            shiftAdjPrepended = true;
+            shiftAdjDataset.unshift(makeGallery(41));
+          }
+          if (
+            !shiftAdjDeletedHead &&
+            shiftAdjPrepended &&
+            offset === 17 &&
+            limit === 2
+          ) {
+            shiftAdjDeletedHead = true;
+            shiftAdjDataset.shift(); // delete 41 -> shifts 22 to offset 17!
+          }
+          return {
+            items: shiftAdjDataset.slice(offset, offset + limit),
+            total: shiftAdjDataset.length,
+            offset,
+            limit,
+          };
+        }),
+      }
+    );
+    expect(
+      shiftAdjReconciled.some(
+        (r) => r.min <= 22 && r.max >= 22 && !r.seen.includes(22)
+      )
+    ).toBe(false);
   });
 });

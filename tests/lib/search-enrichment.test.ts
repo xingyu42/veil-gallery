@@ -458,6 +458,9 @@ describe("search-enrichment", () => {
     expect(queries[0]!.sql).toMatch(
       /tags\s*=\s*CASE\s+WHEN\s+\(\(\$11::timestamptz\s+IS\s+NOT\s+NULL[\s\S]*\)\s+OR\s+\(\$11::timestamptz\s+IS\s+NULL\s+AND\s+enriched_at\s+IS\s+NULL\)\)/i
     );
+    expect(queries[0]!.sql).toMatch(
+      /WHERE\s+id\s*=\s*\$1[\s\S]*AND\s+\({2,3}\$11::timestamptz\s+IS\s+NOT\s+NULL[\s\S]*\)\s+OR\s+\(\$11::timestamptz\s+IS\s+NULL\s+AND\s+enriched_at\s+IS\s+NULL\)\)\)\s+RETURNING\s+id/i
+    );
 
     // Detail omitting updated_at must NOT stamp fake NOW() as updated_at or advance/revive display state
     queries.length = 0;

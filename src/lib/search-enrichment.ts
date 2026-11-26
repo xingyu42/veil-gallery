@@ -774,6 +774,7 @@ export async function updateExistingEnrichmentFromDetail(
      WHERE id = $1
        AND uploaded_images > 0
        AND cover_image_id IS NOT NULL
+       AND (${canOverwriteEnrichmentFields})
      RETURNING id`,
     [
       gallery.id,

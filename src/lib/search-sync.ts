@@ -16,6 +16,13 @@ const DEFAULT_BATCH_SIZE = 100;
 const FULL_BACKTRACK_EMPTY_WINDOWS = 4;
 const CURSOR_KEY = "galleries_cursor";
 
+export interface HeadScanSegment {
+  offset: number;
+  stopId: number | null;
+  topId: number | null;
+  catchup?: boolean;
+}
+
 export interface GalleriesSyncCheckpoint {
   mode: "full" | "incremental";
   phase?: "head" | "main" | "prefix";
@@ -39,6 +46,7 @@ export interface GalleriesSyncCheckpoint {
   headScanPreviousHeadId?: number | null;
   headScanCatchup?: boolean;
   headScanTopId?: number | null;
+  headScanPendingSegments?: HeadScanSegment[];
   headMaxId?: number | null;
   prefixReachedDenseTailBoundary?: boolean;
   streamShifted?: boolean;
@@ -550,8 +558,8 @@ export async function syncGalleries(
   let observedHeadMaxId: number | null = initialHeadId;
   let headScanCompleted = true;
   let resumeHeadScan = false;
-  let isResumeCatchupHeadScan = false;
-  let initialHeadScanOffset = 0;
+  let headSinglePrependHandled = false;
+  const headScanQueue: HeadScanSegment[] = [];
   let incrementalHeadTargetId: number | null =
     existingCursor?.headMaxId ?? null;
   let checkpointHeadMaxId: number | null =
@@ -585,42 +593,106 @@ export async function syncGalleries(
       initialHeadId === resumePriorHead + 1;
     if (activeCheckpoint.phase === "head") {
       resumeHeadScan = true;
-      isResumeCatchupHeadScan = Boolean(activeCheckpoint.headScanCatchup);
-      const headPrependedWhilePaused =
-        resumeDelta > 0 ||
-        (initialHeadId !== null &&
-          activeCheckpoint.headScanTopId != null &&
-          initialHeadId > activeCheckpoint.headScanTopId);
-      initialHeadScanOffset = headPrependedWhilePaused
-        ? 0
-        : Math.max(
-            0,
-            Math.min(
-              total,
-              (activeCheckpoint.headScanOffset ?? 0) + resumeDelta
-            )
-          );
       incrementalHeadTargetId =
         activeCheckpoint.headScanPreviousHeadId ?? null;
+      const savedOffset = Math.max(
+        0,
+        Math.min(
+          total,
+          (activeCheckpoint.headScanOffset ?? 0) + resumeDelta
+        )
+      );
+      const trailingSegments: HeadScanSegment[] = Array.isArray(
+        activeCheckpoint.headScanPendingSegments
+      )
+        ? activeCheckpoint.headScanPendingSegments.map((seg) => ({
+            ...seg,
+            offset: Math.max(0, Math.min(total, seg.offset + resumeDelta)),
+          }))
+        : [];
+      const prevTopId = activeCheckpoint.headScanTopId ?? null;
+      if (prevTopId == null && (activeCheckpoint.headScanOffset ?? 0) > 0) {
+        // Legacy checkpoint saved without headScanTopId: re-verify from 0 down to previousHeadId.
+        headScanQueue.push(
+          {
+            offset: 0,
+            stopId: activeCheckpoint.headScanPreviousHeadId ?? null,
+            topId: initialHeadId,
+            catchup: Boolean(activeCheckpoint.headScanCatchup),
+          },
+          ...trailingSegments
+        );
+      } else if (
+        savedOffset > 0 &&
+        initialHeadId !== null &&
+        prevTopId !== null &&
+        initialHeadId > prevTopId + 1
+      ) {
+        // Prepend catchup [0..prevTopId] before preserved progress so prior progress is never starved.
+        headScanQueue.push(
+          {
+            offset: 0,
+            stopId: prevTopId,
+            topId: initialHeadId,
+            catchup: true,
+          },
+          {
+            offset: savedOffset,
+            stopId: activeCheckpoint.headScanPreviousHeadId ?? null,
+            topId: prevTopId,
+            catchup: Boolean(activeCheckpoint.headScanCatchup),
+          },
+          ...trailingSegments
+        );
+      } else {
+        if (
+          savedOffset > 0 &&
+          initialHeadId !== null &&
+          prevTopId !== null &&
+          initialHeadId === prevTopId + 1
+        ) {
+          headSinglePrependHandled = true;
+        }
+        headScanQueue.push(
+          {
+            offset: savedOffset,
+            stopId: activeCheckpoint.headScanPreviousHeadId ?? null,
+            topId:
+              savedOffset === 0 || headSinglePrependHandled
+                ? (initialHeadId ?? prevTopId)
+                : (prevTopId ?? initialHeadId),
+            catchup: Boolean(activeCheckpoint.headScanCatchup),
+          },
+          ...trailingSegments
+        );
+      }
     } else if (
       initialHeadId !== null &&
       resumePriorHead !== null &&
       initialHeadId > resumePriorHead + 1
     ) {
       resumeHeadScan = true;
-      isResumeCatchupHeadScan = true;
-      initialHeadScanOffset = 0;
       incrementalHeadTargetId = resumePriorHead;
       checkpointHeadMaxId = resumePriorHead;
+      headScanQueue.push({
+        offset: 0,
+        stopId: resumePriorHead,
+        topId: initialHeadId,
+        catchup: true,
+      });
     }
-    const headScanStartsAtZero = resumeHeadScan && initialHeadScanOffset === 0;
+    const headScanStartsAtZero =
+      headScanQueue.length > 0 && headScanQueue[0]!.offset === 0;
     if (head.items.length > 0) {
       const headItem = head.items[0]!;
       if (!isDisplayableGallery(headItem)) {
         await markNonDisplayableExisting(db, [headItem]);
       } else if (
         !headScanStartsAtZero &&
-        (effectiveMode === "incremental" || startOffset > 0 || hasSingleNewHeadOnly)
+        (effectiveMode === "incremental" ||
+          startOffset > 0 ||
+          hasSingleNewHeadOnly ||
+          headSinglePrependHandled)
       ) {
         await upsertGalleryBatch(db, [headItem]);
         upsertedCount += 1;
@@ -633,11 +705,13 @@ export async function syncGalleries(
     if (Array.isArray(activeCheckpoint.pendingPrefixRanges)) {
       const headAlreadyCheckedHole =
         head.items.length > 0 && !isDisplayableGallery(head.items[0]!);
+      const singleHeadDeltaCovered =
+        headAlreadyCheckedHole || headSinglePrependHandled;
       pendingPrefixRanges = widenPendingRanges(
         activeCheckpoint.pendingPrefixRanges,
         resumeDelta,
         total,
-        !headScanStartsAtZero && resumeDelta > (headAlreadyCheckedHole ? 1 : 0)
+        !headScanStartsAtZero && resumeDelta > (singleHeadDeltaCovered ? 1 : 0)
       );
       if (
         headAlreadyCheckedHole &&
@@ -952,7 +1026,13 @@ export async function syncGalleries(
 
   async function persistCheckpoint(
     reason: UpstreamStopReason | null,
-    headCheckpoint?: { offset: number; previousHeadId: number | null }
+    headCheckpoint?: {
+      offset: number;
+      previousHeadId: number | null;
+      catchup?: boolean;
+      topId?: number | null;
+      pendingSegments?: HeadScanSegment[];
+    }
   ): Promise<void> {
     await reconcileCurrentSegment();
     await upsertSyncState(db, CURSOR_KEY, {
@@ -991,8 +1071,13 @@ export async function syncGalleries(
         prefixTailBoundaryMinId,
         headScanOffset: headCheckpoint?.offset,
         headScanPreviousHeadId: headCheckpoint?.previousHeadId,
-        headScanCatchup: headCheckpoint ? isResumeCatchupHeadScan : undefined,
-        headScanTopId: headCheckpoint ? observedHeadMaxId : undefined,
+        headScanCatchup: headCheckpoint?.catchup,
+        headScanTopId: headCheckpoint?.topId,
+        headScanPendingSegments:
+          headCheckpoint?.pendingSegments &&
+          headCheckpoint.pendingSegments.length > 0
+            ? headCheckpoint.pendingSegments
+            : undefined,
         headMaxId: headScanCompleted
           ? (observedHeadMaxId ?? checkpointHeadMaxId)
           : checkpointHeadMaxId,
@@ -1016,53 +1101,43 @@ export async function syncGalleries(
       (previousHeadId === null ||
         (initialHeadId !== null && initialHeadId > previousHeadId)));
 
-  const resolveHeadStopOffset = () =>
-    isResumeCatchupHeadScan || startOffset === 0 ? total : startOffset;
+  if (!resumeHeadScan && shouldScanIncrementalHead) {
+    headScanQueue.push({
+      offset: 0,
+      stopId: previousHeadId,
+      topId: initialHeadId,
+      catchup: false,
+    });
+  }
 
-  if (shouldScanIncrementalHead && resolveHeadStopOffset() > 0) {
+  if (headScanQueue.length > 0) {
     headScanCompleted = false;
-    let headScanOffset = initialHeadScanOffset;
     let headPrevTotal = total;
-    let headScanRewinds = 0;
-    const headScanSeenIds = new Set<number>();
-    let headScanMinId: number | null = null;
-    let headScanMaxId: number | null = null;
-    while (headScanOffset < resolveHeadStopOffset()) {
-      const headStopOffset = resolveHeadStopOffset();
-      if (hasTimeBudgetElapsed()) {
-        await persistCheckpoint("time_budget", {
-          offset: headScanOffset,
-          previousHeadId,
-        });
-        console.warn(
-          `[sync:galleries] Pausing during incremental head scan at offset ${headScanOffset} (time budget ${maxDurationMs}ms reached).`
-        );
-        return {
-          mode: effectiveMode,
-          total,
-          startOffset,
-          pagesFetched,
-          upsertedCount,
-          skippedCount,
-          maxSyncedId,
-          nextOffset: headScanOffset,
-          stoppedEarly: true,
-          stoppedReason: "time_budget",
-        };
-      }
-      const chunkLimit = Math.min(batchSize, headStopOffset - headScanOffset);
-      let headPage: GalleryPageWindow;
-      try {
-        headPage = await fetchWindow(headScanOffset, chunkLimit);
-      } catch (error) {
-        const reason = classifyUpstreamStopReason(error);
-        if (reason) {
-          await persistCheckpoint(reason, {
+
+    while (headScanQueue.length > 0) {
+      const seg = headScanQueue[0]!;
+      let headScanOffset = seg.offset;
+      let headScanRewinds = 0;
+      const segStopId = seg.stopId;
+      const segCatchup = Boolean(seg.catchup);
+      const segSeenIds = new Set<number>();
+      let segMinId: number | null = null;
+      let segMaxId: number | null = null;
+      const resolveSegStopOffset = () =>
+        segCatchup || startOffset === 0 ? total : startOffset;
+
+      while (headScanOffset < resolveSegStopOffset()) {
+        const headStopOffset = resolveSegStopOffset();
+        if (hasTimeBudgetElapsed()) {
+          await persistCheckpoint("time_budget", {
             offset: headScanOffset,
-            previousHeadId,
+            previousHeadId: segStopId,
+            catchup: segCatchup,
+            topId: observedHeadMaxId ?? seg.topId,
+            pendingSegments: headScanQueue.slice(1),
           });
           console.warn(
-            `[sync:galleries] Stopping early during incremental head scan at offset ${headScanOffset} (${reason}).`
+            `[sync:galleries] Pausing during incremental head scan at offset ${headScanOffset} (time budget ${maxDurationMs}ms reached).`
           );
           return {
             mode: effectiveMode,
@@ -1074,94 +1149,130 @@ export async function syncGalleries(
             maxSyncedId,
             nextOffset: headScanOffset,
             stoppedEarly: true,
-            stoppedReason: reason,
+            stoppedReason: "time_budget",
           };
         }
-        throw error;
-      }
-      const headDelta = headPage.total - headPrevTotal;
-      headPrevTotal = headPage.total;
-      total = headPage.total;
-      if (headDelta > 0) {
-        if (startOffset > 0) {
-          startOffset = Math.min(total, startOffset + headDelta);
-        }
-        if (headScanOffset > 0) {
-          pendingPrefixRanges = widenPendingRanges(
-            pendingPrefixRanges,
-            headDelta,
-            total,
-            true
-          );
-        }
-      } else if (headDelta < 0 && headScanOffset > 0 && headScanRewinds < 10) {
-        headScanRewinds += 1;
-        headScanOffset = Math.max(0, headScanOffset + headDelta);
-        continue;
-      }
-      if (headPage.items.length === 0) {
-        break;
-      }
-      let minInHeadPage: number | null = null;
-      const headDisplayable: GalleryListItem[] = [];
-      const headNonDisplayable: GalleryListItem[] = [];
-      for (const item of headPage.items) {
-        headScanSeenIds.add(item.id);
-        if (headScanMinId === null || item.id < headScanMinId) {
-          headScanMinId = item.id;
-        }
-        if (headScanMaxId === null || item.id > headScanMaxId) {
-          headScanMaxId = item.id;
-        }
-        if (observedHeadMaxId === null || item.id > observedHeadMaxId) {
-          observedHeadMaxId = item.id;
-        }
-        if (minInHeadPage === null || item.id < minInHeadPage) {
-          minInHeadPage = item.id;
-        }
-        if (seenIds.has(item.id)) continue;
-        seenIds.add(item.id);
-        if (isDisplayableGallery(item)) {
-          headDisplayable.push(item);
-          if (maxSyncedId === null || item.id > maxSyncedId) {
-            maxSyncedId = item.id;
+        const chunkLimit = Math.min(batchSize, headStopOffset - headScanOffset);
+        let headPage: GalleryPageWindow;
+        try {
+          headPage = await fetchWindow(headScanOffset, chunkLimit);
+        } catch (error) {
+          const reason = classifyUpstreamStopReason(error);
+          if (reason) {
+            await persistCheckpoint(reason, {
+              offset: headScanOffset,
+              previousHeadId: segStopId,
+              catchup: segCatchup,
+              topId: observedHeadMaxId ?? seg.topId,
+              pendingSegments: headScanQueue.slice(1),
+            });
+            console.warn(
+              `[sync:galleries] Stopping early during incremental head scan at offset ${headScanOffset} (${reason}).`
+            );
+            return {
+              mode: effectiveMode,
+              total,
+              startOffset,
+              pagesFetched,
+              upsertedCount,
+              skippedCount,
+              maxSyncedId,
+              nextOffset: headScanOffset,
+              stoppedEarly: true,
+              stoppedReason: reason,
+            };
           }
-        } else {
-          headNonDisplayable.push(item);
+          throw error;
+        }
+        const headDelta = headPage.total - headPrevTotal;
+        headPrevTotal = headPage.total;
+        total = headPage.total;
+        if (headDelta > 0) {
+          if (startOffset > 0) {
+            startOffset = Math.min(total, startOffset + headDelta);
+          }
+          for (const trailing of headScanQueue.slice(1)) {
+            trailing.offset = Math.min(total, trailing.offset + headDelta);
+          }
+          if (headScanOffset > 0) {
+            pendingPrefixRanges = widenPendingRanges(
+              pendingPrefixRanges,
+              headDelta,
+              total,
+              true
+            );
+          }
+        } else if (headDelta < 0 && headScanOffset > 0 && headScanRewinds < 10) {
+          headScanRewinds += 1;
+          headScanOffset = Math.max(0, headScanOffset + headDelta);
+          seg.offset = headScanOffset;
+          for (const trailing of headScanQueue.slice(1)) {
+            trailing.offset = Math.max(0, trailing.offset + headDelta);
+          }
+          continue;
+        }
+        if (headPage.items.length === 0) {
+          break;
+        }
+        let minInHeadPage: number | null = null;
+        const headDisplayable: GalleryListItem[] = [];
+        const headNonDisplayable: GalleryListItem[] = [];
+        for (const item of headPage.items) {
+          segSeenIds.add(item.id);
+          if (segMinId === null || item.id < segMinId) {
+            segMinId = item.id;
+          }
+          if (segMaxId === null || item.id > segMaxId) {
+            segMaxId = item.id;
+          }
+          if (observedHeadMaxId === null || item.id > observedHeadMaxId) {
+            observedHeadMaxId = item.id;
+          }
+          if (minInHeadPage === null || item.id < minInHeadPage) {
+            minInHeadPage = item.id;
+          }
+          if (seenIds.has(item.id)) continue;
+          seenIds.add(item.id);
+          if (isDisplayableGallery(item)) {
+            headDisplayable.push(item);
+            if (maxSyncedId === null || item.id > maxSyncedId) {
+              maxSyncedId = item.id;
+            }
+          } else {
+            headNonDisplayable.push(item);
+          }
+        }
+        if (headDisplayable.length > 0) {
+          await upsertGalleryBatch(db, headDisplayable);
+          upsertedCount += headDisplayable.length;
+        }
+        if (headNonDisplayable.length > 0) {
+          await markNonDisplayableExisting(db, headNonDisplayable);
+        }
+        headScanOffset += headPage.items.length;
+        seg.offset = headScanOffset;
+        if (
+          headScanOffset >= resolveSegStopOffset() ||
+          (segStopId !== null &&
+            minInHeadPage !== null &&
+            minInHeadPage <= segStopId)
+        ) {
+          break;
         }
       }
-      if (headDisplayable.length > 0) {
-        await upsertGalleryBatch(db, headDisplayable);
-        upsertedCount += headDisplayable.length;
-      }
-      if (headNonDisplayable.length > 0) {
-        await markNonDisplayableExisting(db, headNonDisplayable);
-      }
-      headScanOffset += headPage.items.length;
+
       if (
-        headScanOffset >= resolveHeadStopOffset() ||
-        (previousHeadId !== null &&
-          minInHeadPage !== null &&
-          minInHeadPage <= previousHeadId)
+        segMinId !== null &&
+        segMaxId !== null &&
+        segSeenIds.size > 0
       ) {
-        headScanCompleted = true;
-        checkpointHeadMaxId = observedHeadMaxId ?? checkpointHeadMaxId;
-        break;
+        await reconcileDeletedInRange(db, segMinId, segMaxId, segSeenIds);
       }
+      headScanQueue.shift();
     }
-    if (
-      headScanCompleted &&
-      headScanMinId !== null &&
-      headScanMaxId !== null &&
-      headScanSeenIds.size > 0
-    ) {
-      await reconcileDeletedInRange(
-        db,
-        headScanMinId,
-        headScanMaxId,
-        headScanSeenIds
-      );
-    }
+
+    headScanCompleted = true;
+    checkpointHeadMaxId = observedHeadMaxId ?? checkpointHeadMaxId;
   }
 
   while (cursorOffset < total) {
@@ -1636,15 +1747,21 @@ export async function syncGalleries(
     }
     let adjacencyConfirmed = !streamShifted;
     if (streamShifted) {
+      const checkStart = Math.max(0, startOffset - 1);
+      const checkLimit = Math.min(
+        batchSize,
+        Math.max(2, total - checkStart),
+        3
+      );
       let boundaryCheck: GalleryPageWindow;
       try {
-        boundaryCheck = await fetchWindow(startOffset, 1);
+        boundaryCheck = await fetchWindow(checkStart, checkLimit);
       } catch (error) {
         const reason = classifyUpstreamStopReason(error);
         if (reason) {
           await persistCheckpoint(reason);
           console.warn(
-            `[sync:galleries] Stopping early during prefix-dense adjacency check at offset ${startOffset} (${reason}).`
+            `[sync:galleries] Stopping early during prefix-dense adjacency check at offset ${checkStart} (${reason}).`
           );
           return {
             mode: effectiveMode,
@@ -1661,11 +1778,19 @@ export async function syncGalleries(
         }
         throw error;
       }
-      const checkId = boundaryCheck.items[0]?.id ?? null;
-      if (checkId !== null) {
-        bridgeSeen.add(checkId);
-        adjacencyConfirmed = checkId <= denseTailFirstMaxId;
+      let checkMin: number | null = null;
+      let checkMax: number | null = null;
+      for (const item of boundaryCheck.items) {
+        bridgeSeen.add(item.id);
+        if (checkMin === null || item.id < checkMin) checkMin = item.id;
+        if (checkMax === null || item.id > checkMax) checkMax = item.id;
       }
+      adjacencyConfirmed =
+        boundaryCheck.items.length >= 2 &&
+        checkMax !== null &&
+        checkMin !== null &&
+        checkMax >= prefixTailBoundaryMinId &&
+        checkMin <= denseTailFirstMaxId;
     }
     if (adjacencyConfirmed) {
       await reconcileDeletedInRange(

@@ -10,11 +10,15 @@ import {
   classifyUpstreamStopReason,
   createUpstreamPacer,
   fetchUpstreamJson,
+  readSyncState,
+  upsertSyncState,
 } from "./search-sync-helpers";
 import type { GalleryDetail } from "./types";
 
 export const DEFAULT_ENRICHMENT_SYNC_DELAY_MS = 3500;
 export const MAX_ENRICHMENT_BATCH_LIMIT = 80;
+const ENRICHMENT_BACKOFF_KEY = "enrichment_stale_backoff";
+const STALE_DETAIL_BACKOFF_MS = 6 * 60 * 60 * 1000;
 
 export type EnrichmentStopReason = UpstreamStopReason;
 export { UpstreamNotFoundError };
@@ -105,15 +109,48 @@ export async function syncGalleryEnrichment(
     now: options.now,
   });
 
-  const rows = await db.query(
-    `SELECT id, updated_at::text AS updated_at_text
-     FROM galleries
-     WHERE enriched_at IS NULL
-       AND ${DISPLAYABLE_GALLERY_SQL}
-     ORDER BY id DESC
-     LIMIT $1`,
-    [limit]
-  );
+  const nowFn = options.now ?? Date.now;
+  const nowMs = nowFn();
+  const rawBackoffState = await readSyncState<{
+    deferred?: Record<string, string>;
+  }>(db, ENRICHMENT_BACKOFF_KEY);
+  const deferred: Record<string, string> = {};
+  let backoffDirty = false;
+  if (rawBackoffState?.deferred && typeof rawBackoffState.deferred === "object") {
+    for (const [key, until] of Object.entries(rawBackoffState.deferred)) {
+      const untilMs = Date.parse(until);
+      if (Number.isFinite(untilMs) && untilMs > nowMs && /^\d+$/.test(key)) {
+        deferred[key] = until;
+      } else {
+        backoffDirty = true;
+      }
+    }
+  }
+  const deferredIds = Object.keys(deferred)
+    .map((key) => Number.parseInt(key, 10))
+    .filter((id) => Number.isInteger(id) && id > 0);
+
+  const rows =
+    deferredIds.length > 0
+      ? await db.query(
+          `SELECT id, updated_at::text AS updated_at_text
+           FROM galleries
+           WHERE enriched_at IS NULL
+             AND ${DISPLAYABLE_GALLERY_SQL}
+             AND NOT (id = ANY($2::int[]))
+           ORDER BY id DESC
+           LIMIT $1`,
+          [limit, deferredIds]
+        )
+      : await db.query(
+          `SELECT id, updated_at::text AS updated_at_text
+           FROM galleries
+           WHERE enriched_at IS NULL
+             AND ${DISPLAYABLE_GALLERY_SQL}
+           ORDER BY id DESC
+           LIMIT $1`,
+          [limit]
+        );
 
   const candidates = rows
     .map((row) => ({
@@ -146,6 +183,10 @@ export async function syncGalleryEnrichment(
       if (isNotFoundError(error)) {
         await markNotFoundGallery(db, id, updatedAt);
         notFoundCount += 1;
+        if (deferred[String(id)]) {
+          delete deferred[String(id)];
+          backoffDirty = true;
+        }
         options.onProgress?.({
           galleryId: id,
           processedCount: i + 1,
@@ -172,6 +213,10 @@ export async function syncGalleryEnrichment(
     });
     if (saved) {
       enrichedCount += 1;
+      if (deferred[String(id)]) {
+        delete deferred[String(id)];
+        backoffDirty = true;
+      }
     } else {
       const hasAuthoritativeZeroUploads =
         typeof detail.uploaded_images === "number" &&
@@ -180,15 +225,26 @@ export async function syncGalleryEnrichment(
       if (hasAuthoritativeZeroUploads) {
         // upsertGalleryEnrichmentFromDetail already executed the version-gated delist UPDATE.
         skippedCount += 1;
+        if (deferred[String(id)]) {
+          delete deferred[String(id)];
+          backoffDirty = true;
+        }
       } else {
         // Detail lacks cover/page-1 uploads without saying uploaded_images=0:
-        // preserve existing display state, enrich metadata onto the DB row, and stamp enriched_at
-        // so this gallery does not block subsequent hourly enrichment queues.
+        // preserve existing display state and only stamp enriched_at when not rejected as stale.
         const metadataSaved = await updateExistingEnrichmentFromDetail(detail, db);
         if (metadataSaved) {
           enrichedCount += 1;
+          if (deferred[String(id)]) {
+            delete deferred[String(id)];
+            backoffDirty = true;
+          }
         } else {
           skippedCount += 1;
+          deferred[String(id)] = new Date(
+            nowFn() + STALE_DETAIL_BACKOFF_MS
+          ).toISOString();
+          backoffDirty = true;
         }
       }
     }
@@ -199,6 +255,10 @@ export async function syncGalleryEnrichment(
       selectedCount: candidates.length,
       enrichedCount,
     });
+  }
+
+  if (backoffDirty) {
+    await upsertSyncState(db, ENRICHMENT_BACKOFF_KEY, { deferred });
   }
 
   return {

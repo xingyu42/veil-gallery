@@ -10,6 +10,7 @@ import {
 import {
   getCachedBrowseGalleriesTotal,
   isGalleryIndexReady,
+  resolveBrowseDisplayTotal,
   searchGalleries,
 } from "@/lib/search-galleries";
 import { resolveGalleryBoundary } from "@/lib/start-offset";
@@ -72,10 +73,13 @@ export async function GET(req: NextRequest) {
         getCachedBrowseGalleriesTotal(db, category || null),
       ]);
 
-      const resolvedTotal =
-        page.total >= 0
-          ? page.total
-          : Math.max(browseTotal, indexOffset + page.items.length);
+      const resolvedTotal = resolveBrowseDisplayTotal(
+        page.total,
+        browseTotal,
+        indexOffset,
+        page.items.length,
+        page.has_next
+      );
       const resolvedPage = {
         ...page,
         total: resolvedTotal,

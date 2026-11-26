@@ -112,7 +112,8 @@ describe("GET /api/galleries", () => {
     expect(listQueries[0]!.params).toContain(3); // limit + 1
     expect(executed.some((q) => /SELECT\s+COUNT\(\*\)::int/i.test(q.sql))).toBe(true);
 
-    // P2: Stale cached total (2) MUST NOT truncate has_next when limit+1 query sees a 3rd row
+    // P2: Stale cached total (2) MUST NOT truncate has_next when limit+1 query sees a 3rd row,
+    // and total lower bound includes the extra fetched row (>= 3).
     mocks.getDb.mockReturnValue({
       query: vi.fn(async (sql: string) => {
         if (/FROM\s+sync_state/i.test(sql)) {
@@ -128,7 +129,39 @@ describe("GET /api/galleries", () => {
     expect(staleCountRes.status).toBe(200);
     const staleCountBody = await staleCountRes.json();
     expect(staleCountBody.items).toHaveLength(2);
+    expect(staleCountBody.total).toBe(3);
     expect(staleCountBody.has_next).toBe(true);
+
+    // P2: Out-of-bounds empty page (offset=999, count=2) MUST return 2 (not 999) and must not fake category ready=true
+    mocks.getDb.mockReturnValue({
+      query: vi.fn(async (sql: string) => {
+        if (/FROM\s+sync_state/i.test(sql)) {
+          return [{ value: { lastFullSyncAt: "2026-10-05T00:00:00.000Z" } }];
+        }
+        if (/SELECT\s+COUNT\(\*\)::int\s+AS\s+total_count/i.test(sql)) {
+          return [{ total_count: 2 }];
+        }
+        return [];
+      }),
+    });
+    const oobRes = await GET(makeRequest("limit=12&offset=999"));
+    expect(oobRes.status).toBe(200);
+    const oobBody = await oobRes.json();
+    expect(oobBody.items).toEqual([]);
+    expect(oobBody.total).toBe(2);
+    expect(oobBody.has_next).toBe(false);
+
+    mocks.getDb.mockReturnValue({
+      query: vi.fn(async (sql: string) => {
+        if (/FROM\s+sync_state/i.test(sql)) return [];
+        if (/SELECT\s+COUNT\(\*\)::int\s+AS\s+total_count/i.test(sql)) {
+          return [{ total_count: 0 }];
+        }
+        return [];
+      }),
+    });
+    const oobCatRes = await GET(makeRequest("category=Cosplay&limit=12&offset=999"));
+    expect(oobCatRes.status).toBe(503);
   });
 
   it("filters Neon index by exact category and aggregates categories when requested", async () => {
