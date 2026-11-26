@@ -59,6 +59,8 @@ interface EnrichmentPayload {
   releaseTime: string | null;
   authoritativeSummary: boolean;
   authoritativeUploadedImages: boolean;
+  authoritativeImageCount: boolean;
+  authoritativeTimestamp: boolean;
   markEnriched: boolean;
   throwOnDbError?: boolean;
 }
@@ -80,6 +82,35 @@ async function executeEnrichmentUpsert(
     : "galleries.enriched_at";
 
   const isDetailFresherOrEqual = "EXCLUDED.updated_at >= galleries.updated_at";
+  const isStrictNewer = "EXCLUDED.updated_at > galleries.updated_at";
+  // Do not let stale/equal-version detail responses re-list a gallery delisted by list sync
+  // or downgrade an authoritative list count with a partial paginated detail image slice.
+  const canUpdateDisplayState = `(
+    (${isStrictNewer})
+    OR (
+      galleries.uploaded_images > 0
+      AND galleries.cover_image_id IS NOT NULL
+      AND ${isDetailFresherOrEqual}
+    )
+  )`;
+  const updatedImagesExpr = payload.authoritativeUploadedImages
+    ? `CASE
+         WHEN ${canUpdateDisplayState} THEN EXCLUDED.uploaded_images
+         ELSE galleries.uploaded_images
+       END`
+    : `CASE
+         WHEN galleries.uploaded_images > 0 AND galleries.cover_image_id IS NOT NULL
+           THEN GREATEST(galleries.uploaded_images, EXCLUDED.uploaded_images)
+         ELSE galleries.uploaded_images
+       END`;
+  const detailImageCountExpr = payload.authoritativeImageCount
+    ? `CASE
+         WHEN ${canUpdateDisplayState} THEN EXCLUDED.image_count
+         ELSE galleries.image_count
+       END`
+    : `GREATEST(galleries.image_count, EXCLUDED.image_count)`;
+  const canOverwriteEnrichmentFields = `(galleries.enriched_at IS NULL OR ${isDetailFresherOrEqual})`;
+
   const onConflictSet = payload.authoritativeSummary
     ? `title = CASE
          WHEN ${isDetailFresherOrEqual} THEN EXCLUDED.title
@@ -89,7 +120,10 @@ async function executeEnrichmentUpsert(
          WHEN ${isDetailFresherOrEqual} THEN EXCLUDED.search_title
          ELSE galleries.search_title
        END,
-       search_tags = EXCLUDED.search_tags,
+       search_tags = CASE
+         WHEN ${canOverwriteEnrichmentFields} THEN EXCLUDED.search_tags
+         ELSE galleries.search_tags
+       END,
        series_number = CASE
          WHEN ${isDetailFresherOrEqual} THEN COALESCE(EXCLUDED.series_number, galleries.series_number)
          ELSE COALESCE(galleries.series_number, EXCLUDED.series_number)
@@ -98,43 +132,49 @@ async function executeEnrichmentUpsert(
          WHEN ${isDetailFresherOrEqual} THEN COALESCE(EXCLUDED.category, galleries.category)
          ELSE COALESCE(galleries.category, EXCLUDED.category)
        END,
-       image_count = CASE
-         WHEN ${isDetailFresherOrEqual} THEN EXCLUDED.image_count
-         ELSE galleries.image_count
-       END,
-       uploaded_images = CASE
-         WHEN ${isDetailFresherOrEqual} THEN EXCLUDED.uploaded_images
-         ELSE galleries.uploaded_images
-       END,
+       image_count = ${detailImageCountExpr},
+       uploaded_images = ${updatedImagesExpr},
        status = CASE
-         WHEN ${isDetailFresherOrEqual} THEN EXCLUDED.status
+         WHEN ${canUpdateDisplayState} THEN EXCLUDED.status
          ELSE galleries.status
        END,
        cover_image_id = CASE
-         WHEN ${isDetailFresherOrEqual} THEN COALESCE(EXCLUDED.cover_image_id, galleries.cover_image_id)
-         ELSE COALESCE(galleries.cover_image_id, EXCLUDED.cover_image_id)
+         WHEN ${canUpdateDisplayState} THEN COALESCE(EXCLUDED.cover_image_id, galleries.cover_image_id)
+         ELSE galleries.cover_image_id
        END,
        cover_width = CASE
-         WHEN ${isDetailFresherOrEqual} THEN COALESCE(EXCLUDED.cover_width, galleries.cover_width)
-         ELSE COALESCE(galleries.cover_width, EXCLUDED.cover_width)
+         WHEN ${canUpdateDisplayState} THEN COALESCE(EXCLUDED.cover_width, galleries.cover_width)
+         ELSE galleries.cover_width
        END,
        cover_height = CASE
-         WHEN ${isDetailFresherOrEqual} THEN COALESCE(EXCLUDED.cover_height, galleries.cover_height)
-         ELSE COALESCE(galleries.cover_height, EXCLUDED.cover_height)
+         WHEN ${canUpdateDisplayState} THEN COALESCE(EXCLUDED.cover_height, galleries.cover_height)
+         ELSE galleries.cover_height
        END,
        cover_orientation = CASE
-         WHEN ${isDetailFresherOrEqual} THEN COALESCE(EXCLUDED.cover_orientation, galleries.cover_orientation)
-         ELSE COALESCE(galleries.cover_orientation, EXCLUDED.cover_orientation)
+         WHEN ${canUpdateDisplayState} THEN COALESCE(EXCLUDED.cover_orientation, galleries.cover_orientation)
+         ELSE galleries.cover_orientation
        END,
        cover_file_name = CASE
-         WHEN ${isDetailFresherOrEqual} THEN COALESCE(EXCLUDED.cover_file_name, galleries.cover_file_name)
-         ELSE COALESCE(galleries.cover_file_name, EXCLUDED.cover_file_name)
+         WHEN ${canUpdateDisplayState} THEN COALESCE(EXCLUDED.cover_file_name, galleries.cover_file_name)
+         ELSE galleries.cover_file_name
        END,
        updated_at = GREATEST(galleries.updated_at, EXCLUDED.updated_at),
-       model_name = COALESCE(EXCLUDED.model_name, galleries.model_name),
-       model_name_cn = COALESCE(EXCLUDED.model_name_cn, galleries.model_name_cn),
-       tags = EXCLUDED.tags,
-       release_time = COALESCE(EXCLUDED.release_time, galleries.release_time),
+       model_name = CASE
+         WHEN ${canOverwriteEnrichmentFields} THEN COALESCE(EXCLUDED.model_name, galleries.model_name)
+         ELSE COALESCE(galleries.model_name, EXCLUDED.model_name)
+       END,
+       model_name_cn = CASE
+         WHEN ${canOverwriteEnrichmentFields} THEN COALESCE(EXCLUDED.model_name_cn, galleries.model_name_cn)
+         ELSE COALESCE(galleries.model_name_cn, EXCLUDED.model_name_cn)
+       END,
+       tags = CASE
+         WHEN ${canOverwriteEnrichmentFields} THEN EXCLUDED.tags
+         ELSE galleries.tags
+       END,
+       release_time = CASE
+         WHEN ${canOverwriteEnrichmentFields} THEN COALESCE(EXCLUDED.release_time, galleries.release_time)
+         ELSE COALESCE(galleries.release_time, EXCLUDED.release_time)
+       END,
        enriched_at = ${enrichedAtConflictExpr}`
     : `title = COALESCE(NULLIF(galleries.title, ''), NULLIF(EXCLUDED.title, '')),
        search_title = CASE WHEN NULLIF(galleries.title, '') IS NULL AND NULLIF(EXCLUDED.title, '') IS NOT NULL THEN EXCLUDED.search_title ELSE galleries.search_title END,
@@ -157,14 +197,42 @@ async function executeEnrichmentUpsert(
        series_number = COALESCE(galleries.series_number, EXCLUDED.series_number),
        category = COALESCE(NULLIF(BTRIM(galleries.category), ''), EXCLUDED.category),
        image_count = GREATEST(galleries.image_count, EXCLUDED.image_count),
-       uploaded_images = ${uploadedUpdateExpr},
-       cover_image_id = COALESCE(galleries.cover_image_id, EXCLUDED.cover_image_id),
-       cover_width = COALESCE(galleries.cover_width, EXCLUDED.cover_width),
-       cover_height = COALESCE(galleries.cover_height, EXCLUDED.cover_height),
-       cover_orientation = COALESCE(galleries.cover_orientation, EXCLUDED.cover_orientation),
-       cover_file_name = COALESCE(galleries.cover_file_name, EXCLUDED.cover_file_name),
-       model_name = COALESCE(EXCLUDED.model_name, galleries.model_name),
-       model_name_cn = COALESCE(EXCLUDED.model_name_cn, galleries.model_name_cn),
+       uploaded_images = ${
+         payload.authoritativeUploadedImages
+           ? `CASE
+                WHEN galleries.uploaded_images > 0 AND galleries.cover_image_id IS NOT NULL THEN ${uploadedUpdateExpr}
+                WHEN ${isStrictNewer} THEN EXCLUDED.uploaded_images
+                ELSE galleries.uploaded_images
+              END`
+           : "galleries.uploaded_images"
+       },
+       cover_image_id = CASE
+         WHEN galleries.uploaded_images > 0 THEN COALESCE(galleries.cover_image_id, EXCLUDED.cover_image_id)
+         ELSE galleries.cover_image_id
+       END,
+       cover_width = CASE
+         WHEN galleries.uploaded_images > 0 THEN COALESCE(galleries.cover_width, EXCLUDED.cover_width)
+         ELSE galleries.cover_width
+       END,
+       cover_height = CASE
+         WHEN galleries.uploaded_images > 0 THEN COALESCE(galleries.cover_height, EXCLUDED.cover_height)
+         ELSE galleries.cover_height
+       END,
+       cover_orientation = CASE
+         WHEN galleries.uploaded_images > 0 THEN COALESCE(galleries.cover_orientation, EXCLUDED.cover_orientation)
+         ELSE galleries.cover_orientation
+       END,
+       cover_file_name = CASE
+         WHEN galleries.uploaded_images > 0 THEN COALESCE(galleries.cover_file_name, EXCLUDED.cover_file_name)
+         ELSE galleries.cover_file_name
+       END,
+       updated_at = ${
+         payload.authoritativeTimestamp
+           ? "GREATEST(galleries.updated_at, EXCLUDED.updated_at)"
+           : "galleries.updated_at"
+       },
+       model_name = COALESCE(galleries.model_name, EXCLUDED.model_name),
+       model_name_cn = COALESCE(galleries.model_name_cn, EXCLUDED.model_name_cn),
        tags = CASE
          WHEN galleries.enriched_at IS NOT NULL THEN galleries.tags
          WHEN cardinality(EXCLUDED.tags) = 0 THEN galleries.tags
@@ -178,7 +246,7 @@ async function executeEnrichmentUpsert(
            ORDER BY ord
          )
        END,
-       release_time = COALESCE(EXCLUDED.release_time, galleries.release_time),
+       release_time = COALESCE(galleries.release_time, EXCLUDED.release_time),
        enriched_at = ${enrichedAtConflictExpr}`;
 
   try {
@@ -250,7 +318,12 @@ export async function upsertGalleryEnrichmentFromDetail(
   const usableImages = Array.isArray(gallery.images)
     ? availableImages(gallery.images)
     : [];
-  const uploadedImages = gallery.uploaded_images ?? usableImages.length;
+  const hasExplicitUploaded =
+    typeof gallery.uploaded_images === "number" &&
+    Number.isFinite(gallery.uploaded_images);
+  const uploadedImages = hasExplicitUploaded
+    ? gallery.uploaded_images!
+    : usableImages.length;
   const coverImageId =
     gallery.cover?.image_id ??
     gallery.cover_image_id ??
@@ -280,7 +353,11 @@ export async function upsertGalleryEnrichmentFromDetail(
     tags: Array.isArray(gallery.tags) ? gallery.tags : [],
     releaseTime: cleanOptionalText(gallery.release_time),
     authoritativeSummary: true,
-    authoritativeUploadedImages: true,
+    authoritativeUploadedImages: hasExplicitUploaded,
+    authoritativeImageCount:
+      typeof gallery.image_count === "number" &&
+      Number.isFinite(gallery.image_count),
+    authoritativeTimestamp: Boolean(gallery.updated_at?.trim()),
     markEnriched: true,
     throwOnDbError: options?.throwOnDbError,
   });
@@ -355,6 +432,8 @@ export async function upsertGalleryEnrichmentFromImageMeta(
     releaseTime,
     authoritativeSummary: false,
     authoritativeUploadedImages: hasExplicitUploaded,
+    authoritativeImageCount: false,
+    authoritativeTimestamp: Boolean(gallery.updated_at?.trim()),
     markEnriched: false,
   });
 }

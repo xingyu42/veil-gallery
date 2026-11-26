@@ -166,7 +166,7 @@ describe("syncGalleries", () => {
     expect(
       allParamsText.some((t) => t.includes("开裆丝袜 ol vol 10012"))
     ).toBe(true);
-    expect(allParamsText.some((t) => t.includes("纯欲风写真 4k"))).toBe(true);
+    expect(allParamsText.some((t) => t.includes("纯欲风写真 4 k"))).toBe(true);
     expect(allParamsText.some((t) => t.includes("final gallery"))).toBe(true);
     expect(
       allParamsText.some((t) => t.includes("No Cover Placeholder"))
@@ -874,9 +874,106 @@ describe("syncGalleries", () => {
       delistQueries.some(
         (q) =>
           /UPDATE\s+galleries\s+AS\s+g/i.test(q.sql) &&
+          /updated_at\s*=\s*COALESCE\(GREATEST\(g\.updated_at,\s*t\.updated_at\)/i.test(
+            q.sql
+          ) &&
           Array.isArray(q.params[0]) &&
           (q.params[0] as number[]).includes(8) &&
           (q.params[0] as number[]).includes(7)
+      )
+    ).toBe(true);
+
+    // 8. Non-contiguous full baseline with >4 consecutive empty windows ([400..449] + 10 empty windows + [550..999])
+    const splitDataset: GalleryListItem[] = Array.from({ length: 1000 }, (_, idx) => {
+      const id = 1000 - idx;
+      if ((idx >= 400 && idx <= 449) || idx >= 550) {
+        return makeGallery(id);
+      }
+      return makeGallery(id, { uploaded_images: 0, cover: null });
+    });
+    const splitSyncedIds: number[] = [];
+    const splitDb: DbClient = {
+      async query(sql: string, params: unknown[] = []) {
+        if (/INSERT\s+INTO\s+galleries/i.test(sql)) {
+          splitSyncedIds.push(...((params[0] as number[]) ?? []));
+        }
+        return [];
+      },
+    };
+    const splitRes = await syncGalleries(splitDb, {
+      mode: "full",
+      batchSize: 10,
+      minDelayMs: 0,
+      fetchJson: vi.fn(async (path: string) => {
+        const url = new URL(path, "https://veil.ortlinde.com");
+        const limit = Number(url.searchParams.get("limit") ?? "10");
+        const offset = Number(url.searchParams.get("offset") ?? "0");
+        return {
+          items: splitDataset.slice(offset, offset + limit),
+          total: splitDataset.length,
+          offset,
+          limit,
+        };
+      }),
+    });
+    expect(splitRes.stoppedEarly).toBe(false);
+    expect(splitSyncedIds).toHaveLength(500);
+
+    // 9. Checkpoint resume preserves denseBoundaryId / startOffset / denseCount and reconciles deleted galleries
+    const allDense20: GalleryListItem[] = Array.from({ length: 20 }, (_, i) =>
+      makeGallery(20 - i)
+    );
+    const { db: resBoundaryDb, queries: resBoundaryQueries, cursorStore: resBoundaryCursor } =
+      createFakeDb();
+    let seenP0 = false;
+    await syncGalleries(resBoundaryDb, {
+      mode: "full",
+      batchSize: 10,
+      minDelayMs: 0,
+      fetchJson: vi.fn(async (path: string) => {
+        const url = new URL(path, "https://veil.ortlinde.com");
+        const limit = Number(url.searchParams.get("limit") ?? "10");
+        const offset = Number(url.searchParams.get("offset") ?? "0");
+        if (offset === 0 && limit === 10) seenP0 = true;
+        if (seenP0 && offset === 10 && limit === 10) {
+          throw new Error("RATE_LIMIT");
+        }
+        return {
+          items: allDense20.slice(offset, offset + limit),
+          total: 20,
+          offset,
+          limit,
+        };
+      }),
+    });
+    await syncGalleries(resBoundaryDb, {
+      mode: "incremental",
+      batchSize: 10,
+      minDelayMs: 0,
+      fetchJson: vi.fn(async (path: string) => {
+        const url = new URL(path, "https://veil.ortlinde.com");
+        const limit = Number(url.searchParams.get("limit") ?? "10");
+        const offset = Number(url.searchParams.get("offset") ?? "0");
+        return {
+          items: allDense20.slice(offset, offset + limit),
+          total: 20,
+          offset,
+          limit,
+        };
+      }),
+    });
+    expect(resBoundaryCursor.get("galleries_cursor")).toEqual(
+      expect.objectContaining({
+        startOffset: 0,
+        denseCount: 20,
+        denseBoundaryId: 20,
+      })
+    );
+    expect(
+      resBoundaryQueries.some(
+        (q) =>
+          /UPDATE\s+galleries\s+AS\s+g/i.test(q.sql) &&
+          /status\s*=\s*'deleted'/i.test(q.sql)
       )
     ).toBe(true);
   });

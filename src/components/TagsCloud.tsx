@@ -115,16 +115,20 @@ export default function TagsCloud({
           signal: controller.signal,
         });
 
-        const body = await res.json().catch(() => ({}));
         if (!res.ok) {
+          const errBody = await res.json().catch(() => ({}));
+          if (abortRef.current !== controller) return;
           throw new Error(
-            (body as { message?: string; error?: string }).message ||
-              (body as { error?: string }).error ||
+            (errBody as { message?: string; error?: string }).message ||
+              (errBody as { error?: string }).error ||
               "标签索引暂不可用，请稍后再试"
           );
         }
 
-        const data = body as SearchTagsResult;
+        const data = (await res.json()) as SearchTagsResult;
+        if (abortRef.current !== controller || controller.signal.aborted) {
+          return;
+        }
         setItems(Array.isArray(data.items) ? data.items : []);
         setTotal(data.total ?? 0);
         if (!qVal.trim()) {

@@ -64,8 +64,10 @@ describe("search-enrichment", () => {
     expect(sql).toMatch(/ON\s+CONFLICT\s*\(\s*id\s*\)\s+DO\s+UPDATE/i);
     expect(sql).toMatch(/enriched_at\s*=\s*NOW\(\)/i);
     expect(sql).toMatch(/WHEN\s+EXCLUDED\.updated_at\s*>=\s*galleries\.updated_at\s+THEN\s+EXCLUDED\.title/i);
-    expect(sql).toMatch(/WHEN\s+EXCLUDED\.updated_at\s*>=\s*galleries\.updated_at\s+THEN\s+EXCLUDED\.uploaded_images/i);
-    expect(sql).toMatch(/WHEN\s+EXCLUDED\.updated_at\s*>=\s*galleries\.updated_at\s+THEN\s+EXCLUDED\.image_count/i);
+    expect(sql).toMatch(/galleries\.enriched_at\s+IS\s+NULL\s+OR\s+EXCLUDED\.updated_at\s*>=\s*galleries\.updated_at/i);
+    expect(sql).toMatch(/EXCLUDED\.updated_at\s*>\s*galleries\.updated_at/i);
+    expect(sql).toMatch(/THEN\s+EXCLUDED\.uploaded_images/i);
+    expect(sql).toMatch(/THEN\s+EXCLUDED\.image_count/i);
 
     // Raw display title preserved; search_title normalized; redundant title tags stripped; tags deduplicated
     expect(params).toContain(447);
@@ -266,5 +268,6 @@ describe("search-enrichment", () => {
     expect(queries).toHaveLength(1);
     expect(queries[0]!.params[7]).toBe(2); // uploaded_images from availableImages
     expect(queries[0]!.params[9]).toBe(8002); // cover_image_id from first usable image
+    expect(queries[0]!.sql).toMatch(/GREATEST\(\s*galleries\.uploaded_images,\s*EXCLUDED\.uploaded_images\s*\)/i);
   });
 });

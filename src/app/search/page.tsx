@@ -2,7 +2,11 @@ import type { Metadata } from "next";
 import SearchClient from "@/components/SearchClient";
 import { getDb } from "@/lib/db";
 import { sanitizeDbErrorMessage } from "@/lib/db-error";
-import { getSearchCategories } from "@/lib/search-categories";
+import {
+  filterMatchedCategories,
+  getSearchCategories,
+  MAX_MATCHED_CATEGORIES,
+} from "@/lib/search-categories";
 import {
   SEARCH_UNAVAILABLE_MESSAGE,
   searchGalleries,
@@ -67,11 +71,19 @@ export default async function SearchPage({ searchParams }: Props) {
           sort,
           limit: 12,
           offset: 0,
+          includeMatchedCategories: false,
         }),
         q ? searchMatchedTags(db, q, 12) : Promise.resolve([]),
         getSearchCategories(db),
       ]);
-      initialData = { ...galleriesResult, matched_tags: matchedTags };
+      const matchedCategories = q
+        ? filterMatchedCategories(categoryItems, q, MAX_MATCHED_CATEGORIES)
+        : [];
+      initialData = {
+        ...galleriesResult,
+        matched_tags: matchedTags,
+        matched_categories: matchedCategories,
+      };
       categories = categoryItems;
     } catch (error) {
       console.error(

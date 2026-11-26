@@ -5,6 +5,8 @@ const CJK_CHAR_CLASS =
   "\\p{Script=Han}\\p{Script=Hiragana}\\p{Script=Katakana}\\p{Script=Hangul}";
 const CJK_TO_ALNUM_RE = new RegExp(`([${CJK_CHAR_CLASS}])([a-z0-9])`, "gu");
 const ALNUM_TO_CJK_RE = new RegExp(`([a-z0-9])([${CJK_CHAR_CLASS}])`, "gu");
+const LATIN_TO_DIGIT_RE = /([a-z])([0-9])/g;
+const DIGIT_TO_LATIN_RE = /([0-9])([a-z])/g;
 const NON_WORD_RE = /[^\p{L}\p{N}]+/gu;
 
 /**
@@ -26,6 +28,8 @@ export function normalizeSearchText(input: string): string {
   const spaced = folded
     .replace(CJK_TO_ALNUM_RE, "$1 $2")
     .replace(ALNUM_TO_CJK_RE, "$1 $2")
+    .replace(LATIN_TO_DIGIT_RE, "$1 $2")
+    .replace(DIGIT_TO_LATIN_RE, "$1 $2")
     .replace(NON_WORD_RE, " ")
     .trim();
   return spaced;
