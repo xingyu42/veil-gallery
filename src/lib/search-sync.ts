@@ -115,15 +115,6 @@ function firstDisplayableIndex(window: GalleryPageWindow): number {
   return window.items.findIndex(isDisplayableGallery);
 }
 
-function addCheckedRange(
-  ranges: Array<[number, number]>,
-  start: number,
-  end: number
-): void {
-  if (end <= start) return;
-  ranges.push([start, end]);
-}
-
 function mergeRanges(
   ranges: ReadonlyArray<readonly [number, number]>
 ): Array<[number, number]> {
@@ -140,49 +131,6 @@ function mergeRanges(
     }
   }
   return merged;
-}
-
-function subtractRanges(
-  targetStart: number,
-  targetEnd: number,
-  covered: ReadonlyArray<readonly [number, number]>
-): Array<[number, number]> {
-  if (targetEnd <= targetStart) return [];
-  const merged = mergeRanges(covered);
-  const missing: Array<[number, number]> = [];
-  let cursor = targetStart;
-  for (const [cStart, cEnd] of merged) {
-    if (cEnd <= cursor) continue;
-    if (cStart >= targetEnd) break;
-    if (cStart > cursor) {
-      missing.push([cursor, Math.min(cStart, targetEnd)]);
-    }
-    cursor = Math.max(cursor, cEnd);
-    if (cursor >= targetEnd) break;
-  }
-  if (cursor < targetEnd) {
-    missing.push([cursor, targetEnd]);
-  }
-  return missing;
-}
-
-function shrinkCheckedRanges(
-  ranges: Array<[number, number]>,
-  delta: number,
-  total: number
-): void {
-  if (delta === 0 || ranges.length === 0) return;
-  const adjusted: Array<[number, number]> = [];
-  for (const [s, e] of ranges) {
-    const nextStart =
-      delta > 0 ? Math.min(total, s + delta) : Math.max(0, Math.min(total, s));
-    const nextEnd =
-      delta < 0 ? Math.max(0, Math.min(total, e + delta)) : Math.min(total, e);
-    if (nextEnd > nextStart) {
-      adjusted.push([nextStart, nextEnd]);
-    }
-  }
-  ranges.splice(0, ranges.length, ...adjusted);
 }
 
 function widenPendingRanges(
@@ -260,8 +208,16 @@ async function markNonDisplayableExisting(
      FROM UNNEST($1::int[], $2::int[], $3::text[], $4::int[], $5::timestamptz[])
        AS t(id, uploaded_images, status, cover_image_id, updated_at)
      WHERE g.id = t.id
-       AND (g.uploaded_images > 0 OR g.cover_image_id IS NOT NULL)
-       AND (t.updated_at IS NULL OR g.updated_at IS NULL OR t.updated_at >= g.updated_at)`,
+       AND (t.updated_at IS NULL OR g.updated_at IS NULL OR t.updated_at >= g.updated_at)
+       AND (
+         g.uploaded_images > 0
+         OR g.cover_image_id IS NOT NULL
+         OR (
+           t.updated_at IS NOT NULL
+           AND g.updated_at IS NOT NULL
+           AND t.updated_at > g.updated_at
+         )
+       )`,
     [ids, uploadedImages, statuses, coverImageIds, updatedAts]
   );
 }
@@ -549,10 +505,7 @@ export async function syncGalleries(
   let cursorOffset: number;
   let resumeDelta = 0;
   let pendingPrefixRanges: Array<[number, number]> = [];
-  const checkedRanges: Array<[number, number]> = [];
-  if (head.items.length > 0 && !isDisplayableGallery(head.items[0]!)) {
-    addCheckedRange(checkedRanges, 0, 1);
-  }
+  let backtrackReconciledMinId: number | null = null;
 
   if (activeCheckpoint) {
     resumeDelta = total - activeCheckpoint.total;
@@ -571,6 +524,9 @@ export async function syncGalleries(
     if (Array.isArray(activeCheckpoint.pendingPrefixRanges)) {
       const headAlreadyCheckedHole =
         head.items.length > 0 && !isDisplayableGallery(head.items[0]!);
+      if (headAlreadyCheckedHole) {
+        await markNonDisplayableExisting(db, [head.items[0]!]);
+      }
       pendingPrefixRanges = widenPendingRanges(
         activeCheckpoint.pendingPrefixRanges,
         resumeDelta,
@@ -611,6 +567,7 @@ export async function syncGalleries(
           }
         }
       };
+      recordProbedHoles(head.items);
 
       // Local probe around cached denseCount when doing incremental sync
       if (existingCursor && existingCursor.denseCount > 0) {
@@ -623,16 +580,9 @@ export async function syncGalleries(
           probeStart,
           Math.min(windowSize, total - probeStart)
         );
-        addCheckedRange(
-          checkedRanges,
-          probeStart,
-          probeStart + probe.items.length
-        );
         recordProbedHoles(probe.items);
         if (probe.total !== total) {
-          const probeDelta = probe.total - total;
           total = probe.total;
-          shrinkCheckedRanges(checkedRanges, probeDelta, total);
           high = Math.min(high, total);
         }
         if (probe.items.length === 0) {
@@ -662,12 +612,10 @@ export async function syncGalleries(
             ? low
             : Math.max(low, Math.floor((low + high - limit) / 2));
         const page = await fetchWindow(offset, limit);
-        addCheckedRange(checkedRanges, offset, offset + page.items.length);
         recordProbedHoles(page.items);
         if (page.total !== total) {
           const pageDelta = page.total - total;
           total = page.total;
-          shrinkCheckedRanges(checkedRanges, pageDelta, total);
           high = Math.min(high, total);
           low = Math.min(low, high);
           if (bestStartOffset !== null) {
@@ -704,11 +652,17 @@ export async function syncGalleries(
       startOffset = Math.min(bestStartOffset ?? low, total);
 
       // Binary search assumes a single contiguous dense suffix; in full baseline mode,
-      // walk backwards across bounded all-hole windows first, then enqueue any remaining
-      // skipped sub-intervals in [0, startOffset) for verification before completing full sync.
+      // walk backwards across bounded all-hole windows. If the backtrack cleanly reaches
+      // offset 0 without stream drift, mark holes + reconcile deleted IDs across [0, startOffset)
+      // so zero-hole prefixes require no extra pass; otherwise queue [0, startOffset) for full verification.
+      let backtrackCoveredFullPrefix = false;
+      const backtrackSeenIds = new Set<number>();
+      let backtrackMinId: number | null = null;
+      let backtrackMaxId: number | null = null;
       if (effectiveMode === "full" && startOffset > 0) {
         let probeCursor = startOffset;
         let consecutiveEmpty = 0;
+        let backtrackDeltaOccurred = false;
         while (
           probeCursor > 0 &&
           consecutiveEmpty < FULL_BACKTRACK_EMPTY_WINDOWS
@@ -716,16 +670,20 @@ export async function syncGalleries(
           const prevOffset = Math.max(0, probeCursor - windowSize);
           const prevLimit = probeCursor - prevOffset;
           const backPage = await fetchWindow(prevOffset, prevLimit);
-          addCheckedRange(
-            checkedRanges,
-            prevOffset,
-            prevOffset + backPage.items.length
-          );
           recordProbedHoles(backPage.items);
+          for (const item of backPage.items) {
+            backtrackSeenIds.add(item.id);
+            if (backtrackMinId === null || item.id < backtrackMinId) {
+              backtrackMinId = item.id;
+            }
+            if (backtrackMaxId === null || item.id > backtrackMaxId) {
+              backtrackMaxId = item.id;
+            }
+          }
           if (backPage.total !== total) {
+            backtrackDeltaOccurred = true;
             const backDelta = backPage.total - total;
             total = backPage.total;
-            shrinkCheckedRanges(checkedRanges, backDelta, total);
             if (backDelta > 0) {
               startOffset = Math.min(total, startOffset + backDelta);
             } else {
@@ -741,6 +699,8 @@ export async function syncGalleries(
           }
           probeCursor = prevOffset;
         }
+        backtrackCoveredFullPrefix =
+          probeCursor === 0 && !backtrackDeltaOccurred;
       }
 
       if (probedNonDisplayable.size > 0) {
@@ -751,7 +711,24 @@ export async function syncGalleries(
       }
 
       if (effectiveMode === "full" && startOffset > 0) {
-        pendingPrefixRanges = subtractRanges(0, startOffset, checkedRanges);
+        if (backtrackCoveredFullPrefix) {
+          if (
+            backtrackMinId !== null &&
+            backtrackMaxId !== null &&
+            backtrackSeenIds.size > 0
+          ) {
+            await reconcileDeletedInRange(
+              db,
+              backtrackMinId,
+              backtrackMaxId,
+              backtrackSeenIds
+            );
+            backtrackReconciledMinId = backtrackMinId;
+          }
+          pendingPrefixRanges = [];
+        } else {
+          pendingPrefixRanges = [[0, startOffset]];
+        }
       }
 
       cursorOffset = Math.min(startOffset, total);
@@ -805,7 +782,7 @@ export async function syncGalleries(
   let segmentMinId: number | null = null;
   let segmentMaxId: number | null = null;
   let lastReconciledMinId: number | null =
-    activeCheckpoint?.lastProcessedId ?? null;
+    activeCheckpoint?.lastProcessedId ?? backtrackReconciledMinId;
   let prefixLastMinId: number | null =
     activeCheckpoint?.prefixLastProcessedId ?? null;
   let prefixLastEndOffset: number | null =

@@ -354,15 +354,22 @@ describe("search-enrichment", () => {
     expect(queries).toHaveLength(1);
     const metaGuardSql = queries[0]!.sql;
     expect(metaGuardSql).not.toMatch(/WHEN\s+EXCLUDED\.updated_at\s*>\s*galleries\.updated_at[\s\S]*THEN\s+EXCLUDED\.image_count/i);
+    expect(metaGuardSql).toMatch(
+      /enriched_at\s*=\s*CASE\s+WHEN\s+EXCLUDED\.updated_at\s*>\s*galleries\.updated_at\s+THEN\s+NULL\s+ELSE\s+galleries\.enriched_at\s+END/i
+    );
+    expect(metaGuardSql).toMatch(/ON\s+CONFLICT\s*\(\s*id\s*\)\s+DO\s+UPDATE[\s\S]*WHERE\s*\(/i);
     expect(metaGuardSql).toMatch(/model_name\s*=\s*CASE\s+WHEN\s+galleries\.enriched_at\s+IS\s+NOT\s+NULL\s+THEN\s+galleries\.model_name/i);
     expect(metaGuardSql).toMatch(/model_name_cn\s*=\s*CASE\s+WHEN\s+galleries\.enriched_at\s+IS\s+NOT\s+NULL\s+THEN\s+galleries\.model_name_cn/i);
     expect(metaGuardSql).toMatch(/release_time\s*=\s*CASE\s+WHEN\s+galleries\.enriched_at\s+IS\s+NOT\s+NULL\s+THEN\s+galleries\.release_time/i);
 
-    // Non-authoritative Detail (omitted uploaded_images/image_count) never shrinks higher known counts
+    // Non-authoritative Detail (omitted uploaded_images/image_count/cover) never shrinks higher known counts
+    // and never overwrites an existing list-sync formal cover_image_id with inferred first page image
     queries.length = 0;
     await upsertGalleryEnrichmentFromDetail(
       makeDetail({
         id: 91,
+        cover: null,
+        cover_image_id: undefined,
         uploaded_images: undefined,
         image_count: undefined,
         images: [
@@ -382,5 +389,8 @@ describe("search-enrichment", () => {
     expect(queries).toHaveLength(1);
     expect(queries[0]!.sql).toMatch(/uploaded_images\s*=\s*CASE[\s\S]*THEN\s+GREATEST\(galleries\.uploaded_images,\s*EXCLUDED\.uploaded_images\)/i);
     expect(queries[0]!.sql).toMatch(/image_count\s*=\s*CASE[\s\S]*THEN\s+GREATEST\(galleries\.image_count,\s*EXCLUDED\.image_count\)/i);
+    expect(queries[0]!.sql).toMatch(
+      /cover_image_id\s*=\s*CASE[\s\S]*COALESCE\(galleries\.cover_image_id,\s*EXCLUDED\.cover_image_id\)/i
+    );
   });
 });

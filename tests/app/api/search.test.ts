@@ -805,11 +805,16 @@ describe("GET /api/search", () => {
       /\(\s*search_title\s+&&&\s+\$\d+\s+OR\s+search_tags\s+&&&\s+\$\d+\s*\)/i
     );
 
-    // 3. Fallback pg_trgm mode also skips fuzzy for `447` and constrains `Vol.447` to exact `% 447 %`
+    // 3. Fallback pg_trgm mode:
+    // - numeric token in primary query (447 / Vol.447) uses word-boundary `% 447 %` instead of substring `%447%`
+    // - alias expansion ("李丽莎" -> "Li Li Sha") matches whole phrase `% li li sha %` instead of split `%li%`
     pgSearchEnabled = false;
     executed.length = 0;
     await GET(makeRequest("q=447&sort=latest&limit=12&offset=0"));
-    expect(galleryQueries().some((e) => /word_similarity|search_title\s+%/i.test(e.sql))).toBe(false);
+    const trgmNumPrimary = galleryQueries()[0]!;
+    expect(trgmNumPrimary.params).toContain("% 447 %");
+    expect(trgmNumPrimary.params).not.toContain("%447%");
+    expect(executed.some((e) => /word_similarity|search_title\s+%/i.test(e.sql))).toBe(false);
 
     executed.length = 0;
     await GET(makeRequest("q=Vol.447&sort=relevance&limit=12&offset=0"));
@@ -817,5 +822,27 @@ describe("GET /api/search", () => {
     expect(trgmFuzzy).toBeDefined();
     expect(trgmFuzzy!.params).toContain("vol");
     expect(trgmFuzzy!.params).toContain("% 447 %");
+    expect(trgmFuzzy!.params).not.toContain("%447%");
+
+    executed.length = 0;
+    mocks.getDb.mockReturnValue({
+      query: vi.fn(async (sql: string, params: unknown[] = []) => {
+        executed.push({ sql, params });
+        if (/FROM\s+sync_state/i.test(sql)) {
+          return [{ value: { pg_search: false, pg_trgm: true } }];
+        }
+        if (isAliasLookupSql(sql)) {
+          return [{ model_name: "Li Li Sha", alias_count: 2 }];
+        }
+        if (/FROM\s+galleries/i.test(sql) && !isCategoryAggSql(sql)) {
+          return [makeDbRow(1402, { total_count: 6 })];
+        }
+        return [];
+      }),
+    });
+    await GET(makeRequest(`q=${encodeURIComponent("李丽莎")}&sort=latest&limit=12&offset=0`));
+    const trgmAliasSql = galleryQueries()[0]!;
+    expect(trgmAliasSql.params).toContain("% li li sha %");
+    expect(trgmAliasSql.params).not.toContain("%li%");
   });
 });

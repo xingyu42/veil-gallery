@@ -1,5 +1,8 @@
 import type { DbClient } from "./db";
-import { upsertGalleryEnrichmentFromDetail } from "./search-enrichment";
+import {
+  updateExistingEnrichmentFromDetail,
+  upsertGalleryEnrichmentFromDetail,
+} from "./search-enrichment";
 import { availableImages, DISPLAYABLE_GALLERY_SQL } from "./search-sql";
 import {
   UpstreamNotFoundError,
@@ -61,18 +64,21 @@ function isNotFoundError(error: unknown): boolean {
 
 async function markNotFoundGallery(
   db: DbClient,
-  galleryId: number
+  galleryId: number,
+  expectedUpdatedAt: string | null
 ): Promise<void> {
-  // Zero out uploaded_images to dequeue the 404 gallery, while keeping enriched_at NULL
-  // so it will be re-enriched automatically if upstream restores it later.
+  // Zero out uploaded_images to dequeue the 404 gallery only if the row still matches
+  // the version selected for this batch, preventing stale 404s from delisting newer writes.
   await db.query(
     `UPDATE galleries
      SET uploaded_images = 0,
          status = 'not_found',
          enriched_at = NULL,
          synced_at = NOW()
-     WHERE id = $1`,
-    [galleryId]
+     WHERE id = $1
+       AND enriched_at IS NULL
+       AND updated_at IS NOT DISTINCT FROM $2::timestamptz`,
+    [galleryId, expectedUpdatedAt]
   );
 }
 
@@ -134,7 +140,7 @@ export async function syncGalleryEnrichment(
   });
 
   const rows = await db.query(
-    `SELECT id
+    `SELECT id, updated_at
      FROM galleries
      WHERE enriched_at IS NULL
        AND ${DISPLAYABLE_GALLERY_SQL}
@@ -143,9 +149,17 @@ export async function syncGalleryEnrichment(
     [limit]
   );
 
-  const ids = rows
-    .map((row) => Number(row.id))
-    .filter((id) => Number.isInteger(id) && id > 0);
+  const candidates = rows
+    .map((row) => ({
+      id: Number(row.id),
+      updatedAt:
+        row.updated_at instanceof Date
+          ? row.updated_at.toISOString()
+          : typeof row.updated_at === "string" && row.updated_at.trim()
+            ? row.updated_at.trim()
+            : null,
+    }))
+    .filter((entry) => Number.isInteger(entry.id) && entry.id > 0);
 
   let enrichedCount = 0;
   let notFoundCount = 0;
@@ -153,8 +167,8 @@ export async function syncGalleryEnrichment(
   let stoppedEarly = false;
   let stopReason: EnrichmentStopReason | null = null;
 
-  for (let i = 0; i < ids.length; i += 1) {
-    const id = ids[i]!;
+  for (let i = 0; i < candidates.length; i += 1) {
+    const { id, updatedAt } = candidates[i]!;
     await waitTurn();
 
     let detail: GalleryDetail;
@@ -162,12 +176,12 @@ export async function syncGalleryEnrichment(
       detail = (await fetchJson(`/v1/gallery/${id}`)) as GalleryDetail;
     } catch (error) {
       if (isNotFoundError(error)) {
-        await markNotFoundGallery(db, id);
+        await markNotFoundGallery(db, id, updatedAt);
         notFoundCount += 1;
         options.onProgress?.({
           galleryId: id,
           processedCount: i + 1,
-          selectedCount: ids.length,
+          selectedCount: candidates.length,
           enrichedCount,
         });
         continue;
@@ -196,20 +210,30 @@ export async function syncGalleryEnrichment(
         detail.uploaded_images <= 0;
       if (hasAuthoritativeZeroUploads) {
         await markNonDisplayableDetail(db, id, detail);
+        skippedCount += 1;
+      } else {
+        // Detail lacks cover/page-1 uploads without saying uploaded_images=0:
+        // preserve existing display state, enrich metadata onto the DB row, and stamp enriched_at
+        // so this gallery does not block subsequent hourly enrichment queues.
+        const metadataSaved = await updateExistingEnrichmentFromDetail(detail, db);
+        if (metadataSaved) {
+          enrichedCount += 1;
+        } else {
+          skippedCount += 1;
+        }
       }
-      skippedCount += 1;
     }
 
     options.onProgress?.({
       galleryId: id,
       processedCount: i + 1,
-      selectedCount: ids.length,
+      selectedCount: candidates.length,
       enrichedCount,
     });
   }
 
   return {
-    selectedCount: ids.length,
+    selectedCount: candidates.length,
     enrichedCount,
     notFoundCount,
     skippedCount,

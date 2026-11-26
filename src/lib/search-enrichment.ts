@@ -48,6 +48,7 @@ interface EnrichmentPayload {
   uploadedImages: number;
   status: string;
   coverImageId: number;
+  hasExplicitCover: boolean;
   coverWidth: number | null;
   coverHeight: number | null;
   coverOrientation: string | null;
@@ -158,23 +159,43 @@ async function executeEnrichmentUpsert(
          ELSE galleries.status
        END,
        cover_image_id = CASE
-         WHEN ${canUpdateDisplayState} THEN COALESCE(EXCLUDED.cover_image_id, galleries.cover_image_id)
+         WHEN ${canUpdateDisplayState} THEN ${
+           payload.hasExplicitCover
+             ? "COALESCE(EXCLUDED.cover_image_id, galleries.cover_image_id)"
+             : "COALESCE(galleries.cover_image_id, EXCLUDED.cover_image_id)"
+         }
          ELSE galleries.cover_image_id
        END,
        cover_width = CASE
-         WHEN ${canUpdateDisplayState} THEN COALESCE(EXCLUDED.cover_width, galleries.cover_width)
+         WHEN ${canUpdateDisplayState} THEN ${
+           payload.hasExplicitCover
+             ? "COALESCE(EXCLUDED.cover_width, galleries.cover_width)"
+             : "CASE WHEN galleries.cover_image_id IS NULL THEN COALESCE(EXCLUDED.cover_width, galleries.cover_width) ELSE galleries.cover_width END"
+         }
          ELSE galleries.cover_width
        END,
        cover_height = CASE
-         WHEN ${canUpdateDisplayState} THEN COALESCE(EXCLUDED.cover_height, galleries.cover_height)
+         WHEN ${canUpdateDisplayState} THEN ${
+           payload.hasExplicitCover
+             ? "COALESCE(EXCLUDED.cover_height, galleries.cover_height)"
+             : "CASE WHEN galleries.cover_image_id IS NULL THEN COALESCE(EXCLUDED.cover_height, galleries.cover_height) ELSE galleries.cover_height END"
+         }
          ELSE galleries.cover_height
        END,
        cover_orientation = CASE
-         WHEN ${canUpdateDisplayState} THEN COALESCE(EXCLUDED.cover_orientation, galleries.cover_orientation)
+         WHEN ${canUpdateDisplayState} THEN ${
+           payload.hasExplicitCover
+             ? "COALESCE(EXCLUDED.cover_orientation, galleries.cover_orientation)"
+             : "CASE WHEN galleries.cover_image_id IS NULL THEN COALESCE(EXCLUDED.cover_orientation, galleries.cover_orientation) ELSE galleries.cover_orientation END"
+         }
          ELSE galleries.cover_orientation
        END,
        cover_file_name = CASE
-         WHEN ${canUpdateDisplayState} THEN COALESCE(EXCLUDED.cover_file_name, galleries.cover_file_name)
+         WHEN ${canUpdateDisplayState} THEN ${
+           payload.hasExplicitCover
+             ? "COALESCE(EXCLUDED.cover_file_name, galleries.cover_file_name)"
+             : "CASE WHEN galleries.cover_image_id IS NULL THEN COALESCE(EXCLUDED.cover_file_name, galleries.cover_file_name) ELSE galleries.cover_file_name END"
+         }
          ELSE galleries.cover_file_name
        END,
        updated_at = GREATEST(galleries.updated_at, EXCLUDED.updated_at),
@@ -283,7 +304,31 @@ async function executeEnrichmentUpsert(
          WHEN galleries.enriched_at IS NOT NULL THEN galleries.release_time
          ELSE COALESCE(galleries.release_time, EXCLUDED.release_time)
        END,
-       enriched_at = ${enrichedAtConflictExpr}`;
+       enriched_at = ${
+         payload.authoritativeTimestamp
+           ? `CASE
+                WHEN ${isStrictNewer} THEN NULL
+                ELSE galleries.enriched_at
+              END`
+           : enrichedAtConflictExpr
+       }`;
+
+  const onConflictWhere = payload.authoritativeSummary
+    ? ""
+    : `WHERE (
+         ${payload.authoritativeTimestamp ? `${isStrictNewer} OR ` : ""}
+         (galleries.enriched_at IS NULL AND cardinality(EXCLUDED.tags) > 0)
+         OR (${isExistingDisplayable} AND galleries.image_count <= 0 AND EXCLUDED.image_count > 0)
+         OR (${isExistingDisplayable} AND galleries.cover_image_id IS NULL AND EXCLUDED.cover_image_id IS NOT NULL)
+         OR (NULLIF(galleries.title, '') IS NULL AND NULLIF(EXCLUDED.title, '') IS NOT NULL)
+         OR (galleries.series_number IS NULL AND EXCLUDED.series_number IS NOT NULL)
+         OR (NULLIF(BTRIM(galleries.category), '') IS NULL AND EXCLUDED.category IS NOT NULL)
+         OR (galleries.enriched_at IS NULL AND (
+           (galleries.model_name IS NULL AND EXCLUDED.model_name IS NOT NULL)
+           OR (galleries.model_name_cn IS NULL AND EXCLUDED.model_name_cn IS NOT NULL)
+           OR (galleries.release_time IS NULL AND EXCLUDED.release_time IS NOT NULL)
+         ))
+       )`;
 
   try {
     await db.query(
@@ -302,7 +347,8 @@ async function executeEnrichmentUpsert(
          NOW(), ${enrichedAtExpr}
        )
        ON CONFLICT (id) DO UPDATE SET
-         ${onConflictSet}`,
+         ${onConflictSet}
+       ${onConflictWhere}`,
       [
         payload.id,
         payload.title,
@@ -360,11 +406,9 @@ export async function upsertGalleryEnrichmentFromDetail(
   const uploadedImages = hasExplicitUploaded
     ? gallery.uploaded_images!
     : usableImages.length;
-  const coverImageId =
-    gallery.cover?.image_id ??
-    gallery.cover_image_id ??
-    usableImages[0]?.id ??
-    null;
+  const explicitCoverId =
+    gallery.cover?.image_id ?? gallery.cover_image_id ?? null;
+  const coverImageId = explicitCoverId ?? usableImages[0]?.id ?? null;
 
   if (uploadedImages <= 0 || coverImageId === null) {
     return false;
@@ -379,6 +423,7 @@ export async function upsertGalleryEnrichmentFromDetail(
     uploadedImages,
     status: gallery.status ?? "ready",
     coverImageId,
+    hasExplicitCover: explicitCoverId !== null,
     coverWidth: gallery.cover?.width ?? null,
     coverHeight: gallery.cover?.height ?? null,
     coverOrientation: gallery.cover?.orientation ?? null,
@@ -455,6 +500,7 @@ export async function upsertGalleryEnrichmentFromImageMeta(
     uploadedImages,
     status: gallery.status ?? "ready",
     coverImageId,
+    hasExplicitCover: explicitCoverId !== null,
     coverWidth:
       gallery.cover?.width ?? (usedMetaImageAsCover ? (meta.width ?? null) : null),
     coverHeight:
@@ -505,4 +551,91 @@ export function scheduleGalleryEnrichment(task: () => Promise<unknown>): void {
       sanitizeDbErrorMessage(error)
     );
   }
+}
+
+/**
+ * Populate enrichment metadata (model names, normalized tags, release_time) onto an
+ * already-displayable gallery row when `/v1/gallery/:id` lacks a cover or page-1 uploads,
+ * preserving existing display state and advancing `enriched_at` so the hourly queue progresses.
+ */
+export async function updateExistingEnrichmentFromDetail(
+  gallery: GalleryDetail,
+  dbClient: DbClient
+): Promise<boolean> {
+  const title = cleanOptionalText(gallery.title);
+  const searchTitle = title ? normalizeSearchTitle(title) : null;
+  const cleanedTags = cleanGalleryTags(gallery.tags, title);
+  const searchTags = normalizeSearchTags(cleanedTags, searchTitle ?? "");
+  const updatedAt = gallery.updated_at?.trim() || null;
+
+  const updatedRows = await dbClient.query(
+    `UPDATE galleries
+     SET title = CASE
+           WHEN $2::text IS NOT NULL AND ($11::timestamptz IS NULL OR $11::timestamptz >= updated_at) THEN $2
+           ELSE title
+         END,
+         search_title = CASE
+           WHEN $3::text IS NOT NULL AND ($11::timestamptz IS NULL OR $11::timestamptz >= updated_at) THEN $3
+           ELSE search_title
+         END,
+         search_tags = CASE
+           WHEN enriched_at IS NULL OR $11::timestamptz IS NULL OR $11::timestamptz >= updated_at THEN $4
+           ELSE search_tags
+         END,
+         tags = CASE
+           WHEN enriched_at IS NULL OR $11::timestamptz IS NULL OR $11::timestamptz >= updated_at THEN $5::text[]
+           ELSE tags
+         END,
+         series_number = CASE
+           WHEN $11::timestamptz IS NULL OR $11::timestamptz >= updated_at THEN COALESCE($6, series_number)
+           ELSE COALESCE(series_number, $6)
+         END,
+         category = CASE
+           WHEN $11::timestamptz IS NULL OR $11::timestamptz >= updated_at THEN COALESCE($7, category)
+           ELSE COALESCE(category, $7)
+         END,
+         model_name = CASE
+           WHEN $12::boolean AND ($11::timestamptz IS NULL OR $11::timestamptz >= updated_at) THEN $8
+           WHEN $11::timestamptz IS NULL OR $11::timestamptz >= updated_at THEN COALESCE($8, model_name)
+           WHEN enriched_at IS NULL THEN COALESCE($8, model_name)
+           ELSE model_name
+         END,
+         model_name_cn = CASE
+           WHEN $13::boolean AND ($11::timestamptz IS NULL OR $11::timestamptz >= updated_at) THEN $9
+           WHEN $11::timestamptz IS NULL OR $11::timestamptz >= updated_at THEN COALESCE($9, model_name_cn)
+           WHEN enriched_at IS NULL THEN COALESCE($9, model_name_cn)
+           ELSE model_name_cn
+         END,
+         release_time = CASE
+           WHEN $14::boolean AND ($11::timestamptz IS NULL OR $11::timestamptz >= updated_at) THEN $10::timestamptz
+           WHEN $11::timestamptz IS NULL OR $11::timestamptz >= updated_at THEN COALESCE($10::timestamptz, release_time)
+           WHEN enriched_at IS NULL THEN COALESCE($10::timestamptz, release_time)
+           ELSE release_time
+         END,
+         updated_at = COALESCE(GREATEST(updated_at, $11::timestamptz), updated_at),
+         enriched_at = NOW(),
+         synced_at = NOW()
+     WHERE id = $1
+       AND uploaded_images > 0
+       AND cover_image_id IS NOT NULL
+     RETURNING id`,
+    [
+      gallery.id,
+      title,
+      searchTitle,
+      searchTags,
+      cleanedTags,
+      cleanOptionalText(gallery.series_number),
+      cleanOptionalText(gallery.category),
+      cleanOptionalText(gallery.model_name),
+      cleanOptionalText(gallery.model_name_cn),
+      cleanOptionalText(gallery.release_time),
+      updatedAt,
+      gallery.model_name !== undefined,
+      gallery.model_name_cn !== undefined,
+      gallery.release_time !== undefined,
+    ]
+  );
+
+  return updatedRows.length > 0;
 }

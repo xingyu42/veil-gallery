@@ -230,8 +230,8 @@ describe("searchGalleries Model Alias Expansion", () => {
     );
     expect(aliasTier).toBeDefined();
     expect(aliasTier!.sql).not.toContain("###");
-    expect(aliasTier!.params).toContain("%li%");
-    expect(aliasTier!.params).toContain("%sha%");
+    expect(aliasTier!.params).toContain("% li li sha %");
+    expect(aliasTier!.params).not.toContain("%li%");
   });
 
   it("paginates cleanly across direct and alias tiers and merges recall for latest/images sorts", async () => {
@@ -383,9 +383,10 @@ describe("searchGalleries Model Alias Expansion", () => {
         /AND\s+NOT\s*\(/i.test(e.sql) &&
         !/word_similarity/i.test(e.sql)
     )!;
-    expect(aliasTier.params).toContain("%li%");
-    expect(aliasTier.params).toContain("%sha%");
-    expect(aliasTier.params).toContain("%447%");
+    expect(aliasTier.params).toContain("% li li sha %");
+    expect(aliasTier.params).not.toContain("%li%");
+    expect(aliasTier.params).toContain("% 447 %");
+    expect(aliasTier.params).not.toContain("%447%");
 
     // Explicit latest sort on low-hit executes one unified query combining direct + alias + fuzzy
     executed.length = 0;
@@ -434,8 +435,8 @@ describe("searchGalleries Model Alias Expansion", () => {
     const t2sAliasTier = t2sExecuted.find(
       (e) => /FROM\s+galleries/i.test(e.sql) && /AND\s+NOT\s*\(/i.test(e.sql)
     )!;
-    expect(t2sAliasTier.params).toContain("%li%");
-    expect(t2sAliasTier.params).toContain("%sha%");
+    expect(t2sAliasTier.params).toContain("% li li sha %");
+    expect(t2sAliasTier.params).not.toContain("%li%");
     expect(t2sAliasTier.params).toContain("%泳装%");
   });
 });

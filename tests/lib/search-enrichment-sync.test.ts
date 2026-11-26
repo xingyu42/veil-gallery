@@ -46,13 +46,13 @@ function createFakeEnrichmentDb(initialIds: number[]) {
     async query(sql: string, params: unknown[] = []): Promise<DbRow[]> {
       queries.push({ sql, params });
 
-      if (/SELECT\s+id\s+FROM\s+galleries/i.test(sql)) {
+      if (/SELECT\s+id(?:\s*,\s*updated_at)?\s+FROM\s+galleries/i.test(sql)) {
         const limit = Number(params[0] ?? 80);
         return initialIds
           .filter((id) => !enrichedIds.has(id) && !nonDisplayableIds.has(id))
           .sort((a, b) => b - a)
           .slice(0, limit)
-          .map((id) => ({ id }));
+          .map((id) => ({ id, updated_at: "2026-10-10T12:00:00.000Z" }));
       }
 
       if (/INSERT\s+INTO\s+galleries/i.test(sql)) {
@@ -65,10 +65,14 @@ function createFakeEnrichmentDb(initialIds: number[]) {
 
       if (/UPDATE\s+galleries\b/i.test(sql)) {
         const id = Number(params[0]);
+        if (/enriched_at\s*=\s*NOW\(\)/i.test(sql)) {
+          enrichedIds.add(id);
+          return [{ id }];
+        }
         if (
           /uploaded_images\s*=\s*0/i.test(sql) ||
-          Number(params[1] ?? 0) <= 0 ||
-          params[3] === null
+          (/uploaded_images\s*=\s*\$2/i.test(sql) &&
+            (Number(params[1] ?? 0) <= 0 || params[3] === null))
         ) {
           nonDisplayableIds.add(id);
         }
@@ -110,7 +114,7 @@ describe("syncGalleryEnrichment", () => {
 
     // Candidate selection SQL enforces Displayable Gallery, enriched_at IS NULL, id DESC, and clamped LIMIT 80
     const selectQuery = queries.find((q) =>
-      /SELECT\s+id\s+FROM\s+galleries/i.test(q.sql)
+      /SELECT\s+id(?:\s*,\s*updated_at)?\s+FROM\s+galleries/i.test(q.sql)
     );
     expect(selectQuery).toBeDefined();
     expect(selectQuery!.sql).toMatch(/enriched_at\s+IS\s+NULL/i);
@@ -316,7 +320,9 @@ describe("syncGalleryEnrichment", () => {
             /uploaded_images\s*=\s*0/i.test(q.sql) &&
             /status\s*=\s*'not_found'/i.test(q.sql) &&
             /enriched_at\s*=\s*NULL/i.test(q.sql) &&
-            q.params[0] === 602
+            /updated_at\s+IS\s+NOT\s+DISTINCT\s+FROM\s+\$2::timestamptz/i.test(q.sql) &&
+            q.params[0] === 602 &&
+            q.params[1] === "2026-10-10T12:00:00.000Z"
         )
       ).toBe(true);
       expect([...enrichedIds]).toEqual([603, 601]);
@@ -337,7 +343,7 @@ describe("syncGalleryEnrichment", () => {
   it("aborts immediately on DB write error instead of burning remaining upstream fetches", async () => {
     const db: DbClient = {
       async query(sql: string): Promise<DbRow[]> {
-        if (/SELECT\s+id\s+FROM\s+galleries/i.test(sql)) {
+        if (/SELECT\s+id(?:\s*,\s*updated_at)?\s+FROM\s+galleries/i.test(sql)) {
           return [{ id: 701 }, { id: 702 }, { id: 703 }];
         }
         if (/INSERT\s+INTO\s+galleries/i.test(sql)) {
@@ -408,22 +414,21 @@ describe("syncGalleryEnrichment", () => {
     expect(run2Fetch).not.toHaveBeenCalled();
 
     // Non-authoritative detail (uploaded_images omitted, un-uploaded page-1 images, no cover)
-    // must NOT delist an existing displayable gallery!
+    // must preserve existing display state while enriching metadata + stamping enriched_at so queue advances!
     const {
       db: partialDb,
       queries: partialQueries,
       nonDisplayableIds: partialDelisted,
-    } = createFakeEnrichmentDb([901]);
-    const partialRes = await syncGalleryEnrichment(partialDb, {
-      minDelayMs: 0,
-      fetchJson: vi.fn(async () =>
-        makeGalleryDetail(901, {
+    } = createFakeEnrichmentDb([901, 902]);
+    const partialFetch = vi.fn(async (path: string) => {
+      if (path.endsWith("/902")) {
+        return makeGalleryDetail(902, {
           uploaded_images: undefined,
           cover: null,
           cover_image_id: undefined,
           images: [
             {
-              id: 90101,
+              id: 90201,
               sort_order: 1,
               width: 800,
               height: 1200,
@@ -432,13 +437,31 @@ describe("syncGalleryEnrichment", () => {
               uploaded: false,
             },
           ],
-        })
-      ),
+        });
+      }
+      return makeGalleryDetail(901);
     });
-    expect(partialRes.skippedCount).toBe(1);
+    const partialRes1 = await syncGalleryEnrichment(partialDb, {
+      limit: 1,
+      minDelayMs: 0,
+      fetchJson: partialFetch,
+    });
+    expect(partialRes1.enrichedCount).toBe(1);
     expect([...partialDelisted]).toEqual([]);
     expect(
       partialQueries.some((q) => /UPDATE\s+galleries[\s\S]*uploaded_images\s*=/i.test(q.sql))
     ).toBe(false);
+
+    // Run 2 advances to 901 instead of looping on 902 forever
+    const partialRes2 = await syncGalleryEnrichment(partialDb, {
+      limit: 1,
+      minDelayMs: 0,
+      fetchJson: partialFetch,
+    });
+    expect(partialRes2.enrichedCount).toBe(1);
+    expect(partialFetch.mock.calls.map((c) => c[0])).toEqual([
+      "/v1/gallery/902",
+      "/v1/gallery/901",
+    ]);
   });
 });

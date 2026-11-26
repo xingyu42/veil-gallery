@@ -1265,5 +1265,50 @@ describe("syncGalleries", () => {
         (c) => c.min <= 98 && c.max >= 100 && !c.seen.includes(99)
       )
     ).toBe(true);
+
+    // 13. Full sync with 80 holes at head (including offset 0!) and dense last 20 items:
+    // verifies head item #0 is delisted and every probed prefix window is reconciled (no stale un-delisted head items)
+    const headHoleDataset: GalleryListItem[] = [
+      ...Array.from({ length: 80 }, (_, idx) =>
+        makeGallery(3100 - idx, { uploaded_images: 0, cover: null })
+      ),
+      ...Array.from({ length: 20 }, (_, idx) => makeGallery(3020 - idx)),
+    ];
+    const delistedBatches: number[][] = [];
+    let markNonDisplayableSql = "";
+    const { db: hhBaseDb } = createFakeDb();
+    const origHhQuery = hhBaseDb.query.bind(hhBaseDb);
+    const hhDb: DbClient = {
+      async query(sql: string, params: unknown[] = []) {
+        if (
+          /UPDATE\s+galleries\s+AS\s+g[\s\S]*SET\s+uploaded_images\s*=\s*t\.uploaded_images/i.test(
+            sql
+          )
+        ) {
+          markNonDisplayableSql = sql;
+          delistedBatches.push([...((params[0] as number[]) ?? [])]);
+        }
+        return origHhQuery(sql, params);
+      },
+    };
+    await syncGalleries(hhDb, {
+      mode: "full",
+      batchSize: 4,
+      minDelayMs: 0,
+      fetchJson: vi.fn(async (path: string) => {
+        const url = new URL(path, "https://veil.ortlinde.com");
+        const limit = Number(url.searchParams.get("limit") ?? "4");
+        const offset = Number(url.searchParams.get("offset") ?? "0");
+        return {
+          items: headHoleDataset.slice(offset, offset + limit),
+          total: headHoleDataset.length,
+          offset,
+          limit,
+        };
+      }),
+    });
+    const allDelisted = delistedBatches.flat();
+    expect(allDelisted).toContain(3100); // offset 0 head item MUST be delisted!
+    expect(markNonDisplayableSql).toMatch(/t\.updated_at\s*>\s*g\.updated_at/i);
   });
 });

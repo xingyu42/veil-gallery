@@ -410,7 +410,14 @@ async function resolveModelAliases(
 
 const PG_CJK_RANGE =
   "\\u3040-\\u30ff\\u3400-\\u4dbf\\u4e00-\\u9fff\\uf900-\\ufaff\\uff66-\\uff9f\\uac00-\\ud7af";
-const NORMALIZED_CATEGORY_SQL = `BTRIM(REGEXP_REPLACE(REGEXP_REPLACE(REGEXP_REPLACE(REGEXP_REPLACE(REGEXP_REPLACE(NORMALIZE(LOWER(COALESCE(category, '')), NFKC), '([${PG_CJK_RANGE}])([a-z0-9])', '\\1 \\2', 'g'), '([a-z0-9])([${PG_CJK_RANGE}])', '\\1 \\2', 'g'), '([a-z])([0-9])', '\\1 \\2', 'g'), '([0-9])([a-z])', '\\1 \\2', 'g'), '[^[:alnum:]]+', ' ', 'g'))`;
+
+function normalizedSqlText(colExpr: string): string {
+  return `BTRIM(REGEXP_REPLACE(REGEXP_REPLACE(REGEXP_REPLACE(REGEXP_REPLACE(REGEXP_REPLACE(NORMALIZE(LOWER(COALESCE(${colExpr}, '')), NFKC), '([${PG_CJK_RANGE}])([a-z0-9])', '\\1 \\2', 'g'), '([a-z0-9])([${PG_CJK_RANGE}])', '\\1 \\2', 'g'), '([a-z])([0-9])', '\\1 \\2', 'g'), '([0-9])([a-z])', '\\1 \\2', 'g'), '[^[:alnum:]]+', ' ', 'g'))`;
+}
+
+const NORMALIZED_CATEGORY_SQL = normalizedSqlText("category");
+const NORMALIZED_MODEL_NAME_SQL = normalizedSqlText("model_name");
+const NORMALIZED_MODEL_NAME_CN_SQL = normalizedSqlText("model_name_cn");
 
 function splitNumericTokens(tokens: readonly string[]): {
   numericTokens: string[];
@@ -770,11 +777,19 @@ function buildIndexedColumnTokenMatch(paramRef: string): string {
   return `(search_title ILIKE ${paramRef} ESCAPE '\\' OR search_tags ILIKE ${paramRef} ESCAPE '\\' OR (model_name IS NOT NULL AND model_name ILIKE ${paramRef} ESCAPE '\\') OR (model_name_cn IS NOT NULL AND model_name_cn ILIKE ${paramRef} ESCAPE '\\') OR (category IS NOT NULL AND category ILIKE ${paramRef} ESCAPE '\\'))`;
 }
 
+function buildIndexedNumericWordMatch(paramRef: string): string {
+  return `((' ' || search_title || ' ') ILIKE ${paramRef} ESCAPE '\\' OR (' ' || search_tags || ' ') ILIKE ${paramRef} ESCAPE '\\' OR (model_name IS NOT NULL AND (' ' || ${NORMALIZED_MODEL_NAME_SQL} || ' ') ILIKE ${paramRef} ESCAPE '\\') OR (model_name_cn IS NOT NULL AND (' ' || ${NORMALIZED_MODEL_NAME_CN_SQL} || ' ') ILIKE ${paramRef} ESCAPE '\\') OR (category IS NOT NULL AND (' ' || ${NORMALIZED_CATEGORY_SQL} || ' ') ILIKE ${paramRef} ESCAPE '\\'))`;
+}
+
 function buildTrgmDirectWhere(
   tokens: readonly string[],
   params: unknown[]
 ): string {
   const tokenClauses = tokens.map((token) => {
+    if (/^\d+$/.test(token)) {
+      params.push(`% ${escapeLikePattern(token)} %`);
+      return buildIndexedNumericWordMatch(`$${params.length}`);
+    }
     params.push(`%${escapeLikePattern(token)}%`);
     return buildIndexedColumnTokenMatch(`$${params.length}`);
   });
@@ -830,13 +845,15 @@ function buildTrgmAliasClauses(
   const perAliasClauses: string[] = [];
 
   for (const { alias, remainingTokens } of aliases) {
-    const aliasTokens = alias.split(/\s+/).filter(Boolean);
-    const allRequiredTokens = [...aliasTokens, ...remainingTokens];
-    const tokenClauses = allRequiredTokens.map((token) => {
-      whereParams.push(`%${escapeLikePattern(token)}%`);
-      return buildIndexedColumnTokenMatch(`$${whereParams.length}`);
-    });
-    perAliasClauses.push(`(${tokenClauses.join(" AND ")})`);
+    whereParams.push(`% ${escapeLikePattern(alias)} %`);
+    const phraseRef = `$${whereParams.length}`;
+    const phraseMatch = `((' ' || search_title || ' ') ILIKE ${phraseRef} ESCAPE '\\' OR (' ' || search_tags || ' ') ILIKE ${phraseRef} ESCAPE '\\' OR (model_name IS NOT NULL AND (' ' || ${NORMALIZED_MODEL_NAME_SQL} || ' ') ILIKE ${phraseRef} ESCAPE '\\') OR (category IS NOT NULL AND (' ' || ${NORMALIZED_CATEGORY_SQL} || ' ') ILIKE ${phraseRef} ESCAPE '\\'))`;
+    if (remainingTokens.length === 0) {
+      perAliasClauses.push(phraseMatch);
+    } else {
+      const remainingMatch = buildTrgmDirectWhere(remainingTokens, whereParams);
+      perAliasClauses.push(`(${phraseMatch} AND (${remainingMatch}))`);
+    }
   }
 
   const aliasMatch = `(${perAliasClauses.join(" OR ")})`;
