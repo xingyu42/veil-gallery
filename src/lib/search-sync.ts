@@ -36,6 +36,7 @@ export interface GalleriesSyncCursor {
   denseCount: number;
   startOffset: number;
   maxSyncedId: number | null;
+  denseBoundaryId?: number | null;
   lastFullSyncAt?: string;
   lastIncrementalSyncAt?: string;
   checkpoint?: GalleriesSyncCheckpoint | null;
@@ -158,6 +159,8 @@ async function readCursor(db: DbClient): Promise<GalleriesSyncCursor | null> {
     startOffset: Number(parsed.startOffset),
     maxSyncedId:
       typeof parsed.maxSyncedId === "number" ? parsed.maxSyncedId : null,
+    denseBoundaryId:
+      typeof parsed.denseBoundaryId === "number" ? parsed.denseBoundaryId : null,
     lastFullSyncAt: parsed.lastFullSyncAt,
     lastIncrementalSyncAt: parsed.lastIncrementalSyncAt,
     checkpoint: parsed.checkpoint ?? null,
@@ -190,7 +193,8 @@ async function upsertGalleryBatch(
     titles.push(g.title);
     searchTitles.push(normalizeSearchTitle(g.title));
     seriesNumbers.push(g.series_number ?? null);
-    categories.push(g.category ?? null);
+    const trimmedCategory = g.category?.trim();
+    categories.push(trimmedCategory ? trimmedCategory : null);
     imageCounts.push(g.image_count ?? 0);
     uploadedImages.push(g.uploaded_images ?? 0);
     statuses.push(g.status ?? "ready");
@@ -317,7 +321,7 @@ export async function syncGalleries(
   const previousMaxSyncedId = activeCheckpoint
     ? activeCheckpoint.previousMaxSyncedId
     : effectiveMode === "incremental"
-      ? (existingCursor?.maxSyncedId ?? null)
+      ? (existingCursor?.denseBoundaryId ?? existingCursor?.maxSyncedId ?? null)
       : null;
 
   // 1. Read total from head
@@ -528,6 +532,12 @@ export async function syncGalleries(
   let resumeOverlapVerified = activeCheckpoint?.lastProcessedId == null;
   let rewinds = 0;
   const seenIds = new Set<number>();
+  const holeResetThreshold = Math.max(3, Math.ceil(batchSize / 4));
+  let holeStreak = 0;
+  let denseBoundaryId: number | null = null;
+  let denseStartOffset: number | null = null;
+  let minScannedId: number | null = null;
+  let maxScannedId: number | null = null;
   let maxSyncedId =
     activeCheckpoint?.maxSyncedId ?? existingCursor?.maxSyncedId ?? null;
 
@@ -649,16 +659,33 @@ export async function syncGalleries(
     const displayable: GalleryListItem[] = [];
     const nonDisplayable: GalleryListItem[] = [];
 
-    for (const item of page.items) {
+    for (let idx = 0; idx < page.items.length; idx += 1) {
+      const item = page.items[idx]!;
+      if (minScannedId === null || item.id < minScannedId) {
+        minScannedId = item.id;
+      }
+      if (maxScannedId === null || item.id > maxScannedId) {
+        maxScannedId = item.id;
+      }
       if (seenIds.has(item.id)) continue;
       seenIds.add(item.id);
 
       if (isDisplayableGallery(item)) {
+        holeStreak = 0;
+        if (denseBoundaryId === null) {
+          denseBoundaryId = item.id;
+          denseStartOffset = cursorOffset + idx;
+        }
         displayable.push(item);
         if (maxSyncedId === null || item.id > maxSyncedId) {
           maxSyncedId = item.id;
         }
       } else {
+        holeStreak += 1;
+        if (holeStreak >= holeResetThreshold) {
+          denseBoundaryId = null;
+          denseStartOffset = null;
+        }
         nonDisplayable.push(item);
         skippedCount += 1;
       }
@@ -703,12 +730,42 @@ export async function syncGalleries(
     }
   }
 
+  // Reconcile galleries deleted upstream within the full-baseline ID coverage
+  // without touching orphan read-through rows outside [minScannedId, maxScannedId].
+  if (
+    effectiveMode === "full" &&
+    !activeCheckpoint &&
+    cursorOffset >= total &&
+    minScannedId !== null &&
+    maxScannedId !== null &&
+    seenIds.size > 0
+  ) {
+    await db.query(
+      `UPDATE galleries AS g
+       SET uploaded_images = 0,
+           status = 'deleted',
+           cover_image_id = NULL,
+           enriched_at = NULL,
+           synced_at = NOW()
+       WHERE g.id BETWEEN $1 AND $2
+         AND (g.uploaded_images > 0 OR g.cover_image_id IS NOT NULL)
+         AND NOT EXISTS (
+           SELECT 1 FROM UNNEST($3::int[]) AS s(id) WHERE s.id = g.id
+         )`,
+      [minScannedId, maxScannedId, Array.from(seenIds)]
+    );
+  }
+
+  const resolvedDenseStart = denseStartOffset ?? startOffset;
+  const resolvedDenseBoundaryId =
+    denseBoundaryId ?? existingCursor?.denseBoundaryId ?? maxSyncedId;
   const nowIso = new Date().toISOString();
   await upsertSyncState(db, CURSOR_KEY, {
     total,
-    denseCount: Math.max(0, total - startOffset),
-    startOffset,
+    denseCount: Math.max(0, total - resolvedDenseStart),
+    startOffset: resolvedDenseStart,
     maxSyncedId,
+    denseBoundaryId: resolvedDenseBoundaryId,
     lastFullSyncAt:
       effectiveMode === "full" ? nowIso : existingCursor?.lastFullSyncAt,
     lastIncrementalSyncAt: nowIso,

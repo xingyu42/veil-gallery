@@ -276,4 +276,45 @@ describe("GET /api/galleries", () => {
     expect(body.offset).toBe(0);
     expect(body.next_offset).toBe(1);
   });
+
+  it("falls back to upstream for unfiltered requests when Neon index is empty before initial baseline sync", async () => {
+    mocks.getDb.mockReturnValue({
+      query: vi.fn().mockResolvedValue([]),
+    });
+    mocks.resolveGalleryBoundary.mockResolvedValue({
+      status: "ready",
+      offset: 80000,
+      total: 100000,
+      denseCount: 20000,
+      checkedAt: Date.now(),
+      source: "binary",
+    });
+    mocks.getGalleries.mockResolvedValue(
+      makeUpstreamPage([
+        {
+          id: 950,
+          title: "Upstream Fallback Before Baseline",
+          series_number: null,
+          category: "Cosplay",
+          image_count: 20,
+          uploaded_images: 20,
+          status: "ready",
+          updated_at: "2026-10-05T00:00:00.000Z",
+          cover: {
+            image_id: 9500,
+            width: 800,
+            height: 1200,
+            orientation: "portrait",
+          },
+        },
+      ])
+    );
+
+    const res = await GET(makeRequest("limit=12"));
+    expect(res.status).toBe(200);
+    const body = await res.json();
+    expect(body.source).toBe("upstream");
+    expect(body.items[0].id).toBe(950);
+    expect(mocks.getGalleries).toHaveBeenCalledWith(12, 80000);
+  });
 });

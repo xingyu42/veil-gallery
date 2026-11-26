@@ -202,7 +202,28 @@ export async function syncTags(
   let offset = activeCheckpoint ? activeCheckpoint.nextOffset : 0;
   let total = activeCheckpoint ? activeCheckpoint.total : 0;
   const startedFromZero = offset === 0;
-  const seenIds: number[] = [];
+  const seenIdSet = new Set<number>();
+
+  async function saveTagCheckpoint(reason: UpstreamStopReason): Promise<void> {
+    if (pagesFetched > 0 || activeCheckpoint) {
+      await upsertSyncState(db, TAGS_CURSOR_KEY, {
+        total: existingCursor?.total ?? total,
+        pagesFetched: existingCursor?.pagesFetched ?? 0,
+        upsertedCount: existingCursor?.upsertedCount ?? 0,
+        lastFullSyncAt: existingCursor?.lastFullSyncAt,
+        checkpoint: {
+          nextOffset: offset,
+          total,
+          pagesFetched:
+            (activeCheckpoint?.pagesFetched ?? 0) + pagesFetched,
+          upsertedCount:
+            (activeCheckpoint?.upsertedCount ?? 0) + upsertedCount,
+          stoppedReason: reason,
+          stoppedAt: new Date().toISOString(),
+        },
+      } satisfies TagsSyncCursor);
+    }
+  }
 
   while (true) {
     await waitTurn();
@@ -213,24 +234,7 @@ export async function syncTags(
     } catch (error) {
       const reason = classifyUpstreamStopReason(error);
       if (reason) {
-        if (pagesFetched > 0 || activeCheckpoint) {
-          await upsertSyncState(db, TAGS_CURSOR_KEY, {
-            total: existingCursor?.total ?? total,
-            pagesFetched: existingCursor?.pagesFetched ?? 0,
-            upsertedCount: existingCursor?.upsertedCount ?? 0,
-            lastFullSyncAt: existingCursor?.lastFullSyncAt,
-            checkpoint: {
-              nextOffset: offset,
-              total,
-              pagesFetched:
-                (activeCheckpoint?.pagesFetched ?? 0) + pagesFetched,
-              upsertedCount:
-                (activeCheckpoint?.upsertedCount ?? 0) + upsertedCount,
-              stoppedReason: reason,
-              stoppedAt: new Date().toISOString(),
-            },
-          } satisfies TagsSyncCursor);
-        }
+        await saveTagCheckpoint(reason);
         console.warn(
           `[sync:tags] Stopping early at offset ${offset} (${reason}) after upserting ${upsertedCount} tags.`
         );
@@ -250,10 +254,26 @@ export async function syncTags(
     const page = parseTagPage(payload, offset);
     total = page.total;
 
-    if (page.items.length === 0) break;
+    if (page.items.length === 0) {
+      if (offset < total) {
+        await saveTagCheckpoint("incomplete");
+        console.warn(
+          `[sync:tags] Stopping early at offset ${offset} (incomplete empty page; expected ${total}) after upserting ${upsertedCount} tags.`
+        );
+        return {
+          total,
+          pagesFetched,
+          upsertedCount,
+          nextOffset: offset,
+          stoppedEarly: true,
+          stoppedReason: "incomplete",
+        };
+      }
+      break;
+    }
 
     for (const item of page.items) {
-      seenIds.push(item.id);
+      seenIdSet.add(item.id);
     }
 
     for (let i = 0; i < page.items.length; i += upsertChunkSize) {
@@ -274,13 +294,28 @@ export async function syncTags(
     if (offset >= total) break;
   }
 
-  if (startedFromZero && seenIds.length > 0) {
+  if (startedFromZero && total > 0) {
+    if (seenIdSet.size < total) {
+      await saveTagCheckpoint("incomplete");
+      console.warn(
+        `[sync:tags] Skipping stale tag cleanup: collected ${seenIdSet.size} unique tags, expected ${total}.`
+      );
+      return {
+        total,
+        pagesFetched,
+        upsertedCount,
+        nextOffset: offset,
+        stoppedEarly: true,
+        stoppedReason: "incomplete",
+      };
+    }
+
     await db.query(
       `DELETE FROM tags AS t
        WHERE NOT EXISTS (
          SELECT 1 FROM UNNEST($1::int[]) AS s(id) WHERE s.id = t.id
        )`,
-      [seenIds]
+      [Array.from(seenIdSet)]
     );
   }
 

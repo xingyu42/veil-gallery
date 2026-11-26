@@ -316,6 +316,51 @@ describe("syncTags", () => {
       })
     ).rejects.toThrow("INVALID_UPSTREAM_TAG_PAGE");
   });
+
+  it("aborts stale-tag deletion when an empty page ends traversal early or unique IDs fall short of total", async () => {
+    const { db: emptyPageDb, queries: emptyPageQueries } = createFakeSyncDb();
+    const emptyRes = await syncTags(emptyPageDb, {
+      batchSize: 200,
+      minDelayMs: 0,
+      fetchJson: vi.fn(async (path: string) => {
+        const offset = Number(
+          new URL(path, "https://veil.ortlinde.com").searchParams.get("offset") ?? "0"
+        );
+        if (offset === 0) {
+          return {
+            items: Array.from({ length: 200 }, (_, i) => makeTag(i + 1)),
+            total: 500,
+            offset: 0,
+            limit: 200,
+          };
+        }
+        return { items: [], total: 500, offset, limit: 200 };
+      }),
+    });
+
+    expect(emptyRes.stoppedEarly).toBe(true);
+    expect(emptyRes.stoppedReason).toBe("incomplete");
+    expect(emptyPageQueries.some((q) => /\bDELETE\b/i.test(q.sql))).toBe(false);
+
+    // Duplicate IDs across pages -> seenIdSet.size < total must NOT delete stale tags
+    const { db: dupDb, queries: dupQueries } = createFakeSyncDb();
+    const dupRes = await syncTags(dupDb, {
+      batchSize: 2,
+      minDelayMs: 0,
+      fetchJson: vi.fn(async (path: string) => {
+        const offset = Number(
+          new URL(path, "https://veil.ortlinde.com").searchParams.get("offset") ?? "0"
+        );
+        if (offset === 0) {
+          return { items: [makeTag(1), makeTag(2)], total: 4, offset: 0, limit: 2 };
+        }
+        return { items: [makeTag(2), makeTag(3)], total: 4, offset: 2, limit: 2 };
+      }),
+    });
+    expect(dupRes.stoppedEarly).toBe(true);
+    expect(dupRes.stoppedReason).toBe("incomplete");
+    expect(dupQueries.some((q) => /\bDELETE\b/i.test(q.sql))).toBe(false);
+  });
 });
 
 describe("searchTags", () => {

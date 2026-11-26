@@ -4,11 +4,12 @@ import FilterBar from "@/components/FilterBar";
 import InfiniteGalleries from "@/components/InfiniteGalleries";
 import { getGalleries } from "@/lib/api";
 import { getDb } from "@/lib/db";
+import { sanitizeDbErrorMessage } from "@/lib/db-error";
 import {
   CATEGORY_FILTER_UNAVAILABLE_MESSAGE,
   getSearchCategories,
 } from "@/lib/search-categories";
-import { searchGalleries } from "@/lib/search-galleries";
+import { isGalleryIndexReady, searchGalleries } from "@/lib/search-galleries";
 import { firstQueryParam } from "@/lib/search-sql";
 import { resolveGalleryBoundaryOffset } from "@/lib/start-offset";
 import type { CategoryItem, GalleryListItem, Paginated } from "@/lib/types";
@@ -44,13 +45,17 @@ export default async function GalleriesPage({ searchParams }: Props) {
         }),
         getSearchCategories(db),
       ]);
-      data = { ...indexPage, source: "index" };
-      categories = indexCategories;
-      usingIndex = true;
+      const ready =
+        indexPage.total > 0 || Boolean(category) || (await isGalleryIndexReady(db));
+      if (ready) {
+        data = { ...indexPage, source: "index" };
+        categories = indexCategories;
+        usingIndex = true;
+      }
     } catch (e) {
       console.warn(
         "[galleries/page] Neon index unavailable, handling fallback:",
-        e
+        sanitizeDbErrorMessage(e)
       );
     }
   }

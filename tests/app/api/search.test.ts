@@ -282,7 +282,7 @@ describe("GET /api/search", () => {
     const combinedSql = executed.find(
       (e) => /FROM\s+galleries/i.test(e.sql) && !isCategoryAggSql(e.sql) && !isAliasLookupSql(e.sql)
     )!;
-    expect(combinedSql.sql).toMatch(/AND\s+category\s*=\s*\$\d+/i);
+    expect(combinedSql.sql).toMatch(/AND\s+\(?category\s*=\s*\$\d+/i);
     expect(combinedSql.params).toContain("Cosplay");
   });
 
@@ -485,7 +485,7 @@ describe("GET /api/search", () => {
     )!;
     const arrayMatches = pgSearchSql.sql.match(/tags\s*@>\s*ARRAY\[\$\d+\]::text\[\]/gi) ?? [];
     expect(arrayMatches).toHaveLength(2);
-    expect(pgSearchSql.sql).toMatch(/AND\s+category\s*=\s*\$\d+/i);
+    expect(pgSearchSql.sql).toMatch(/AND\s+\(?category\s*=\s*\$\d+/i);
     expect(pgSearchSql.params).toContain("丝袜");
     expect(pgSearchSql.params).toContain("Cosplay");
     expect(pgSearchSql.params).toContain("cosplay");

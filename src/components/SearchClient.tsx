@@ -110,6 +110,12 @@ export default function SearchClient({
   const lastFetchedKeyRef = useRef(
     buildSearchKey(initialQuery, initialCategory, initialTags, initialSort)
   );
+  const committedParamsRef = useRef({
+    q: initialQuery,
+    category: initialCategory,
+    tags: initialTags,
+    sort: initialSort,
+  });
 
   const buildApiUrl = useCallback(
     (
@@ -182,6 +188,12 @@ export default function SearchClient({
         tagsVal,
         sortVal
       );
+      committedParamsRef.current = {
+        q: qVal,
+        category: categoryVal,
+        tags: [...tagsVal],
+        sort: sortVal,
+      };
 
       let timedOut = false;
       const timer = setTimeout(() => {
@@ -242,11 +254,20 @@ export default function SearchClient({
 
   const loadMore = useCallback(
     async (forceRetry = false) => {
+      const committed = committedParamsRef.current;
+      const draftKey = buildSearchKey(query, category, tags, sort);
+      const committedKey = buildSearchKey(
+        committed.q,
+        committed.category,
+        committed.tags,
+        committed.sort
+      );
       if (
         loadingMoreRef.current ||
         loading ||
         !hasMore ||
         error ||
+        draftKey !== committedKey ||
         (!forceRetry && loadMoreError)
       ) {
         return;
@@ -267,7 +288,13 @@ export default function SearchClient({
 
       try {
         const res = await fetch(
-          buildApiUrl(query, category, tags, sort, offset),
+          buildApiUrl(
+            committed.q,
+            committed.category,
+            committed.tags,
+            committed.sort,
+            offset
+          ),
           {
             signal: controller.signal,
           }
@@ -350,6 +377,12 @@ export default function SearchClient({
       initialTags,
       initialSort
     );
+    committedParamsRef.current = {
+      q: initialQuery,
+      category: initialCategory,
+      tags: initialTags,
+      sort: initialSort,
+    };
   }, [
     initialCategory,
     initialData,
@@ -502,6 +535,7 @@ export default function SearchClient({
   };
 
   const handleTagInputKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
+    if (event.nativeEvent.isComposing || event.keyCode === 229) return;
     if (event.key === "Enter") {
       event.preventDefault();
       if (tagInput.trim()) {

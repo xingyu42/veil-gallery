@@ -26,15 +26,23 @@ export async function getSearchCategories(
      ORDER BY gallery_count DESC, category ASC`
   );
 
-  const items: CategoryItem[] = [];
+  const mergedCounts = new Map<string, number>();
   for (const row of rows) {
     const name = typeof row.name === "string" ? row.name.trim() : "";
     if (!name) continue;
     const count = Number(row.gallery_count ?? 0);
     if (!Number.isFinite(count) || count <= 0) continue;
-    items.push({ name, gallery_count: count });
+    mergedCounts.set(name, (mergedCounts.get(name) ?? 0) + count);
   }
-  return items;
+
+  return Array.from(mergedCounts.entries())
+    .map(([name, gallery_count]) => ({ name, gallery_count }))
+    .sort((a, b) => {
+      if (b.gallery_count !== a.gallery_count) {
+        return b.gallery_count - a.gallery_count;
+      }
+      return a.name.localeCompare(b.name);
+    });
 }
 
 function scoreCategoryMatch(

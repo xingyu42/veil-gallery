@@ -1,5 +1,6 @@
 import type { DbClient, DbRow } from "./db";
 import { sanitizeDbErrorMessage } from "./db-error";
+import { readSyncState } from "./search-sync-helpers";
 import {
   MAX_MATCHED_CATEGORIES,
   matchSearchCategories,
@@ -108,7 +109,25 @@ function appendCategoryFilter(
 ): string {
   if (!category) return "";
   params.push(category);
-  return ` AND category = $${params.length}`;
+  return ` AND (category = $${params.length} OR BTRIM(category) = $${params.length})`;
+}
+
+/**
+ * Determine whether the Neon gallery index has been populated (either returning
+ * rows directly or having a completed baseline/incremental sync cursor).
+ */
+export async function isGalleryIndexReady(db: DbClient): Promise<boolean> {
+  const cursor = await readSyncState<{
+    lastFullSyncAt?: string;
+    lastIncrementalSyncAt?: string;
+    maxSyncedId?: number | null;
+  }>(db, "galleries_cursor");
+  if (!cursor) return false;
+  return Boolean(
+    cursor.lastFullSyncAt ||
+      cursor.lastIncrementalSyncAt ||
+      (typeof cursor.maxSyncedId === "number" && cursor.maxSyncedId > 0)
+  );
 }
 
 /**

@@ -85,15 +85,21 @@ async function executeEnrichmentUpsert(
        search_tags = EXCLUDED.search_tags,
        series_number = COALESCE(EXCLUDED.series_number, galleries.series_number),
        category = COALESCE(EXCLUDED.category, galleries.category),
-       image_count = GREATEST(galleries.image_count, EXCLUDED.image_count),
-       uploaded_images = GREATEST(galleries.uploaded_images, EXCLUDED.uploaded_images),
+       image_count = CASE
+         WHEN EXCLUDED.updated_at >= galleries.updated_at THEN EXCLUDED.image_count
+         ELSE galleries.image_count
+       END,
+       uploaded_images = CASE
+         WHEN EXCLUDED.updated_at >= galleries.updated_at THEN EXCLUDED.uploaded_images
+         ELSE galleries.uploaded_images
+       END,
        status = EXCLUDED.status,
        cover_image_id = COALESCE(EXCLUDED.cover_image_id, galleries.cover_image_id),
        cover_width = COALESCE(EXCLUDED.cover_width, galleries.cover_width),
        cover_height = COALESCE(EXCLUDED.cover_height, galleries.cover_height),
        cover_orientation = COALESCE(EXCLUDED.cover_orientation, galleries.cover_orientation),
        cover_file_name = COALESCE(EXCLUDED.cover_file_name, galleries.cover_file_name),
-       updated_at = EXCLUDED.updated_at,
+       updated_at = GREATEST(galleries.updated_at, EXCLUDED.updated_at),
        model_name = COALESCE(EXCLUDED.model_name, galleries.model_name),
        model_name_cn = COALESCE(EXCLUDED.model_name_cn, galleries.model_name_cn),
        tags = EXCLUDED.tags,
@@ -104,8 +110,18 @@ async function executeEnrichmentUpsert(
        search_tags = CASE
          WHEN galleries.enriched_at IS NOT NULL THEN galleries.search_tags
          WHEN cardinality(EXCLUDED.tags) = 0 OR EXCLUDED.search_tags = '' THEN galleries.search_tags
-         WHEN galleries.search_tags = '' THEN EXCLUDED.search_tags
-         ELSE galleries.search_tags || ' ' || EXCLUDED.search_tags
+         ELSE COALESCE((
+           SELECT string_agg(tok, ' ' ORDER BY first_ord)
+           FROM (
+             SELECT tok, MIN(ord) AS first_ord
+             FROM regexp_split_to_table(
+               BTRIM(concat_ws(' ', galleries.search_tags, EXCLUDED.search_tags)),
+               '\\s+'
+             ) WITH ORDINALITY AS t(tok, ord)
+             WHERE tok <> ''
+             GROUP BY tok
+           ) merged
+         ), '')
        END,
        series_number = COALESCE(galleries.series_number, EXCLUDED.series_number),
        category = COALESCE(EXCLUDED.category, galleries.category),

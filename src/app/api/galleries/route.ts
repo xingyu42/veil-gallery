@@ -7,7 +7,7 @@ import {
   CATEGORY_FILTER_UNAVAILABLE_MESSAGE,
   getSearchCategories,
 } from "@/lib/search-categories";
-import { searchGalleries } from "@/lib/search-galleries";
+import { searchGalleries, isGalleryIndexReady } from "@/lib/search-galleries";
 import { resolveGalleryBoundary } from "@/lib/start-offset";
 import {
   GALLERY_BOUNDARY_UNAVAILABLE,
@@ -55,20 +55,24 @@ export async function GET(req: NextRequest) {
         includeCategories ? getSearchCategories(db) : Promise.resolve(null),
       ]);
 
-      const payload = {
-        ...page,
-        source: "index" as const,
-        ...(switchedFromUpstream ? { reset: true } : {}),
-        ...(categories ? { categories } : {}),
-      };
+      const ready =
+        page.total > 0 || Boolean(category) || (await isGalleryIndexReady(db));
+      if (ready) {
+        const payload = {
+          ...page,
+          source: "index" as const,
+          ...(switchedFromUpstream ? { reset: true } : {}),
+          ...(categories ? { categories } : {}),
+        };
 
-      return NextResponse.json(payload, {
-        headers: {
-          "Cache-Control": switchedFromUpstream
-            ? "no-store"
-            : "public, s-maxage=300, stale-while-revalidate=600",
-        },
-      });
+        return NextResponse.json(payload, {
+          headers: {
+            "Cache-Control": switchedFromUpstream
+              ? "no-store"
+              : "public, s-maxage=300, stale-while-revalidate=600",
+          },
+        });
+      }
     } catch (error) {
       console.warn(
         "[api/galleries] Neon index unavailable, handling fallback:",

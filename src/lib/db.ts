@@ -41,7 +41,7 @@ export function getDb(): DbClient | null {
   try {
     rawClient = neon(url) as unknown as DbClient;
   } catch (error) {
-    throw sanitizeDbError(error);
+    throw sanitizeDbError(error, [url]);
   }
 
   cachedUrl = url;
@@ -50,7 +50,7 @@ export function getDb(): DbClient | null {
       try {
         return await rawClient.query(sql, params);
       } catch (error) {
-        throw sanitizeDbError(error);
+        throw sanitizeDbError(error, [url]);
       }
     },
   };

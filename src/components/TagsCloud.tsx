@@ -248,7 +248,6 @@ export default function TagsCloud({
             type="search"
             value={query}
             onChange={(event) => {
-              setPage(1);
               setQuery(event.target.value);
             }}
             placeholder="实时搜索全站 ~15.9 万标签名称..."

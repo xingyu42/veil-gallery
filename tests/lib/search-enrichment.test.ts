@@ -63,6 +63,8 @@ describe("search-enrichment", () => {
     expect(sql).toMatch(/INSERT\s+INTO\s+galleries/i);
     expect(sql).toMatch(/ON\s+CONFLICT\s*\(\s*id\s*\)\s+DO\s+UPDATE/i);
     expect(sql).toMatch(/enriched_at\s*=\s*NOW\(\)/i);
+    expect(sql).toMatch(/WHEN\s+EXCLUDED\.updated_at\s*>=\s*galleries\.updated_at\s+THEN\s+EXCLUDED\.uploaded_images/i);
+    expect(sql).toMatch(/WHEN\s+EXCLUDED\.updated_at\s*>=\s*galleries\.updated_at\s+THEN\s+EXCLUDED\.image_count/i);
 
     // Raw display title preserved; search_title normalized; redundant title tags stripped; tags deduplicated
     expect(params).toContain(447);
@@ -117,6 +119,7 @@ describe("search-enrichment", () => {
     expect(sql).toMatch(/WHEN\s+galleries\.enriched_at\s+IS\s+NOT\s+NULL\s+THEN\s+galleries\.tags/i);
     expect(sql).toMatch(/WHEN\s+galleries\.enriched_at\s+IS\s+NOT\s+NULL\s+THEN\s+galleries\.search_tags/i);
     expect(sql).toMatch(/unnest\(\s*galleries\.tags\s*\|\|\s*EXCLUDED\.tags\s*\)/i);
+    expect(sql).toMatch(/regexp_split_to_table/i);
 
     expect(params).toContain(999);
     expect(params).toContain(88801);

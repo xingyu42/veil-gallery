@@ -691,5 +691,99 @@ describe("syncGalleries", () => {
       (resumeDelCursor.get("galleries_cursor") as Record<string, unknown>)
         .checkpoint
     ).toBeNull();
+
+    // 5. Trims categories, reconciles deleted rows inside full scan range without touching orphans outside,
+    // and keeps denseBoundaryId distinct from isolated pre-dense hits (1000-item scenario).
+    const bigDataset: GalleryListItem[] = Array.from({ length: 1000 }, (_, idx) => {
+      const id = 1000 - idx;
+      if (idx === 450) {
+        return makeGallery(id, { category: "Cosplay " }); // isolated hit id=550
+      }
+      if (idx >= 600) {
+        return makeGallery(id, { category: "XiuRen" }); // dense tail id=400..1
+      }
+      return makeGallery(id, { uploaded_images: 0, cover: null });
+    });
+
+    const { db: bigDb, queries: bigQueries, cursorStore: bigCursor } =
+      createFakeDb();
+    const bigFull = await syncGalleries(bigDb, {
+      mode: "full",
+      batchSize: 100,
+      minDelayMs: 0,
+      fetchJson: vi.fn(async (path: string) => {
+        const url = new URL(path, "https://veil.ortlinde.com");
+        const limit = Number(url.searchParams.get("limit") ?? "100");
+        const offset = Number(url.searchParams.get("offset") ?? "0");
+        return {
+          items: bigDataset.slice(offset, offset + limit),
+          total: bigDataset.length,
+          offset,
+          limit,
+        };
+      }),
+    });
+
+    expect(bigFull.stoppedEarly).toBe(false);
+    expect(bigFull.maxSyncedId).toBe(550);
+    // Category whitespace trimmed on ingest
+    expect(
+      bigQueries.some(
+        (q) =>
+          /INSERT\s+INTO\s+galleries/i.test(q.sql) &&
+          Array.isArray(q.params[4]) &&
+          (q.params[4] as Array<string | null>).includes("Cosplay") &&
+          !(q.params[4] as Array<string | null>).includes("Cosplay ")
+      )
+    ).toBe(true);
+    // Deleted-gallery reconciliation scoped strictly to [minScannedId..maxScannedId]
+    expect(
+      bigQueries.some(
+        (q) =>
+          /UPDATE\s+galleries\s+AS\s+g/i.test(q.sql) &&
+          /g\.id\s+BETWEEN\s+\$1\s+AND\s+\$2/i.test(q.sql) &&
+          /status\s*=\s*'deleted'/i.test(q.sql)
+      )
+    ).toBe(true);
+    expect(bigCursor.get("galleries_cursor")).toEqual(
+      expect.objectContaining({
+        maxSyncedId: 550,
+        denseBoundaryId: 400,
+        startOffset: 600,
+        denseCount: 400,
+      })
+    );
+
+    // Offset 599 (id=401) now finishes uploading; incremental sync must NOT stop at isolated 550!
+    bigDataset[599] = makeGallery(401, { category: "XiuRen" });
+    const bigIncSyncedIds: number[] = [];
+    const origBigQuery = bigDb.query.bind(bigDb);
+    const trackingDb: DbClient = {
+      async query(sql: string, params: unknown[] = []) {
+        if (/INSERT\s+INTO\s+galleries/i.test(sql)) {
+          bigIncSyncedIds.push(...((params[0] as number[]) ?? []));
+        }
+        return origBigQuery(sql, params);
+      },
+    };
+    const bigInc = await syncGalleries(trackingDb, {
+      mode: "incremental",
+      batchSize: 100,
+      minDelayMs: 0,
+      fetchJson: vi.fn(async (path: string) => {
+        const url = new URL(path, "https://veil.ortlinde.com");
+        const limit = Number(url.searchParams.get("limit") ?? "100");
+        const offset = Number(url.searchParams.get("offset") ?? "0");
+        return {
+          items: bigDataset.slice(offset, offset + limit),
+          total: bigDataset.length,
+          offset,
+          limit,
+        };
+      }),
+    });
+
+    expect(bigInc.stoppedEarly).toBe(false);
+    expect(bigIncSyncedIds).toContain(401);
   });
 });
