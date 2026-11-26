@@ -16,6 +16,14 @@ import {
 export const dynamic = "force-dynamic";
 export const maxDuration = 180;
 
+type CursorSource = "index" | "upstream";
+
+function parseCursorSource(raw: string | null): CursorSource | null {
+  const trimmed = raw?.trim();
+  if (trimmed === "index" || trimmed === "upstream") return trimmed;
+  return null;
+}
+
 export async function GET(req: NextRequest) {
   const { searchParams } = req.nextUrl;
   const requestedLimit = Number.parseInt(searchParams.get("limit") || "12", 10);
@@ -26,12 +34,15 @@ export async function GET(req: NextRequest) {
   const rawOffset = searchParams.get("offset")?.trim();
   const category = searchParams.get("category")?.trim() || "";
   const includeCategories = searchParams.get("include_categories") === "1";
+  const clientSource = parseCursorSource(searchParams.get("source"));
 
   const db = getDb();
   if (db) {
-    const indexOffset = rawOffset
-      ? Math.max(0, Number.parseInt(rawOffset, 10) || 0)
-      : 0;
+    const switchedFromUpstream = clientSource === "upstream";
+    const indexOffset =
+      !switchedFromUpstream && rawOffset
+        ? Math.max(0, Number.parseInt(rawOffset, 10) || 0)
+        : 0;
     try {
       const [page, categories] = await Promise.all([
         searchGalleries(db, {
@@ -43,15 +54,20 @@ export async function GET(req: NextRequest) {
         includeCategories ? getSearchCategories(db) : Promise.resolve(null),
       ]);
 
-      return NextResponse.json(
-        categories ? { ...page, categories } : page,
-        {
-          headers: {
-            "Cache-Control":
-              "public, s-maxage=300, stale-while-revalidate=600",
-          },
-        }
-      );
+      const payload = {
+        ...page,
+        source: "index" as const,
+        ...(switchedFromUpstream ? { reset: true } : {}),
+        ...(categories ? { categories } : {}),
+      };
+
+      return NextResponse.json(payload, {
+        headers: {
+          "Cache-Control": switchedFromUpstream
+            ? "no-store"
+            : "public, s-maxage=300, stale-while-revalidate=600",
+        },
+      });
     } catch (error) {
       console.warn(
         "[api/galleries] Neon index unavailable, handling fallback:",
@@ -71,7 +87,9 @@ export async function GET(req: NextRequest) {
   }
 
   try {
-    const boundary = rawOffset ? null : await resolveGalleryBoundary();
+    const switchedFromIndex = clientSource === "index";
+    const useBoundary = !rawOffset || switchedFromIndex;
+    const boundary = useBoundary ? await resolveGalleryBoundary() : null;
     if (boundary?.status === "unavailable") {
       return NextResponse.json(
         {
@@ -82,15 +100,24 @@ export async function GET(req: NextRequest) {
         { status: 503, headers: { "Cache-Control": "no-store" } }
       );
     }
-    const offset = rawOffset
-      ? Math.max(0, Number.parseInt(rawOffset, 10) || 0)
-      : boundary!.offset;
+    const offset = useBoundary
+      ? boundary!.offset
+      : Math.max(0, Number.parseInt(rawOffset!, 10) || 0);
     const data = await getGalleries(limit, offset);
-    return NextResponse.json(data, {
-      headers: {
-        "Cache-Control": "public, s-maxage=300, stale-while-revalidate=600",
+    return NextResponse.json(
+      {
+        ...data,
+        source: "upstream" as const,
+        ...(switchedFromIndex ? { reset: true } : {}),
       },
-    });
+      {
+        headers: {
+          "Cache-Control": switchedFromIndex
+            ? "no-store"
+            : "public, s-maxage=300, stale-while-revalidate=600",
+        },
+      }
+    );
   } catch (e) {
     return upstreamJsonError(e, 500);
   }

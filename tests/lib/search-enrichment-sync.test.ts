@@ -61,7 +61,7 @@ function createFakeEnrichmentDb(initialIds: number[]) {
         return [];
       }
 
-      if (/UPDATE\s+galleries\s+SET\s+enriched_at\s*=\s*NOW\(\)/i.test(sql)) {
+      if (/UPDATE\s+galleries\b[\s\S]*enriched_at\s*=\s*NOW\(\)/i.test(sql)) {
         const id = Number(params[0]);
         enrichedIds.add(id);
         return [];
@@ -303,9 +303,11 @@ describe("syncGalleryEnrichment", () => {
       expect(
         queries.some(
           (q) =>
-            /UPDATE\s+galleries\s+SET\s+enriched_at\s*=\s*NOW\(\)/i.test(
-              q.sql
-            ) && q.params[0] === 602
+            /UPDATE\s+galleries/i.test(q.sql) &&
+            /uploaded_images\s*=\s*0/i.test(q.sql) &&
+            /status\s*=\s*'not_found'/i.test(q.sql) &&
+            /enriched_at\s*=\s*NOW\(\)/i.test(q.sql) &&
+            q.params[0] === 602
         )
       ).toBe(true);
       expect([...enrichedIds]).toEqual([603, 602, 601]);

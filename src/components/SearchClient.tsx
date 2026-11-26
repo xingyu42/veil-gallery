@@ -1,6 +1,5 @@
 "use client";
 
-import { useRouter } from "next/navigation";
 import {
   type FormEvent,
   type KeyboardEvent,
@@ -19,6 +18,7 @@ const PAGE_SIZE = 12;
 const FETCH_TIMEOUT_MS = 15_000;
 const EMPTY_TAGS: string[] = [];
 const EMPTY_CATEGORIES: CategoryItem[] = [];
+const VALID_SORTS = new Set<SearchSort>(["relevance", "latest", "images"]);
 
 const SORT_OPTIONS: Array<{ value: SearchSort; label: string }> = [
   { value: "relevance", label: "相关度" },
@@ -77,7 +77,6 @@ export default function SearchClient({
   categories = EMPTY_CATEGORIES,
   initialError,
 }: SearchClientProps) {
-  const router = useRouter();
   const [query, setQuery] = useState(initialQuery);
   const [category, setCategory] = useState(initialCategory);
   const [tags, setTags] = useState<string[]>(initialTags);
@@ -104,14 +103,12 @@ export default function SearchClient({
   const sentinelRef = useRef<HTMLDivElement>(null);
   const loadingMoreRef = useRef(false);
   const abortRef = useRef<AbortController | null>(null);
+  const loadMoreAbortRef = useRef<AbortController | null>(null);
+  const searchSeqRef = useRef(0);
   const debounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const lastFetchedKeyRef = useRef(
     buildSearchKey(initialQuery, initialCategory, initialTags, initialSort)
   );
-  const lastSyncedUrlRef = useRef(
-    buildSearchPageUrl(initialQuery, initialCategory, initialTags, initialSort)
-  );
-  const pendingReplacesRef = useRef<string[]>([]);
 
   const buildApiUrl = useCallback(
     (
@@ -143,13 +140,12 @@ export default function SearchClient({
       tagsVal: readonly string[],
       sortVal: SearchSort
     ) => {
+      if (typeof window === "undefined") return;
       const nextUrl = buildSearchPageUrl(qVal, categoryVal, tagsVal, sortVal);
-      if (nextUrl === lastSyncedUrlRef.current) return;
-      lastSyncedUrlRef.current = nextUrl;
-      pendingReplacesRef.current.push(nextUrl);
-      router.replace(nextUrl, { scroll: false });
+      if (window.location.pathname + window.location.search === nextUrl) return;
+      window.history.replaceState(null, "", nextUrl);
     },
-    [router]
+    []
   );
 
   const runSearch = useCallback(
@@ -157,15 +153,26 @@ export default function SearchClient({
       qVal: string,
       categoryVal: string,
       tagsVal: readonly string[],
-      sortVal: SearchSort
+      sortVal: SearchSort,
+      options?: { updateHistory?: boolean }
     ) => {
+      searchSeqRef.current += 1;
+      const seq = searchSeqRef.current;
+
       abortRef.current?.abort();
+      loadMoreAbortRef.current?.abort();
+      loadMoreAbortRef.current = null;
+      loadingMoreRef.current = false;
+      setLoadingMore(false);
+
       const controller = new AbortController();
       abortRef.current = controller;
 
       setLoading(true);
       setError(null);
-      syncBrowserUrl(qVal, categoryVal, tagsVal, sortVal);
+      if (options?.updateHistory !== false) {
+        syncBrowserUrl(qVal, categoryVal, tagsVal, sortVal);
+      }
       lastFetchedKeyRef.current = buildSearchKey(
         qVal,
         categoryVal,
@@ -173,17 +180,22 @@ export default function SearchClient({
         sortVal
       );
 
+      let timedOut = false;
+      const timer = setTimeout(() => {
+        timedOut = true;
+        controller.abort();
+      }, FETCH_TIMEOUT_MS);
+
       try {
-        const timer = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
         const res = await fetch(
           buildApiUrl(qVal, categoryVal, tagsVal, sortVal, 0),
           {
             signal: controller.signal,
           }
         );
-        clearTimeout(timer);
 
         const body = await res.json().catch(() => ({}));
+        if (seq !== searchSeqRef.current) return;
         if (!res.ok) {
           throw new Error(
             (body as { message?: string; error?: string }).message ||
@@ -200,7 +212,8 @@ export default function SearchClient({
         setOffset(data.next_offset ?? data.items.length);
         setHasMore(Boolean(data.has_next));
       } catch (err) {
-        if (err instanceof Error && err.name === "AbortError") return;
+        if (seq !== searchSeqRef.current) return;
+        if (controller.signal.aborted && !timedOut) return;
         setItems([]);
         setMatchedTags([]);
         setMatchedCategories([]);
@@ -208,11 +221,14 @@ export default function SearchClient({
         setOffset(0);
         setHasMore(false);
         setError(
-          err instanceof Error
-            ? err.message
-            : "搜索服务暂不可用，请稍后再试"
+          timedOut
+            ? "搜索请求超时，请稍后重试"
+            : err instanceof Error
+              ? err.message
+              : "搜索服务暂不可用，请稍后再试"
         );
       } finally {
+        clearTimeout(timer);
         if (abortRef.current === controller) {
           setLoading(false);
         }
@@ -226,14 +242,25 @@ export default function SearchClient({
     loadingMoreRef.current = true;
     setLoadingMore(true);
 
+    const seq = searchSeqRef.current;
+    loadMoreAbortRef.current?.abort();
+    const controller = new AbortController();
+    loadMoreAbortRef.current = controller;
+    let timedOut = false;
+    const timer = setTimeout(() => {
+      timedOut = true;
+      controller.abort();
+    }, FETCH_TIMEOUT_MS);
+
     try {
       const res = await fetch(
         buildApiUrl(query, category, tags, sort, offset),
         {
-          signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
+          signal: controller.signal,
         }
       );
       const body = await res.json().catch(() => ({}));
+      if (seq !== searchSeqRef.current) return;
       if (!res.ok) {
         throw new Error(
           (body as { message?: string; error?: string }).message ||
@@ -249,30 +276,32 @@ export default function SearchClient({
       setOffset(data.next_offset ?? offset + data.items.length);
       setHasMore(Boolean(data.has_next));
     } catch (err) {
+      if (seq !== searchSeqRef.current) return;
+      if (controller.signal.aborted && !timedOut) return;
       setError(
-        err instanceof Error ? err.message : "加载更多失败，请稍后重试"
+        timedOut
+          ? "加载更多超时，请稍后重试"
+          : err instanceof Error
+            ? err.message
+            : "加载更多失败，请稍后重试"
       );
     } finally {
-      setLoadingMore(false);
-      loadingMoreRef.current = false;
+      clearTimeout(timer);
+      if (seq === searchSeqRef.current && loadMoreAbortRef.current === controller) {
+        setLoadingMore(false);
+        loadingMoreRef.current = false;
+      }
     }
   }, [buildApiUrl, category, error, hasMore, loading, offset, query, sort, tags]);
 
-  // Sync props when user navigates via Header search form or links to a different ?q= / ?category= / ?tag=
+  // Sync props when user navigates from another route to /search with new searchParams
   useEffect(() => {
-    const incomingUrl = buildSearchPageUrl(
-      initialQuery,
-      initialCategory,
-      initialTags,
-      initialSort
-    );
-    const matchIndex = pendingReplacesRef.current.indexOf(incomingUrl);
-    if (matchIndex !== -1) {
-      pendingReplacesRef.current.splice(0, matchIndex + 1);
-      return;
-    }
-    pendingReplacesRef.current = [];
-    lastSyncedUrlRef.current = incomingUrl;
+    searchSeqRef.current += 1;
+    abortRef.current?.abort();
+    loadMoreAbortRef.current?.abort();
+    loadingMoreRef.current = false;
+    setLoading(false);
+    setLoadingMore(false);
 
     setQuery(initialQuery);
     setCategory(initialCategory);
@@ -300,6 +329,45 @@ export default function SearchClient({
     initialTags,
   ]);
 
+  // Handle Header form submits & browser history navigation while already on /search
+  useEffect(() => {
+    const onHeaderNavigate = (event: Event) => {
+      const detail = (event as CustomEvent<{ q?: string }>).detail;
+      const nextQ = detail?.q ?? "";
+      if (debounceRef.current) clearTimeout(debounceRef.current);
+      setQuery(nextQ);
+      setCategory("");
+      setTags([]);
+      setSort("relevance");
+      void runSearch(nextQ, "", [], "relevance", { updateHistory: false });
+    };
+
+    const onPopState = () => {
+      const params = new URLSearchParams(window.location.search);
+      const nextQ = params.get("q")?.trim() ?? "";
+      const nextCategory = params.get("category")?.trim() ?? "";
+      const nextTags = dedupeTags(params.getAll("tag"));
+      const rawSort = params.get("sort")?.trim() as SearchSort | undefined;
+      const nextSort: SearchSort =
+        rawSort && VALID_SORTS.has(rawSort) ? rawSort : "relevance";
+      if (debounceRef.current) clearTimeout(debounceRef.current);
+      setQuery(nextQ);
+      setCategory(nextCategory);
+      setTags(nextTags);
+      setSort(nextSort);
+      void runSearch(nextQ, nextCategory, nextTags, nextSort, {
+        updateHistory: false,
+      });
+    };
+
+    window.addEventListener("veil:search-navigate", onHeaderNavigate);
+    window.addEventListener("popstate", onPopState);
+    return () => {
+      window.removeEventListener("veil:search-navigate", onHeaderNavigate);
+      window.removeEventListener("popstate", onPopState);
+    };
+  }, [runSearch]);
+
   // 300ms debounced search on query changes
   useEffect(() => {
     const key = buildSearchKey(query, category, tags, sort);
@@ -317,7 +385,9 @@ export default function SearchClient({
 
   useEffect(() => {
     return () => {
+      searchSeqRef.current += 1;
       abortRef.current?.abort();
+      loadMoreAbortRef.current?.abort();
       if (debounceRef.current) clearTimeout(debounceRef.current);
     };
   }, []);

@@ -97,6 +97,8 @@ export interface Paginated<T> {
   has_prev?: boolean;
   has_next?: boolean;
   next_offset?: number;
+  source?: "index" | "upstream";
+  reset?: boolean;
 }
 
 export interface SiteConfig {

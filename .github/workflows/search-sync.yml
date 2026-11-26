@@ -38,8 +38,34 @@ permissions:
   contents: read
 
 jobs:
+  migrate:
+    name: Database Migration
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    concurrency:
+      group: search-sync-migrate
+      cancel-in-progress: false
+    env:
+      DATABASE_URL: ${{ secrets.DATABASE_URL }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: "npm"
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Run database migration
+        run: npm run db:migrate
+
   sync-galleries:
     name: Sync Galleries
+    needs: migrate
     runs-on: ubuntu-latest
     timeout-minutes: 30
     if: >-
@@ -63,9 +89,6 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
-      - name: Run database migration
-        run: npm run db:migrate
-
       - name: Run gallery list sync
         run: |
           if [ "${{ github.event_name }}" = "workflow_dispatch" ] && [ "${{ inputs.galleries_mode }}" = "baseline" ]; then
@@ -76,6 +99,7 @@ jobs:
 
   sync-tags:
     name: Sync Tags
+    needs: migrate
     runs-on: ubuntu-latest
     timeout-minutes: 10
     if: >-
@@ -99,14 +123,12 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
-      - name: Run database migration
-        run: npm run db:migrate
-
       - name: Run full tag sync
         run: npm run sync:tags
 
   sync-enrichment:
     name: Sync Gallery Enrichment
+    needs: migrate
     runs-on: ubuntu-latest
     timeout-minutes: 15
     if: >-
@@ -130,9 +152,6 @@ jobs:
 
       - name: Install dependencies
         run: npm ci
-
-      - name: Run database migration
-        run: npm run db:migrate
 
       - name: Run slow gallery enrichment backfill
         run: npm run sync:enrichment

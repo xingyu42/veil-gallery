@@ -25,7 +25,7 @@ export interface GalleriesSyncCheckpoint {
   skippedCount: number;
   maxSyncedId: number | null;
   previousMaxSyncedId: number | null;
-  stoppedReason: UpstreamStopReason;
+  stoppedReason: UpstreamStopReason | null;
   stoppedAt: string;
 }
 
@@ -43,6 +43,7 @@ export interface SyncGalleriesOptions {
   mode?: "full" | "incremental";
   batchSize?: number;
   minDelayMs?: number;
+  checkpointEveryPages?: number;
   startOffsetOverride?: number;
   fetchJson?: (path: string) => Promise<unknown>;
   sleep?: (ms: number) => Promise<void>;
@@ -239,6 +240,10 @@ export async function syncGalleries(
     Math.min(100, Math.floor(options.batchSize ?? DEFAULT_BATCH_SIZE))
   );
   const minDelayMs = Math.max(0, options.minDelayMs ?? DEFAULT_SYNC_DELAY_MS);
+  const checkpointEveryPages = Math.max(
+    1,
+    Math.floor(options.checkpointEveryPages ?? 5)
+  );
   const fetchJson =
     options.fetchJson ?? ((path: string) => fetchUpstreamJson(path, { timeoutMs: 20_000 }));
   const waitTurn = createUpstreamPacer({
@@ -312,7 +317,7 @@ export async function syncGalleries(
     throw error;
   }
 
-  const total = head.total;
+  let total = head.total;
   if (total === 0) {
     return {
       mode: effectiveMode,
@@ -359,18 +364,29 @@ export async function syncGalleries(
           probeStart,
           Math.min(windowSize, total - probeStart)
         );
-        const cls = classifyDenseWindow(probe);
-        if (typeof cls === "number") {
-          low = cls;
-          high = cls;
-        } else if (cls === "dense") {
-          high = probeStart;
+        if (probe.total < total) {
+          total = probe.total;
+          high = Math.min(high, total);
+        }
+        if (probe.items.length === 0) {
+          high = Math.min(high, probeStart);
         } else {
-          low = probeStart + probe.items.length;
+          const cls = classifyDenseWindow(probe);
+          if (typeof cls === "number") {
+            low = cls;
+            high = cls;
+          } else if (cls === "dense") {
+            high = probeStart;
+          } else {
+            low = Math.min(high, probeStart + probe.items.length);
+          }
         }
       }
 
-      while (low < high) {
+      const maxProbeSteps = 32;
+      let probeSteps = 0;
+      while (low < high && probeSteps < maxProbeSteps) {
+        probeSteps += 1;
         const span = high - low;
         const limit = Math.min(windowSize, span);
         const offset =
@@ -378,20 +394,35 @@ export async function syncGalleries(
             ? low
             : Math.max(low, Math.floor((low + high - limit) / 2));
         const page = await fetchWindow(offset, limit);
+        if (page.total < total) {
+          total = page.total;
+          high = Math.min(high, total);
+          low = Math.min(low, high);
+        }
+        if (page.items.length === 0) {
+          high = Math.min(high, offset);
+          low = Math.min(low, high);
+          continue;
+        }
         const cls = classifyDenseWindow(page);
         if (typeof cls === "number") {
           low = cls;
           high = cls;
           break;
         }
+        const prevLow = low;
+        const prevHigh = high;
         if (cls === "dense") {
           high = offset;
         } else {
-          low = offset + page.items.length;
+          low = Math.min(high, offset + page.items.length);
+        }
+        if (low === prevLow && high === prevHigh) {
+          break;
         }
       }
 
-      startOffset = low;
+      startOffset = Math.min(low, total);
       cursorOffset = startOffset;
     } catch (error) {
       const reason = classifyUpstreamStopReason(error);
@@ -419,8 +450,33 @@ export async function syncGalleries(
   // 3. Scan forward from cursorOffset
   let upsertedCount = 0;
   let skippedCount = 0;
+  let scanPages = 0;
   let maxSyncedId =
     activeCheckpoint?.maxSyncedId ?? existingCursor?.maxSyncedId ?? null;
+
+  async function persistCheckpoint(reason: UpstreamStopReason | null): Promise<void> {
+    await upsertSyncState(db, CURSOR_KEY, {
+      total: existingCursor?.total ?? 0,
+      denseCount: existingCursor?.denseCount ?? 0,
+      startOffset: existingCursor?.startOffset ?? startOffset,
+      maxSyncedId: existingCursor?.maxSyncedId ?? null,
+      lastFullSyncAt: existingCursor?.lastFullSyncAt,
+      lastIncrementalSyncAt: existingCursor?.lastIncrementalSyncAt,
+      checkpoint: {
+        mode: effectiveMode,
+        nextOffset: cursorOffset,
+        startOffset,
+        total,
+        pagesFetched: (activeCheckpoint?.pagesFetched ?? 0) + pagesFetched,
+        upsertedCount: (activeCheckpoint?.upsertedCount ?? 0) + upsertedCount,
+        skippedCount: (activeCheckpoint?.skippedCount ?? 0) + skippedCount,
+        maxSyncedId,
+        previousMaxSyncedId,
+        stoppedReason: reason,
+        stoppedAt: new Date().toISOString(),
+      },
+    } satisfies GalleriesSyncCursor);
+  }
 
   while (cursorOffset < total) {
     let page: GalleryPageWindow;
@@ -430,27 +486,7 @@ export async function syncGalleries(
       const reason = classifyUpstreamStopReason(error);
       if (reason) {
         if (upsertedCount > 0 || skippedCount > 0 || activeCheckpoint) {
-          await upsertSyncState(db, CURSOR_KEY, {
-            total: existingCursor?.total ?? 0,
-            denseCount: existingCursor?.denseCount ?? 0,
-            startOffset: existingCursor?.startOffset ?? startOffset,
-            maxSyncedId: existingCursor?.maxSyncedId ?? null,
-            lastFullSyncAt: existingCursor?.lastFullSyncAt,
-            lastIncrementalSyncAt: existingCursor?.lastIncrementalSyncAt,
-            checkpoint: {
-              mode: effectiveMode,
-              nextOffset: cursorOffset,
-              startOffset,
-              total,
-              pagesFetched: (activeCheckpoint?.pagesFetched ?? 0) + pagesFetched,
-              upsertedCount: (activeCheckpoint?.upsertedCount ?? 0) + upsertedCount,
-              skippedCount: (activeCheckpoint?.skippedCount ?? 0) + skippedCount,
-              maxSyncedId,
-              previousMaxSyncedId,
-              stoppedReason: reason,
-              stoppedAt: new Date().toISOString(),
-            },
-          } satisfies GalleriesSyncCursor);
+          await persistCheckpoint(reason);
         }
         console.warn(
           `[sync:galleries] Stopping early at offset ${cursorOffset} (${reason}) after upserting ${upsertedCount} galleries.`
@@ -503,6 +539,14 @@ export async function syncGalleries(
     });
 
     cursorOffset += page.items.length;
+    scanPages += 1;
+
+    if (
+      cursorOffset < total &&
+      scanPages % checkpointEveryPages === 0
+    ) {
+      await persistCheckpoint(null);
+    }
 
     // In incremental mode, once the id DESC scan reaches or crosses the previous
     // maxSyncedId, newly completed galleries at the dense-tail boundary are covered.

@@ -329,4 +329,74 @@ describe("searchGalleries Model Alias Expansion", () => {
     expect(warnSpy).toHaveBeenCalled();
     warnSpy.mockRestore();
   });
+
+  it("uses MAX() aggregate in fallback alias ORDER BY, preserves remaining tokens, merges low-hit explicit sorts, and binds zero unused SQL parameters", async () => {
+    function assertContiguousSqlParams(sql: string, params: unknown[]) {
+      const refs = new Set<number>();
+      for (const m of sql.matchAll(/\$(\d+)/g)) {
+        refs.add(Number(m[1]));
+      }
+      for (let i = 1; i <= params.length; i += 1) {
+        expect(refs.has(i), `Unused $${i} in SQL: ${sql}`).toBe(true);
+      }
+      expect(refs.size).toBe(params.length);
+    }
+
+    const executed: Array<{ sql: string; params: unknown[] }> = [];
+    const query = vi.fn(async (sql: string, params: unknown[] = []) => {
+      assertContiguousSqlParams(sql, params);
+      executed.push({ sql, params });
+      if (/FROM\s+sync_state/i.test(sql)) {
+        return [{ value: { pg_search: false, pg_trgm: true } }];
+      }
+      if (/GROUP\s+BY\s+category/i.test(sql)) return [];
+      if (/GROUP\s+BY\s+model_name/i.test(sql)) {
+        return [
+          {
+            model_name: "Li Li Sha",
+            sample_cn: "李丽莎",
+            alias_count: 3,
+          },
+        ];
+      }
+      if (/FROM\s+galleries/i.test(sql)) {
+        if (/COUNT\(\*\)::int\s+AS\s+total_count\s+FROM\s+galleries/i.test(sql)) {
+          return [{ total_count: 1 }];
+        }
+        return [makeRow(501, { total_count: 1 })];
+      }
+      return [];
+    });
+
+    // Multi-word query with fallback + relevance + offset > 0 to exercise COUNT(*) fallback too
+    await searchGalleries(
+      { query },
+      { q: "李丽莎 447", sort: "relevance", limit: 12, offset: 20 }
+    );
+
+    const aliasLookup = executed.find((e) => /GROUP\s+BY\s+model_name/i.test(e.sql))!;
+    expect(aliasLookup.sql).toMatch(/ORDER\s+BY\s+MAX\(/i);
+
+    const aliasTier = executed.find(
+      (e) =>
+        /FROM\s+galleries/i.test(e.sql) &&
+        /AND\s+NOT\s*\(/i.test(e.sql) &&
+        !/word_similarity/i.test(e.sql)
+    )!;
+    expect(aliasTier.params).toContain("%li%");
+    expect(aliasTier.params).toContain("%sha%");
+    expect(aliasTier.params).toContain("%447%");
+
+    // Explicit latest sort on low-hit executes one unified query combining direct + alias + fuzzy
+    executed.length = 0;
+    await searchGalleries(
+      { query },
+      { q: "李丽莎 447", sort: "latest", limit: 12, offset: 0 }
+    );
+    const unified = executed.find(
+      (e) => /word_similarity/i.test(e.sql) && /ORDER\s+BY\s+updated_at\s+DESC/i.test(e.sql)
+    );
+    expect(unified).toBeDefined();
+    expect(unified!.sql).not.toMatch(/AND\s+NOT\s*\(/i);
+  });
 });

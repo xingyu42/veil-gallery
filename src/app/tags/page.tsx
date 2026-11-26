@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import TagsCloud from "@/components/TagsCloud";
 import { getDb } from "@/lib/db";
+import { firstQueryParam } from "@/lib/search-sql";
 import {
   searchTags,
   TAGS_UNAVAILABLE_MESSAGE,
@@ -19,19 +20,24 @@ const PAGE_SIZE = 120;
 const VALID_SORTS = new Set<TagSort>(["popular", "name"]);
 
 interface Props {
-  searchParams: Promise<{ q?: string; sort?: string; page?: string }>;
+  searchParams: Promise<{
+    q?: string | string[];
+    sort?: string | string[];
+    page?: string | string[];
+  }>;
 }
 
 export default async function TagsPage({ searchParams }: Props) {
   const params = await searchParams;
-  const q = params.q?.trim() ?? "";
-  const rawSort = params.sort?.trim();
+  const q = firstQueryParam(params.q);
+  const rawSort = firstQueryParam(params.sort);
   const sort: TagSort =
     rawSort && VALID_SORTS.has(rawSort as TagSort)
       ? (rawSort as TagSort)
       : "popular";
 
-  const parsedPage = params.page ? Number.parseInt(params.page, 10) : 1;
+  const rawPage = firstQueryParam(params.page);
+  const parsedPage = rawPage ? Number.parseInt(rawPage, 10) : 1;
   const page = Number.isFinite(parsedPage) && parsedPage >= 1 ? parsedPage : 1;
   const offset = (page - 1) * PAGE_SIZE;
 

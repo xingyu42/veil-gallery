@@ -108,9 +108,10 @@ describe("search-enrichment", () => {
     expect(sql).toMatch(/INSERT\s+INTO\s+galleries/i);
     expect(sql).toMatch(/ON\s+CONFLICT\s*\(\s*id\s*\)\s+DO\s+UPDATE/i);
     expect(sql).toMatch(/enriched_at\s*=\s*NOW\(\)/i);
-    // Preserve existing gallery summary cover/counts on conflict
+    // Preserve existing gallery summary cover/counts on conflict (do not inflate uploaded_images from image_count)
     expect(sql).toMatch(/COALESCE\(\s*galleries\.cover_image_id/i);
-    expect(sql).toMatch(/GREATEST\(\s*galleries\.uploaded_images/i);
+    expect(sql).toMatch(/uploaded_images\s*=\s*galleries\.uploaded_images/i);
+    expect(sql).not.toMatch(/GREATEST\(\s*galleries\.uploaded_images/i);
 
     expect(params).toContain(999);
     expect(params).toContain(88801);
@@ -120,6 +121,36 @@ describe("search-enrichment", () => {
     expect(params).toContain("黑丝 御姐");
     const tagsParam = params.find((p) => Array.isArray(p)) as string[];
     expect(tagsParam).toEqual(["黑丝", "御姐"]);
+  });
+
+  it("leaves enriched_at NULL/unchanged and uses lower bound 1 for summary-only ImageMeta", async () => {
+    const { db, queries } = createSpyDb();
+    const ok = await upsertGalleryEnrichmentFromImageMeta(
+      {
+        id: 77701,
+        width: 1200,
+        height: 1800,
+        orientation: "portrait",
+        gallery: {
+          id: 777,
+          title: "Summary Only Gallery (50P)",
+          category: "Cosplay",
+          image_count: 50,
+        },
+        tags: ["Summary Only Gallery (50P)"],
+      },
+      db
+    );
+
+    expect(ok).toBe(true);
+    expect(queries).toHaveLength(1);
+    const { sql, params } = queries[0]!;
+    expect(sql).not.toMatch(/enriched_at\s*=\s*NOW\(\)/i);
+    expect(sql).toMatch(/enriched_at\s*=\s*galleries\.enriched_at/i);
+    expect(sql).toMatch(/uploaded_images\s*=\s*galleries\.uploaded_images/i);
+    // image_count=50 ($7), uploaded_images=1 ($8)
+    expect(params[6]).toBe(50);
+    expect(params[7]).toBe(1);
   });
 
   it("fails open when db is null, db throws, or gallery is non-displayable", async () => {

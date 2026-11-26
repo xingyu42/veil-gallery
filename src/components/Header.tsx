@@ -1,19 +1,30 @@
 "use client";
 
 import Link from "next/link";
-import { useRouter } from "next/navigation";
+import { usePathname, useRouter } from "next/navigation";
 import { type FormEvent, useState } from "react";
 import { useTheme } from "./ThemeProvider";
 
 export default function Header() {
   const { toggle } = useTheme();
   const router = useRouter();
+  const pathname = usePathname();
   const [query, setQuery] = useState("");
 
   const handleSearchSubmit = (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault();
     const trimmed = query.trim();
-    router.push(trimmed ? `/search?q=${encodeURIComponent(trimmed)}` : "/search");
+    const target = trimmed ? `/search?q=${encodeURIComponent(trimmed)}` : "/search";
+    if (pathname === "/search" && typeof window !== "undefined") {
+      if (window.location.pathname + window.location.search !== target) {
+        window.history.pushState(null, "", target);
+      }
+      window.dispatchEvent(
+        new CustomEvent("veil:search-navigate", { detail: { q: trimmed } })
+      );
+      return;
+    }
+    router.push(target);
   };
 
   return (

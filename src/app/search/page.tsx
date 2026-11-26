@@ -9,6 +9,7 @@ import {
   type SearchSort,
 } from "@/lib/search-galleries";
 import { dedupeTags } from "@/lib/search-normalize";
+import { firstQueryParam } from "@/lib/search-sql";
 import { searchMatchedTags } from "@/lib/search-tags";
 import type { CategoryItem, TagItem } from "@/lib/types";
 
@@ -24,24 +25,24 @@ const VALID_SORTS = new Set<SearchSort>(["relevance", "latest", "images"]);
 
 interface Props {
   searchParams: Promise<{
-    q?: string;
-    category?: string;
+    q?: string | string[];
+    category?: string | string[];
     tag?: string | string[];
-    sort?: string;
+    sort?: string | string[];
   }>;
 }
 
 export default async function SearchPage({ searchParams }: Props) {
   const params = await searchParams;
-  const q = params.q?.trim() ?? "";
-  const category = params.category?.trim() ?? "";
+  const q = firstQueryParam(params.q);
+  const category = firstQueryParam(params.category);
   const rawTags = Array.isArray(params.tag)
     ? params.tag
     : params.tag
       ? [params.tag]
       : [];
   const tags = dedupeTags(rawTags);
-  const rawSort = params.sort?.trim();
+  const rawSort = firstQueryParam(params.sort);
   const sort: SearchSort =
     rawSort && VALID_SORTS.has(rawSort as SearchSort)
       ? (rawSort as SearchSort)

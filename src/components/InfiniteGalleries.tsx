@@ -5,7 +5,12 @@ import GalleryCard from "./GalleryCard";
 import { describeUpstreamError } from "@/lib/upstream-error";
 import type { GalleryListItem, Paginated } from "@/lib/types";
 
-type Page = Paginated<GalleryListItem> & { next_offset?: number };
+type CursorSource = "index" | "upstream";
+type Page = Paginated<GalleryListItem> & {
+  next_offset?: number;
+  source?: CursorSource;
+  reset?: boolean;
+};
 
 const MAX_CONSECUTIVE_EMPTY = 3;
 const FETCH_TIMEOUT_MS = 20_000;
@@ -32,10 +37,12 @@ export default function InfiniteGalleries({
   category?: string;
   pageSize?: number;
 }) {
+  const initialSource: CursorSource = initial.source ?? "index";
   const [items, setItems] = useState(initial.items);
   const [offset, setOffset] = useState(
     initial.next_offset ?? initial.offset + initial.items.length
   );
+  const [source, setSource] = useState<CursorSource>(initialSource);
   const [hasMore, setHasMore] = useState(initial.has_next ?? true);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -45,14 +52,25 @@ export default function InfiniteGalleries({
   const sentinelRef = useRef<HTMLDivElement>(null);
   const loadingRef = useRef(false);
   const consecutiveEmptyRef = useRef(0);
-  const prefetchRef = useRef<{ offset: number; data: Page } | null>(null);
+  const generationRef = useRef(0);
+  const loadAbortRef = useRef<AbortController | null>(null);
+  const prefetchAbortRef = useRef<AbortController | null>(null);
+  const prefetchRef = useRef<{
+    category: string;
+    source: CursorSource;
+    offset: number;
+    data: Page;
+  } | null>(null);
   const prefetchingRef = useRef(false);
 
+  const categoryKey = category ?? "";
+
   const buildUrl = useCallback(
-    (off: number) => {
+    (off: number, src: CursorSource) => {
       const params = new URLSearchParams({
         limit: String(pageSize),
         offset: String(off),
+        source: src,
       });
       if (category) params.set("category", category);
       return `/api/galleries?${params}`;
@@ -61,29 +79,59 @@ export default function InfiniteGalleries({
   );
 
   const prefetchNext = useCallback(
-    async (forOffset: number) => {
+    async (forOffset: number, forSource: CursorSource) => {
       if (!hasMore) return;
-      if (prefetchRef.current?.offset === forOffset) return;
+      if (
+        prefetchRef.current &&
+        prefetchRef.current.category === categoryKey &&
+        prefetchRef.current.source === forSource &&
+        prefetchRef.current.offset === forOffset
+      ) {
+        return;
+      }
       if (prefetchingRef.current) return;
       prefetchingRef.current = true;
+      const gen = generationRef.current;
+      prefetchAbortRef.current?.abort();
+      const controller = new AbortController();
+      prefetchAbortRef.current = controller;
+      const timer = window.setTimeout(
+        () => controller.abort(),
+        FETCH_TIMEOUT_MS
+      );
       try {
-        const res = await fetch(buildUrl(forOffset), {
-          signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
+        const res = await fetch(buildUrl(forOffset, forSource), {
+          signal: controller.signal,
         });
-        if (!res.ok) return;
+        if (!res.ok || gen !== generationRef.current) return;
         const data: Page = await res.json();
-        prefetchRef.current = { offset: forOffset, data };
+        if (gen !== generationRef.current || data.reset) return;
+        prefetchRef.current = {
+          category: categoryKey,
+          source: data.source ?? forSource,
+          offset: forOffset,
+          data,
+        };
       } catch {
         // silent
       } finally {
-        prefetchingRef.current = false;
+        window.clearTimeout(timer);
+        if (prefetchAbortRef.current === controller) {
+          prefetchingRef.current = false;
+        }
       }
     },
-    [buildUrl, hasMore]
+    [buildUrl, categoryKey, hasMore]
   );
 
   const applyPage = useCallback(
-    (data: Page, currentOffset: number) => {
+    (data: Page, currentOffset: number, currentSource: CursorSource) => {
+      const nextSource: CursorSource = data.source ?? currentSource;
+      setSource(nextSource);
+      if (data.reset) {
+        prefetchRef.current = null;
+      }
+
       setItems((prev) => {
         const ids = new Set(prev.map((g) => g.id));
         return [...prev, ...data.items.filter((g) => !ids.has(g.id))];
@@ -99,7 +147,8 @@ export default function InfiniteGalleries({
           setStoppedReason("empty");
         } else {
           const stillHasNext =
-            data.has_next ?? (Number.isFinite(data.total) ? next < data.total : true);
+            data.has_next ??
+            (Number.isFinite(data.total) ? next < data.total : true);
           setHasMore(Boolean(stillHasNext));
           if (!stillHasNext) setStoppedReason("end");
         }
@@ -107,12 +156,13 @@ export default function InfiniteGalleries({
         consecutiveEmptyRef.current = 0;
         setStoppedReason(null);
         const stillHasNext =
-          data.has_next ?? (Number.isFinite(data.total) ? next < data.total : true);
+          data.has_next ??
+          (Number.isFinite(data.total) ? next < data.total : true);
         setHasMore(Boolean(stillHasNext));
         if (!stillHasNext) setStoppedReason("end");
       }
 
-      return next;
+      return { next, nextSource };
     },
     [pageSize]
   );
@@ -122,15 +172,30 @@ export default function InfiniteGalleries({
     loadingRef.current = true;
     setLoading(true);
     setError(null);
+    const gen = generationRef.current;
+    loadAbortRef.current?.abort();
+    const controller = new AbortController();
+    loadAbortRef.current = controller;
+    let timedOut = false;
+    const timer = window.setTimeout(() => {
+      timedOut = true;
+      controller.abort();
+    }, FETCH_TIMEOUT_MS);
+
     try {
       let data: Page;
       const hit = prefetchRef.current;
-      if (hit && hit.offset === offset) {
+      if (
+        hit &&
+        hit.category === categoryKey &&
+        hit.source === source &&
+        hit.offset === offset
+      ) {
         data = hit.data;
         prefetchRef.current = null;
       } else {
-        const res = await fetch(buildUrl(offset), {
-          signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
+        const res = await fetch(buildUrl(offset, source), {
+          signal: controller.signal,
         });
         if (!res.ok) {
           const body = await res.json().catch(() => ({}));
@@ -138,19 +203,33 @@ export default function InfiniteGalleries({
         }
         data = await res.json();
       }
-      const next = applyPage(data, offset);
-      void prefetchNext(next);
+      if (gen !== generationRef.current) return;
+      const { next, nextSource } = applyPage(data, offset, source);
+      void prefetchNext(next, nextSource);
     } catch (e) {
-      if (isTimeoutError(e)) {
+      if (gen !== generationRef.current) return;
+      if (controller.signal.aborted && !timedOut) return;
+      if (timedOut || isTimeoutError(e)) {
         setError("加载超时，请重试");
       } else {
         setError(e instanceof Error ? e.message : "加载失败");
       }
     } finally {
-      setLoading(false);
-      loadingRef.current = false;
+      window.clearTimeout(timer);
+      if (gen === generationRef.current) {
+        setLoading(false);
+        loadingRef.current = false;
+      }
     }
-  }, [offset, hasMore, buildUrl, applyPage, prefetchNext]);
+  }, [
+    applyPage,
+    buildUrl,
+    categoryKey,
+    hasMore,
+    offset,
+    prefetchNext,
+    source,
+  ]);
 
   const resumeAfterEmptyStop = useCallback(() => {
     consecutiveEmptyRef.current = 0;
@@ -161,8 +240,8 @@ export default function InfiniteGalleries({
   }, [loadMore]);
 
   useEffect(() => {
-    if (hasMore) void prefetchNext(offset);
-  }, [offset, hasMore, prefetchNext]);
+    if (hasMore) void prefetchNext(offset, source);
+  }, [offset, source, hasMore, prefetchNext]);
 
   useEffect(() => {
     const el = sentinelRef.current;
@@ -200,7 +279,14 @@ export default function InfiniteGalleries({
   }, [loadMore, hasMore]);
 
   useEffect(() => {
+    generationRef.current += 1;
+    loadAbortRef.current?.abort();
+    prefetchAbortRef.current?.abort();
+    loadingRef.current = false;
+    prefetchingRef.current = false;
+    setLoading(false);
     setItems(initial.items);
+    setSource(initial.source ?? "index");
     setOffset(initial.next_offset ?? initial.offset + initial.items.length);
     setHasMore(initial.has_next ?? true);
     setError(null);
@@ -208,6 +294,14 @@ export default function InfiniteGalleries({
     consecutiveEmptyRef.current = 0;
     prefetchRef.current = null;
   }, [initial, category]);
+
+  useEffect(() => {
+    return () => {
+      generationRef.current += 1;
+      loadAbortRef.current?.abort();
+      prefetchAbortRef.current?.abort();
+    };
+  }, []);
 
   return (
     <div>

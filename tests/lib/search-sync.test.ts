@@ -411,4 +411,81 @@ describe("syncGalleries", () => {
       })
     ).rejects.toThrow("INVALID_UPSTREAM_GALLERY_PAGE");
   });
+
+  it("persists periodic mid-run checkpoints during long full syncs and exits cleanly if upstream total shrinks", async () => {
+    const dataset: GalleryListItem[] = Array.from({ length: 10 }, (_, idx) =>
+      makeGallery(2009 - idx)
+    );
+    const { db, cursorStore } = createFakeDb();
+    let checkpointWrites = 0;
+
+    const origQuery = db.query.bind(db);
+    const wrappedDb: DbClient = {
+      query: async (sql: string, params?: unknown[]) => {
+        if (
+          /INSERT\s+INTO\s+sync_state/i.test(sql) &&
+          typeof params?.[1] === "string" &&
+          /"checkpoint":\{/.test(params[1])
+        ) {
+          checkpointWrites += 1;
+        }
+        return origQuery(sql, params);
+      },
+    };
+
+    const fullResult = await syncGalleries(wrappedDb, {
+      mode: "full",
+      batchSize: 2,
+      minDelayMs: 0,
+      checkpointEveryPages: 2,
+      fetchJson: vi.fn(async (path: string) => {
+        const url = new URL(path, "https://veil.ortlinde.com");
+        const limit = Number(url.searchParams.get("limit") ?? "100");
+        const offset = Number(url.searchParams.get("offset") ?? "0");
+        return {
+          items: dataset.slice(offset, offset + limit),
+          total: dataset.length,
+          offset,
+          limit,
+        };
+      }),
+    });
+
+    expect(fullResult.stoppedEarly).toBe(false);
+    expect(checkpointWrites).toBeGreaterThanOrEqual(2);
+    expect(
+      (cursorStore.get("galleries_cursor") as Record<string, unknown>).checkpoint
+    ).toBeNull();
+
+    // Shrinking upstream total during dense-tail binary probe must never infinite-loop
+    const { db: shrinkDb } = createFakeDb();
+    let probeCalls = 0;
+    const shrinkResult = await syncGalleries(shrinkDb, {
+      mode: "full",
+      batchSize: 2,
+      minDelayMs: 0,
+      fetchJson: vi.fn(async (path: string) => {
+        probeCalls += 1;
+        const url = new URL(path, "https://veil.ortlinde.com");
+        const offset = Number(url.searchParams.get("offset") ?? "0");
+        if (probeCalls === 1) {
+          return {
+            items: [makeGallery(999, { uploaded_images: 0, cover: null })],
+            total: 10,
+            offset: 0,
+            limit: 1,
+          };
+        }
+        return {
+          items: [],
+          total: 0,
+          offset,
+          limit: 2,
+        };
+      }),
+    });
+
+    expect(shrinkResult.stoppedEarly).toBe(false);
+    expect(probeCalls).toBeLessThan(10);
+  });
 });

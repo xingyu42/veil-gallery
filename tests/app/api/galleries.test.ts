@@ -231,4 +231,49 @@ describe("GET /api/galleries", () => {
     expect(mocks.resolveGalleryBoundary).not.toHaveBeenCalled();
     expect(mocks.getGalleries).not.toHaveBeenCalled();
   });
+
+  it("resets pagination from dense-tail boundary when switching from index to upstream mid-scroll", async () => {
+    mocks.getDb.mockReturnValue({
+      query: vi.fn().mockRejectedValue(new Error("neon outage")),
+    });
+    mocks.resolveGalleryBoundary.mockResolvedValue({
+      status: "ready",
+      offset: 80000,
+      total: 100000,
+      denseCount: 20000,
+      checkedAt: Date.now(),
+      source: "binary",
+    });
+    mocks.getGalleries.mockResolvedValue(makeUpstreamPage([], 80000));
+
+    const res = await GET(makeRequest("limit=12&offset=12&source=index"));
+
+    expect(res.status).toBe(200);
+    expect(res.headers.get("Cache-Control")).toBe("no-store");
+    expect(mocks.resolveGalleryBoundary).toHaveBeenCalledTimes(1);
+    expect(mocks.getGalleries).toHaveBeenCalledWith(12, 80000);
+    const body = await res.json();
+    expect(body.source).toBe("upstream");
+    expect(body.reset).toBe(true);
+  });
+
+  it("resets pagination from index offset 0 when switching from upstream to index mid-scroll", async () => {
+    const query = vi.fn(async (sql: string) => {
+      if (/COUNT\(\*\)\s+OVER\(\)/i.test(sql)) {
+        return [makeDbRow(101, { total_count: 50 })];
+      }
+      return [];
+    });
+    mocks.getDb.mockReturnValue({ query });
+
+    const res = await GET(makeRequest("limit=12&offset=80012&source=upstream"));
+
+    expect(res.status).toBe(200);
+    expect(res.headers.get("Cache-Control")).toBe("no-store");
+    const body = await res.json();
+    expect(body.source).toBe("index");
+    expect(body.reset).toBe(true);
+    expect(body.offset).toBe(0);
+    expect(body.next_offset).toBe(1);
+  });
 });

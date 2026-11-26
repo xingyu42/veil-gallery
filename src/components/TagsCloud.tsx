@@ -97,12 +97,16 @@ export default function TagsCloud({
       syncBrowserUrl(qVal, sortVal, pageNum);
       lastFetchedQuerySortRef.current = `${qVal}::${sortVal}`;
 
+      let timedOut = false;
+      const timer = setTimeout(() => {
+        timedOut = true;
+        controller.abort();
+      }, FETCH_TIMEOUT_MS);
+
       try {
-        const timer = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
         const res = await fetch(buildApiUrl(qVal, sortVal, pageNum), {
           signal: controller.signal,
         });
-        clearTimeout(timer);
 
         const body = await res.json().catch(() => ({}));
         if (!res.ok) {
@@ -126,11 +130,16 @@ export default function TagsCloud({
           window.scrollTo({ top: 0, behavior: "smooth" });
         }
       } catch (err) {
-        if (err instanceof Error && err.name === "AbortError") return;
+        if (controller.signal.aborted && !timedOut) return;
         setError(
-          err instanceof Error ? err.message : "标签索引暂不可用，请稍后再试"
+          timedOut
+            ? "标签加载超时，请稍后重试"
+            : err instanceof Error
+              ? err.message
+              : "标签索引暂不可用，请稍后再试"
         );
       } finally {
+        clearTimeout(timer);
         if (abortRef.current === controller) {
           setLoading(false);
         }

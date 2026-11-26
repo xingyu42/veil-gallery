@@ -56,6 +56,8 @@ interface EnrichmentPayload {
   tags: string[];
   releaseTime: string | null;
   authoritativeSummary: boolean;
+  authoritativeUploadedImages: boolean;
+  markEnriched: boolean;
 }
 
 async function executeEnrichmentUpsert(
@@ -65,6 +67,14 @@ async function executeEnrichmentUpsert(
   const searchTitle = normalizeSearchTitle(payload.title);
   const cleanedTags = cleanGalleryTags(payload.tags, payload.title);
   const searchTags = normalizeSearchTags(cleanedTags, searchTitle);
+
+  const uploadedUpdateExpr = payload.authoritativeUploadedImages
+    ? "GREATEST(galleries.uploaded_images, EXCLUDED.uploaded_images)"
+    : "galleries.uploaded_images";
+  const enrichedAtExpr = payload.markEnriched ? "NOW()" : "NULL";
+  const enrichedAtConflictExpr = payload.markEnriched
+    ? "NOW()"
+    : "galleries.enriched_at";
 
   const onConflictSet = payload.authoritativeSummary
     ? `title = EXCLUDED.title,
@@ -85,14 +95,14 @@ async function executeEnrichmentUpsert(
        model_name_cn = COALESCE(EXCLUDED.model_name_cn, galleries.model_name_cn),
        tags = EXCLUDED.tags,
        release_time = COALESCE(EXCLUDED.release_time, galleries.release_time),
-       enriched_at = NOW()`
+       enriched_at = ${enrichedAtConflictExpr}`
     : `title = COALESCE(NULLIF(EXCLUDED.title, ''), galleries.title),
        search_title = CASE WHEN NULLIF(EXCLUDED.title, '') IS NOT NULL THEN EXCLUDED.search_title ELSE galleries.search_title END,
        search_tags = CASE WHEN cardinality(EXCLUDED.tags) > 0 THEN EXCLUDED.search_tags ELSE galleries.search_tags END,
        series_number = COALESCE(galleries.series_number, EXCLUDED.series_number),
        category = COALESCE(EXCLUDED.category, galleries.category),
        image_count = GREATEST(galleries.image_count, EXCLUDED.image_count),
-       uploaded_images = GREATEST(galleries.uploaded_images, EXCLUDED.uploaded_images),
+       uploaded_images = ${uploadedUpdateExpr},
        cover_image_id = COALESCE(galleries.cover_image_id, EXCLUDED.cover_image_id),
        cover_width = COALESCE(galleries.cover_width, EXCLUDED.cover_width),
        cover_height = COALESCE(galleries.cover_height, EXCLUDED.cover_height),
@@ -102,7 +112,7 @@ async function executeEnrichmentUpsert(
        model_name_cn = COALESCE(EXCLUDED.model_name_cn, galleries.model_name_cn),
        tags = CASE WHEN cardinality(EXCLUDED.tags) > 0 THEN EXCLUDED.tags ELSE galleries.tags END,
        release_time = COALESCE(EXCLUDED.release_time, galleries.release_time),
-       enriched_at = NOW()`;
+       enriched_at = ${enrichedAtConflictExpr}`;
 
   try {
     await db.query(
@@ -118,7 +128,7 @@ async function executeEnrichmentUpsert(
          $7, $8, $9,
          $10, $11, $12, $13, $14,
          $15::timestamptz, $16, $17, $18::text[], $19::timestamptz,
-         NOW(), NOW()
+         NOW(), ${enrichedAtExpr}
        )
        ON CONFLICT (id) DO UPDATE SET
          ${onConflictSet}`,
@@ -197,6 +207,8 @@ export async function upsertGalleryEnrichmentFromDetail(
     tags: Array.isArray(gallery.tags) ? gallery.tags : [],
     releaseTime: cleanOptionalText(gallery.release_time),
     authoritativeSummary: true,
+    authoritativeUploadedImages: true,
+    markEnriched: true,
   });
 }
 
@@ -226,15 +238,30 @@ export async function upsertGalleryEnrichmentFromImageMeta(
     return false;
   }
 
+  const title = gallery.title.trim();
   const usedMetaImageAsCover = explicitCoverId === null;
-  const uploadedImages = Math.max(
-    1,
-    gallery.uploaded_images ?? gallery.image_count ?? 1
+  const hasExplicitUploaded =
+    typeof gallery.uploaded_images === "number" &&
+    Number.isFinite(gallery.uploaded_images) &&
+    gallery.uploaded_images > 0;
+  const uploadedImages = hasExplicitUploaded ? gallery.uploaded_images! : 1;
+
+  const modelName = cleanOptionalText(meta.model_name ?? gallery.model_name);
+  const modelNameCn = cleanOptionalText(
+    meta.model_name_cn ?? gallery.model_name_cn
+  );
+  const releaseTime = cleanOptionalText(
+    meta.release_time ?? gallery.release_time
+  );
+  const rawTags = Array.isArray(meta.tags) ? meta.tags : [];
+  const cleanedTags = cleanGalleryTags(rawTags, title);
+  const markEnriched = Boolean(
+    modelName || modelNameCn || cleanedTags.length > 0 || releaseTime
   );
 
   return executeEnrichmentUpsert(db, {
     id: gallery.id,
-    title: gallery.title.trim(),
+    title,
     seriesNumber: cleanOptionalText(gallery.series_number),
     category: cleanOptionalText(gallery.category),
     imageCount: Math.max(uploadedImages, gallery.image_count ?? uploadedImages),
@@ -251,11 +278,13 @@ export async function upsertGalleryEnrichmentFromImageMeta(
       (usedMetaImageAsCover ? (meta.orientation ?? null) : null),
     coverFileName: gallery.cover?.file_name ?? null,
     updatedAt: gallery.updated_at || new Date().toISOString(),
-    modelName: cleanOptionalText(meta.model_name ?? gallery.model_name),
-    modelNameCn: cleanOptionalText(meta.model_name_cn ?? gallery.model_name_cn),
-    tags: Array.isArray(meta.tags) ? meta.tags : [],
-    releaseTime: cleanOptionalText(meta.release_time ?? gallery.release_time),
+    modelName,
+    modelNameCn,
+    tags: rawTags,
+    releaseTime,
     authoritativeSummary: false,
+    authoritativeUploadedImages: hasExplicitUploaded,
+    markEnriched,
   });
 }
 

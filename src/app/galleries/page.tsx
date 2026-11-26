@@ -9,6 +9,7 @@ import {
   getSearchCategories,
 } from "@/lib/search-categories";
 import { searchGalleries } from "@/lib/search-galleries";
+import { firstQueryParam } from "@/lib/search-sql";
 import { resolveGalleryBoundaryOffset } from "@/lib/start-offset";
 import type { CategoryItem, GalleryListItem, Paginated } from "@/lib/types";
 import { describeUpstreamError, getErrorMessage } from "@/lib/upstream-error";
@@ -17,12 +18,12 @@ export const dynamic = "force-dynamic";
 export const maxDuration = 180;
 
 interface Props {
-  searchParams: Promise<{ category?: string }>;
+  searchParams: Promise<{ category?: string | string[] }>;
 }
 
 export default async function GalleriesPage({ searchParams }: Props) {
   const params = await searchParams;
-  const category = params.category?.trim() || "";
+  const category = firstQueryParam(params.category);
 
   let data: (Paginated<GalleryListItem> & { next_offset?: number }) | null =
     null;
@@ -43,7 +44,7 @@ export default async function GalleriesPage({ searchParams }: Props) {
         }),
         getSearchCategories(db),
       ]);
-      data = indexPage;
+      data = { ...indexPage, source: "index" };
       categories = indexCategories;
       usingIndex = true;
     } catch (e) {
@@ -60,12 +61,18 @@ export default async function GalleriesPage({ searchParams }: Props) {
       error = CATEGORY_FILTER_UNAVAILABLE_MESSAGE;
     } else {
       try {
-        data = await getGalleries(12, await resolveGalleryBoundaryOffset());
+        const upstreamData = await getGalleries(
+          12,
+          await resolveGalleryBoundaryOffset()
+        );
+        data = { ...upstreamData, source: "upstream" };
       } catch (e) {
         error = getErrorMessage(e, "加载失败");
       }
     }
   }
+
+  const listKey = `${category || "__all__"}:${usingIndex ? "index" : "upstream"}`;
 
   return (
     <div className="mx-auto max-w-7xl px-4 py-8 sm:px-6 sm:py-12">
@@ -108,6 +115,7 @@ export default async function GalleriesPage({ searchParams }: Props) {
 
       {data && (data.items.length > 0 || data.has_next) ? (
         <InfiniteGalleries
+          key={listKey}
           initial={data}
           category={category || undefined}
           pageSize={12}

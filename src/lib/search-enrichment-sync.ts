@@ -66,13 +66,15 @@ async function markEnrichedOnNotFound(
   try {
     await db.query(
       `UPDATE galleries
-       SET enriched_at = NOW()
-       WHERE id = $1 AND enriched_at IS NULL`,
+       SET uploaded_images = 0,
+           status = 'not_found',
+           enriched_at = NOW()
+       WHERE id = $1`,
       [galleryId]
     );
   } catch (error) {
     console.warn(
-      `[sync:enrichment] Failed to mark enriched_at for 404 gallery ${galleryId}:`,
+      `[sync:enrichment] Failed to mark 404 gallery ${galleryId} non-displayable:`,
       error
     );
   }

@@ -78,3 +78,12 @@ export function validatePagingParams(
 
   return { ok: true, limit, offset };
 }
+
+/**
+ * Normalize a Next.js App Router query param (`string | string[] | undefined`)
+ * by returning the trimmed first value (never throws on duplicate params).
+ */
+export function firstQueryParam(value: string | string[] | undefined): string {
+  if (Array.isArray(value)) return value[0]?.trim() ?? "";
+  return typeof value === "string" ? value.trim() : "";
+}
