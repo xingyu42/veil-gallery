@@ -2,10 +2,9 @@ import type { Metadata } from "next";
 import TagsCloud from "@/components/TagsCloud";
 import { getDb } from "@/lib/db";
 import { sanitizeDbErrorMessage } from "@/lib/db-error";
-import { withSearchCache } from "@/lib/search-cache";
 import { firstQueryParam } from "@/lib/search-sql";
 import {
-  searchTags,
+  loadCachedTagPage,
   TAGS_UNAVAILABLE_MESSAGE,
   type SearchTagsResult,
   type TagSort,
@@ -51,17 +50,12 @@ export default async function TagsPage({ searchParams }: Props) {
     initialError = TAGS_UNAVAILABLE_MESSAGE;
   } else {
     try {
-      initialData = await withSearchCache(
-        ["tags-ssr", q, sort, String(page)],
-        300,
-        () =>
-          searchTags(db, {
-            q,
-            sort,
-            limit: PAGE_SIZE,
-            offset,
-          })
-      );
+      initialData = await loadCachedTagPage(db, "tags-ssr", {
+        q,
+        sort,
+        limit: PAGE_SIZE,
+        offset,
+      });
     } catch (error) {
       console.error(
         "[tags/page] Initial query failed:",

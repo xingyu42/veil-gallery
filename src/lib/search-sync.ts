@@ -45,6 +45,7 @@ export interface GalleriesSyncCursor {
   startOffset: number;
   maxSyncedId: number | null;
   denseBoundaryId?: number | null;
+  headMaxId?: number | null;
   lastFullSyncAt?: string;
   lastIncrementalSyncAt?: string;
   checkpoint?: GalleriesSyncCheckpoint | null;
@@ -364,7 +365,25 @@ async function upsertGalleryBatch(
          THEN NULL
          ELSE galleries.enriched_at
        END,
-       synced_at = NOW()`,
+       synced_at = NOW()
+     WHERE EXCLUDED.updated_at > galleries.updated_at
+        OR (
+          EXCLUDED.updated_at = galleries.updated_at
+          AND (
+            galleries.title IS DISTINCT FROM EXCLUDED.title
+            OR galleries.search_title IS DISTINCT FROM EXCLUDED.search_title
+            OR galleries.series_number IS DISTINCT FROM EXCLUDED.series_number
+            OR galleries.category IS DISTINCT FROM EXCLUDED.category
+            OR galleries.image_count IS DISTINCT FROM EXCLUDED.image_count
+            OR galleries.uploaded_images IS DISTINCT FROM EXCLUDED.uploaded_images
+            OR galleries.status IS DISTINCT FROM EXCLUDED.status
+            OR galleries.cover_image_id IS DISTINCT FROM EXCLUDED.cover_image_id
+            OR galleries.cover_width IS DISTINCT FROM EXCLUDED.cover_width
+            OR galleries.cover_height IS DISTINCT FROM EXCLUDED.cover_height
+            OR galleries.cover_orientation IS DISTINCT FROM EXCLUDED.cover_orientation
+            OR galleries.cover_file_name IS DISTINCT FROM EXCLUDED.cover_file_name
+          )
+        )`,
     [
       ids,
       titles,
@@ -486,6 +505,7 @@ export async function syncGalleries(
   }
 
   let total = head.total;
+  const initialHeadId = head.items[0]?.id ?? null;
   if (total === 0) {
     return {
       mode: effectiveMode,
@@ -517,6 +537,8 @@ export async function syncGalleries(
     activeCheckpoint?.denseTailFirstMaxId ?? null;
   let prefixTailBoundaryMinId: number | null =
     activeCheckpoint?.prefixTailBoundaryMinId ?? null;
+  let observedHeadMaxId: number | null = initialHeadId;
+  let headScanCompleted = true;
 
   if (activeCheckpoint) {
     resumeDelta = total - activeCheckpoint.total;
@@ -738,26 +760,140 @@ export async function syncGalleries(
       }
 
       const probedNonDisplayableList: GalleryListItem[] = [];
-      const probedPreTailDisplayable: GalleryListItem[] = [];
-      for (const { offset: probedOffset, item } of probedEntries.values()) {
+      for (const { item } of probedEntries.values()) {
         if (!isDisplayableGallery(item)) {
           probedNonDisplayableList.push(item);
-        } else if (probedOffset < startOffset) {
-          // Upsert isolated displayable items discovered strictly before the dense tail
-          // (so incremental sync never misses completed head items, without altering denseBoundaryId).
-          probedPreTailDisplayable.push(item);
         }
       }
       if (probedNonDisplayableList.length > 0) {
         await markNonDisplayableExisting(db, probedNonDisplayableList);
       }
-      if (probedPreTailDisplayable.length > 0) {
-        await upsertGalleryBatch(db, probedPreTailDisplayable);
-        upsertedCount += probedPreTailDisplayable.length;
-        for (const item of probedPreTailDisplayable) {
-          seenIds.add(item.id);
-          if (maxSyncedId === null || item.id > maxSyncedId) {
-            maxSyncedId = item.id;
+
+      // In incremental mode, contiguously scan any new head prefix down to the previously
+      // recorded head ID (never relying only on sparse locate probes), while keeping denseBoundaryId
+      // anchored at the dense tail.
+      const previousHeadId = existingCursor?.headMaxId ?? null;
+      const shouldScanIncrementalHead =
+        effectiveMode === "incremental" &&
+        startOffset > 0 &&
+        (previousHeadId === null ||
+          (initialHeadId !== null && initialHeadId > previousHeadId));
+
+      if (shouldScanIncrementalHead) {
+        headScanCompleted = false;
+        let headScanOffset = 0;
+        let headPrevTotal = total;
+        let headScanRewinds = 0;
+        const headScanSeenIds = new Set<number>();
+        let headScanMinId: number | null = null;
+        let headScanMaxId: number | null = null;
+        while (headScanOffset < startOffset) {
+          if (hasTimeBudgetElapsed()) {
+            console.warn(
+              `[sync:galleries] Pausing during incremental head scan at offset ${headScanOffset} (time budget ${maxDurationMs}ms reached).`
+            );
+            return {
+              mode: effectiveMode,
+              total,
+              startOffset,
+              pagesFetched,
+              upsertedCount,
+              skippedCount,
+              maxSyncedId,
+              nextOffset: Math.min(startOffset, total),
+              stoppedEarly: true,
+              stoppedReason: "time_budget",
+            };
+          }
+          const chunkLimit = Math.min(batchSize, startOffset - headScanOffset);
+          const headPage = await fetchWindow(headScanOffset, chunkLimit);
+          const headDelta = headPage.total - headPrevTotal;
+          headPrevTotal = headPage.total;
+          total = headPage.total;
+          if (headDelta > 0) {
+            startOffset = Math.min(total, startOffset + headDelta);
+          } else if (headDelta < 0 && headScanOffset > 0 && headScanRewinds < 10) {
+            headScanRewinds += 1;
+            headScanOffset = Math.max(0, headScanOffset + headDelta);
+            continue;
+          }
+          if (headPage.items.length === 0) {
+            break;
+          }
+          let minInHeadPage: number | null = null;
+          const headDisplayable: GalleryListItem[] = [];
+          const headNonDisplayable: GalleryListItem[] = [];
+          for (const item of headPage.items) {
+            headScanSeenIds.add(item.id);
+            if (headScanMinId === null || item.id < headScanMinId) {
+              headScanMinId = item.id;
+            }
+            if (headScanMaxId === null || item.id > headScanMaxId) {
+              headScanMaxId = item.id;
+            }
+            if (observedHeadMaxId === null || item.id > observedHeadMaxId) {
+              observedHeadMaxId = item.id;
+            }
+            if (minInHeadPage === null || item.id < minInHeadPage) {
+              minInHeadPage = item.id;
+            }
+            if (seenIds.has(item.id)) continue;
+            seenIds.add(item.id);
+            if (isDisplayableGallery(item)) {
+              headDisplayable.push(item);
+              if (maxSyncedId === null || item.id > maxSyncedId) {
+                maxSyncedId = item.id;
+              }
+            } else {
+              headNonDisplayable.push(item);
+            }
+          }
+          if (headDisplayable.length > 0) {
+            await upsertGalleryBatch(db, headDisplayable);
+            upsertedCount += headDisplayable.length;
+          }
+          if (headNonDisplayable.length > 0) {
+            await markNonDisplayableExisting(db, headNonDisplayable);
+          }
+          headScanOffset += headPage.items.length;
+          if (
+            headScanOffset >= startOffset ||
+            (previousHeadId !== null &&
+              minInHeadPage !== null &&
+              minInHeadPage <= previousHeadId)
+          ) {
+            headScanCompleted = true;
+            break;
+          }
+        }
+        if (
+          headScanCompleted &&
+          headScanMinId !== null &&
+          headScanMaxId !== null &&
+          headScanSeenIds.size > 0
+        ) {
+          await reconcileDeletedInRange(
+            db,
+            headScanMinId,
+            headScanMaxId,
+            headScanSeenIds
+          );
+        }
+      } else {
+        const probedPreTailDisplayable: GalleryListItem[] = [];
+        for (const { offset: probedOffset, item } of probedEntries.values()) {
+          if (isDisplayableGallery(item) && probedOffset < startOffset) {
+            probedPreTailDisplayable.push(item);
+          }
+        }
+        if (probedPreTailDisplayable.length > 0) {
+          await upsertGalleryBatch(db, probedPreTailDisplayable);
+          upsertedCount += probedPreTailDisplayable.length;
+          for (const item of probedPreTailDisplayable) {
+            seenIds.add(item.id);
+            if (maxSyncedId === null || item.id > maxSyncedId) {
+              maxSyncedId = item.id;
+            }
           }
         }
       }
@@ -948,7 +1084,10 @@ export async function syncGalleries(
       startOffset = Math.min(total, startOffset + totalDelta);
     }
     if (totalDelta !== 0) {
-      if (effectiveMode === "full" && pendingPrefixRanges.length > 0) {
+      if (
+        effectiveMode === "full" &&
+        (pendingPrefixRanges.length > 0 || (totalDelta > 0 && cursorOffset > 0))
+      ) {
         pendingPrefixRanges = widenPendingRanges(
           pendingPrefixRanges,
           totalDelta,
@@ -1354,9 +1493,74 @@ export async function syncGalleries(
   // (in both full baseline and incremental modes) without touching orphan rows outside it.
   await reconcileCurrentSegment();
 
+  // In incremental mode, if the previous denseBoundaryId (or items just above denseTailFirstMaxId)
+  // was deleted upstream, probe backwards across the old boundary to confirm and reconcile missing IDs.
+  if (
+    effectiveMode === "incremental" &&
+    previousMaxSyncedId !== null &&
+    (denseTailFirstMaxId === null || denseTailFirstMaxId < previousMaxSyncedId)
+  ) {
+    const bridgeSeen = new Set<number>();
+    if (denseTailFirstMaxId !== null) {
+      bridgeSeen.add(denseTailFirstMaxId);
+    }
+    let bridgeUpperId: number | null = denseTailFirstMaxId;
+    let bridgeCursor = Math.max(0, startOffset);
+    let bridgeSteps = 0;
+    let bridgeFetchFailed = false;
+    while (
+      bridgeCursor > 0 &&
+      bridgeSteps < 4 &&
+      (bridgeUpperId === null || bridgeUpperId < previousMaxSyncedId)
+    ) {
+      bridgeSteps += 1;
+      const prevOff = Math.max(0, bridgeCursor - batchSize);
+      const bridgeLimit = bridgeCursor - prevOff;
+      try {
+        const bridgePage = await fetchWindow(prevOff, bridgeLimit);
+        for (const item of bridgePage.items) {
+          bridgeSeen.add(item.id);
+          if (bridgeUpperId === null || item.id > bridgeUpperId) {
+            bridgeUpperId = item.id;
+          }
+        }
+        if (bridgePage.items.length === 0) break;
+      } catch {
+        bridgeFetchFailed = true;
+        break;
+      }
+      bridgeCursor = prevOff;
+    }
+    const reconcileLower = denseTailFirstMaxId ?? previousMaxSyncedId;
+    const reconcileUpper = Math.max(
+      previousMaxSyncedId,
+      bridgeUpperId ?? previousMaxSyncedId
+    );
+    if (
+      !bridgeFetchFailed &&
+      (bridgeCursor === 0 ||
+        (bridgeUpperId !== null && bridgeUpperId >= previousMaxSyncedId)) &&
+      reconcileLower <= reconcileUpper
+    ) {
+      await reconcileDeletedInRange(
+        db,
+        reconcileLower,
+        reconcileUpper,
+        bridgeSeen
+      );
+    }
+  }
+
   const resolvedDenseStart = denseStartOffset ?? startOffset;
   const resolvedDenseBoundaryId =
     denseBoundaryId ?? existingCursor?.denseBoundaryId ?? maxSyncedId;
+  const candidateHeadMaxId =
+    observedHeadMaxId !== null && existingCursor?.headMaxId != null
+      ? Math.max(observedHeadMaxId, existingCursor.headMaxId)
+      : (observedHeadMaxId ?? existingCursor?.headMaxId ?? null);
+  const resolvedHeadMaxId = headScanCompleted
+    ? candidateHeadMaxId
+    : (existingCursor?.headMaxId ?? null);
   const nowIso = new Date().toISOString();
   await upsertSyncState(db, CURSOR_KEY, {
     total,
@@ -1364,6 +1568,7 @@ export async function syncGalleries(
     startOffset: resolvedDenseStart,
     maxSyncedId,
     denseBoundaryId: resolvedDenseBoundaryId,
+    headMaxId: resolvedHeadMaxId,
     lastFullSyncAt:
       effectiveMode === "full" ? nowIso : existingCursor?.lastFullSyncAt,
     lastIncrementalSyncAt: nowIso,

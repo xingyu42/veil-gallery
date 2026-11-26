@@ -416,5 +416,19 @@ describe("search-enrichment", () => {
     expect(queries[0]!.sql).toMatch(
       /enriched_at\s*=\s*CASE\s+WHEN\s+updated_at\s+IS\s+NULL\s+OR\s+\$11::timestamptz\s+IS\s+NULL\s+OR\s+\$11::timestamptz\s*>=\s*updated_at\s+THEN\s+NOW\(\)\s+ELSE\s+enriched_at\s+END/i
     );
+
+    // Detail omitting updated_at must NOT stamp fake NOW() as updated_at or advance/revive display state
+    queries.length = 0;
+    await upsertGalleryEnrichmentFromDetail(
+      makeDetail({ id: 93, updated_at: undefined }),
+      db
+    );
+    expect(queries).toHaveLength(1);
+    expect(queries[0]!.params[14]).toBe("1970-01-01T00:00:00.000Z");
+    expect(queries[0]!.sql).toMatch(/updated_at\s*=\s*galleries\.updated_at/i);
+    expect(queries[0]!.sql).not.toMatch(/GREATEST\(\s*galleries\.updated_at/i);
+    expect(queries[0]!.sql).toMatch(
+      /WHEN\s+FALSE\s+THEN\s+EXCLUDED\.title/i
+    );
   });
 });

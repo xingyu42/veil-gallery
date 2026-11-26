@@ -71,6 +71,7 @@ const CREATE_TRGM_INDEXES_SQL = [
   `CREATE INDEX IF NOT EXISTS galleries_search_tags_trgm_idx ON galleries USING GIN (search_tags gin_trgm_ops)`,
   `CREATE INDEX IF NOT EXISTS galleries_model_name_trgm_idx ON galleries USING GIN (model_name gin_trgm_ops)`,
   `CREATE INDEX IF NOT EXISTS galleries_model_name_cn_trgm_idx ON galleries USING GIN (model_name_cn gin_trgm_ops)`,
+  `CREATE INDEX IF NOT EXISTS galleries_series_number_trgm_idx ON galleries USING GIN (series_number gin_trgm_ops)`,
   `CREATE INDEX IF NOT EXISTS galleries_category_trgm_idx ON galleries USING GIN (category gin_trgm_ops)`,
   `CREATE INDEX IF NOT EXISTS tags_name_trgm_idx ON tags USING GIN (name gin_trgm_ops)`,
   `CREATE INDEX IF NOT EXISTS tags_normalized_name_trgm_idx ON tags USING GIN (normalized_name gin_trgm_ops)`,
@@ -86,6 +87,7 @@ USING paradedb (
   (search_tags::pdb.chinese_compatible('chinese_convert=t2s')),
   (model_name::pdb.chinese_compatible('chinese_convert=t2s')),
   (model_name_cn::pdb.chinese_compatible('chinese_convert=t2s')),
+  (series_number::pdb.chinese_compatible('chinese_convert=t2s')),
   (category::pdb.chinese_compatible('chinese_convert=t2s'))
 );
 `;
@@ -134,6 +136,19 @@ export async function ensureSearchSchema(
   let hasPgSearch = false;
   try {
     await db.query(`CREATE EXTENSION IF NOT EXISTS pg_search`);
+    const existingBm25 = await db
+      .query(
+        `SELECT pg_get_indexdef('galleries_bm25_idx'::regclass) AS def`,
+        []
+      )
+      .catch(() => []);
+    if (
+      existingBm25.length > 0 &&
+      typeof existingBm25[0]?.def === "string" &&
+      !/series_number/i.test(existingBm25[0].def)
+    ) {
+      await db.query(`DROP INDEX IF EXISTS galleries_bm25_idx`);
+    }
     await db.query(CREATE_BM25_INDEX_SQL);
     await db.query(CREATE_TAGS_BM25_INDEX_SQL);
     hasPgSearch = true;

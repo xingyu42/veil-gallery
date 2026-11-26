@@ -75,6 +75,7 @@ export interface SearchTagsParams {
   sort?: TagSort;
   limit?: number;
   offset?: number;
+  skipUnfilteredCount?: boolean;
 }
 
 export interface SearchTagsResult extends Paginated<TagItem> {
@@ -529,6 +530,52 @@ async function executeRankedTagSearch(
   return queryPagedTagRows(db, whereClause, orderBy, params, limit, offset);
 }
 
+export async function getCachedUnfilteredTagsTotal(
+  db: DbClient
+): Promise<number> {
+  return withSearchCache(["tags", "unfiltered-total"], 300, async () => {
+    const countRows = await db.query(
+      `SELECT COUNT(*)::int AS total_count FROM tags`,
+      []
+    );
+    return Number(countRows[0]?.total_count ?? 0);
+  });
+}
+
+/**
+ * Load paginated tag results via Next.js Data Cache with unfiltered total count
+ * fetched independently at the same cache level (no nested `unstable_cache`).
+ */
+export async function loadCachedTagPage(
+  db: DbClient,
+  cacheScope: string,
+  params: { q: string; sort: TagSort; limit: number; offset: number }
+): Promise<SearchTagsResult> {
+  const trimmedQ = params.q.trim();
+  if (!trimmedQ) {
+    const pagePromise = withSearchCache(
+      [cacheScope, "", params.sort, String(params.limit), String(params.offset)],
+      300,
+      () => searchTags(db, { ...params, q: "", skipUnfilteredCount: true })
+    );
+    const totalPromise = getCachedUnfilteredTagsTotal(db);
+    const [page, cachedTotal] = await Promise.all([pagePromise, totalPromise]);
+    const total = page.total >= 0 ? page.total : cachedTotal;
+    const nextOffset = params.offset + page.items.length;
+    return {
+      ...page,
+      total,
+      has_next: nextOffset < total,
+    };
+  }
+
+  return withSearchCache(
+    [cacheScope, trimmedQ, params.sort, String(params.limit), String(params.offset)],
+    300,
+    () => searchTags(db, params)
+  );
+}
+
 /**
  * Search and paginate the full synced `tags` directory in Neon Postgres.
  * Ranks matches by `exact > prefix > substring/FTS > gallery_count DESC`
@@ -561,13 +608,9 @@ export async function searchTags(
         ? 0
         : items.length > 0 && items.length < limit
           ? offset + items.length
-          : await withSearchCache(["tags", "unfiltered-total"], 300, async () => {
-              const countRows = await db.query(
-                `SELECT COUNT(*)::int AS total_count FROM tags`,
-                []
-              );
-              return Number(countRows[0]?.total_count ?? 0);
-            });
+          : params.skipUnfilteredCount
+            ? -1
+            : await getCachedUnfilteredTagsTotal(db);
     const nextOffset = offset + items.length;
     return {
       items,
@@ -575,7 +618,7 @@ export async function searchTags(
       limit,
       offset,
       has_prev: offset > 0,
-      has_next: nextOffset < total,
+      has_next: total >= 0 && nextOffset < total,
       next_offset: nextOffset,
       sort,
       q: rawQuery,

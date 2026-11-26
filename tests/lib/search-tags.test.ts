@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import type { DbClient, DbRow } from "@/lib/db";
 import type { TagItem } from "@/lib/types";
 import { ensureSearchSchema } from "@/lib/search-schema";
-import { searchTags, syncTags } from "@/lib/search-tags";
+import { loadCachedTagPage, searchTags, syncTags } from "@/lib/search-tags";
 
 function makeTag(id: number, overrides: Partial<TagItem> = {}): TagItem {
   return {
@@ -56,6 +56,7 @@ describe("ensureSearchSchema (tags)", () => {
 
     const allSql = queries.map((q) => q.sql).join("\n");
     expect(allSql).toMatch(/CREATE\s+TABLE\s+IF\s+NOT\s+EXISTS\s+tags/i);
+    expect(allSql).toMatch(/series_number::pdb\.chinese_compatible/i);
     expect(allSql).toMatch(/tags_gallery_count_idx/i);
     expect(allSql).toMatch(/tags_name_trgm_idx/i);
     expect(allSql).toMatch(/tags_bm25_idx/i);
@@ -601,5 +602,31 @@ describe("searchTags", () => {
     );
 
     warnSpy.mockRestore();
+  });
+
+  it("loads unfiltered tag pages via top-level total count separation without COUNT(*) OVER()", async () => {
+    const executed: Array<{ sql: string; params: unknown[] }> = [];
+    const db: DbClient = {
+      async query(sql: string, params: unknown[] = []): Promise<DbRow[]> {
+        executed.push({ sql, params });
+        if (/SELECT\s+COUNT\(\*\)::int/i.test(sql)) {
+          return [{ total_count: 159277 }];
+        }
+        return [
+          { id: 1, name: "A", normalized_name: "a", gallery_count: 10 },
+          { id: 2, name: "B", normalized_name: "b", gallery_count: 9 },
+        ];
+      },
+    };
+    const res = await loadCachedTagPage(db, "tags-api", {
+      q: "",
+      sort: "popular",
+      limit: 2,
+      offset: 0,
+    });
+    expect(res.total).toBe(159277);
+    expect(res.has_next).toBe(true);
+    expect(executed[0]!.sql).not.toMatch(/COUNT\(\*\)\s+OVER/i);
+    expect(executed.some((q) => /SELECT\s+COUNT\(\*\)::int/i.test(q.sql))).toBe(true);
   });
 });

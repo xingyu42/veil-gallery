@@ -7,6 +7,7 @@ import TagPill from "@/components/TagPill";
 import {
   cleanGalleryTags,
   scheduleGalleryEnrichment,
+  updateExistingEnrichmentFromDetail,
   upsertGalleryEnrichmentFromDetail,
 } from "@/lib/search-enrichment";
 import type { GalleryDetail } from "@/lib/types";
@@ -63,9 +64,19 @@ export default async function GalleryPage({ params }: Props) {
 
   if (gallery) {
     const loadedGallery = gallery;
-    scheduleGalleryEnrichment(() =>
-      upsertGalleryEnrichmentFromDetail(loadedGallery)
-    );
+    scheduleGalleryEnrichment(async () => {
+      const saved = await upsertGalleryEnrichmentFromDetail(loadedGallery);
+      if (
+        !saved &&
+        !(
+          typeof loadedGallery.uploaded_images === "number" &&
+          Number.isFinite(loadedGallery.uploaded_images) &&
+          loadedGallery.uploaded_images <= 0
+        )
+      ) {
+        await updateExistingEnrichmentFromDetail(loadedGallery);
+      }
+    });
   }
 
   const models = gallery ? getUniqueModels(gallery) : [];

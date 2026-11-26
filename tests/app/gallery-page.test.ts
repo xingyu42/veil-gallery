@@ -142,4 +142,29 @@ describe("GalleryPage (/gallery/[id])", () => {
     expect(html).toContain("源站接口限流");
     expect(m.after).not.toHaveBeenCalled();
   });
+
+  it("falls back to updateExistingEnrichmentFromDetail online when detail omits cover and uploaded_images", async () => {
+    const queries: Array<{ sql: string; params: unknown[] }> = [];
+    m.getDb.mockReturnValue({
+      query: vi.fn(async (sql: string, params: unknown[] = []) => {
+        queries.push({ sql, params });
+        return [];
+      }),
+    });
+    m.getGallery.mockResolvedValue(
+      makeGallery({
+        uploaded_images: undefined,
+        cover: null,
+        cover_image_id: undefined,
+        images: [],
+      })
+    );
+
+    await GalleryPage({ params: Promise.resolve({ id: "447" }) });
+    expect(m.after).toHaveBeenCalledTimes(1);
+    await (m.after.mock.calls[0]![0] as () => Promise<void>)();
+    expect(queries).toHaveLength(1);
+    expect(queries[0]!.sql).toMatch(/^UPDATE\s+galleries/i);
+    expect(queries[0]!.sql).toMatch(/WHERE\s+id\s*=\s*\$1\s+AND\s+uploaded_images\s*>\s*0\s+AND\s+cover_image_id\s+IS\s+NOT\s+NULL/i);
+  });
 });

@@ -418,6 +418,7 @@ function normalizedSqlText(colExpr: string): string {
 const NORMALIZED_CATEGORY_SQL = normalizedSqlText("category");
 const NORMALIZED_MODEL_NAME_SQL = normalizedSqlText("model_name");
 const NORMALIZED_MODEL_NAME_CN_SQL = normalizedSqlText("model_name_cn");
+const NORMALIZED_SERIES_NUMBER_SQL = normalizedSqlText("series_number");
 
 function splitNumericTokens(tokens: readonly string[]): {
   numericTokens: string[];
@@ -444,7 +445,7 @@ function appendPgSearchFuzzyNumericGuards(
     .map((num) => {
       params.push(num);
       const ref = `$${params.length}`;
-      return ` AND (search_title &&& ${ref} OR search_tags &&& ${ref})`;
+      return ` AND (search_title &&& ${ref} OR search_tags &&& ${ref} OR series_number &&& ${ref})`;
     })
     .join("");
 }
@@ -458,7 +459,7 @@ function appendTrgmFuzzyNumericGuards(
     .map((num) => {
       params.push(`% ${escapeLikePattern(num)} %`);
       const ref = `$${params.length}`;
-      return ` AND ((' ' || search_title || ' ') ILIKE ${ref} ESCAPE '\\' OR (' ' || search_tags || ' ') ILIKE ${ref} ESCAPE '\\')`;
+      return ` AND ((' ' || search_title || ' ') ILIKE ${ref} ESCAPE '\\' OR (' ' || search_tags || ' ') ILIKE ${ref} ESCAPE '\\' OR (series_number IS NOT NULL AND (' ' || ${NORMALIZED_SERIES_NUMBER_SQL} || ' ') ILIKE ${ref} ESCAPE '\\'))`;
     })
     .join("");
 }
@@ -473,6 +474,8 @@ function buildPgSearchDirectMatch(
     OR model_name_cn &&& ${queryParamRef}::pdb.boost(6)
     OR model_name ### ${queryParamRef}::pdb.boost(9)
     OR model_name &&& ${queryParamRef}::pdb.boost(5.5)
+    OR series_number ### ${queryParamRef}::pdb.boost(4.5)
+    OR series_number &&& ${queryParamRef}::pdb.boost(2.5)
     OR search_title ### ${queryParamRef}::pdb.boost(4)
     OR search_title &&& ${queryParamRef}::pdb.boost(2)
     OR search_tags ### ${queryParamRef}::pdb.boost(1.5)
@@ -489,7 +492,7 @@ function buildPgSearchDirectMatch(
     .map((token) => {
       params.push(token);
       const tRef = `$${params.length}`;
-      return `(search_title &&& ${tRef}::pdb.boost(0.8) OR search_tags &&& ${tRef}::pdb.boost(0.6) OR model_name &&& ${tRef}::pdb.boost(1) OR model_name_cn &&& ${tRef}::pdb.boost(1) OR category &&& ${tRef}::pdb.boost(0.4))`;
+      return `(search_title &&& ${tRef}::pdb.boost(0.8) OR series_number &&& ${tRef}::pdb.boost(1) OR search_tags &&& ${tRef}::pdb.boost(0.6) OR model_name &&& ${tRef}::pdb.boost(1) OR model_name_cn &&& ${tRef}::pdb.boost(1) OR category &&& ${tRef}::pdb.boost(0.4))`;
     })
     .join(" AND ");
 
@@ -774,11 +777,11 @@ async function searchWithPgSearch(
 }
 
 function buildIndexedColumnTokenMatch(paramRef: string): string {
-  return `(search_title ILIKE ${paramRef} ESCAPE '\\' OR search_tags ILIKE ${paramRef} ESCAPE '\\' OR (model_name IS NOT NULL AND model_name ILIKE ${paramRef} ESCAPE '\\') OR (model_name_cn IS NOT NULL AND model_name_cn ILIKE ${paramRef} ESCAPE '\\') OR (category IS NOT NULL AND category ILIKE ${paramRef} ESCAPE '\\'))`;
+  return `(search_title ILIKE ${paramRef} ESCAPE '\\' OR search_tags ILIKE ${paramRef} ESCAPE '\\' OR (series_number IS NOT NULL AND series_number ILIKE ${paramRef} ESCAPE '\\') OR (model_name IS NOT NULL AND model_name ILIKE ${paramRef} ESCAPE '\\') OR (model_name_cn IS NOT NULL AND model_name_cn ILIKE ${paramRef} ESCAPE '\\') OR (category IS NOT NULL AND category ILIKE ${paramRef} ESCAPE '\\'))`;
 }
 
 function buildIndexedNumericWordMatch(paramRef: string): string {
-  return `((' ' || search_title || ' ') ILIKE ${paramRef} ESCAPE '\\' OR (' ' || search_tags || ' ') ILIKE ${paramRef} ESCAPE '\\' OR (model_name IS NOT NULL AND (' ' || ${NORMALIZED_MODEL_NAME_SQL} || ' ') ILIKE ${paramRef} ESCAPE '\\') OR (model_name_cn IS NOT NULL AND (' ' || ${NORMALIZED_MODEL_NAME_CN_SQL} || ' ') ILIKE ${paramRef} ESCAPE '\\') OR (category IS NOT NULL AND (' ' || ${NORMALIZED_CATEGORY_SQL} || ' ') ILIKE ${paramRef} ESCAPE '\\'))`;
+  return `((' ' || search_title || ' ') ILIKE ${paramRef} ESCAPE '\\' OR (' ' || search_tags || ' ') ILIKE ${paramRef} ESCAPE '\\' OR (series_number IS NOT NULL AND (' ' || ${NORMALIZED_SERIES_NUMBER_SQL} || ' ') ILIKE ${paramRef} ESCAPE '\\') OR (model_name IS NOT NULL AND (' ' || ${NORMALIZED_MODEL_NAME_SQL} || ' ') ILIKE ${paramRef} ESCAPE '\\') OR (model_name_cn IS NOT NULL AND (' ' || ${NORMALIZED_MODEL_NAME_CN_SQL} || ' ') ILIKE ${paramRef} ESCAPE '\\') OR (category IS NOT NULL AND (' ' || ${NORMALIZED_CATEGORY_SQL} || ' ') ILIKE ${paramRef} ESCAPE '\\'))`;
 }
 
 function buildTrgmDirectWhere(

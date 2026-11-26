@@ -801,17 +801,19 @@ describe("GET /api/search", () => {
     expect(pgLatestFuzzy).toBeDefined();
     expect(pgLatestFuzzy!.params).toContain("vol");
     expect(pgLatestFuzzy!.params).toContain("447");
+    expect(pgLatestFuzzy!.sql).toMatch(/series_number\s+###/i);
     expect(pgLatestFuzzy!.sql).toMatch(
-      /\(\s*search_title\s+&&&\s+\$\d+\s+OR\s+search_tags\s+&&&\s+\$\d+\s*\)/i
+      /\(\s*search_title\s+&&&\s+\$\d+\s+OR\s+search_tags\s+&&&\s+\$\d+\s+OR\s+series_number\s+&&&\s+\$\d+\s*\)/i
     );
 
     // 3. Fallback pg_trgm mode:
-    // - numeric token in primary query (447 / Vol.447) uses word-boundary `% 447 %` instead of substring `%447%`
+    // - numeric token in primary query (447 / Vol.447) uses word-boundary `% 447 %` instead of substring `%447%` and checks series_number
     // - alias expansion ("李丽莎" -> "Li Li Sha") matches whole phrase `% li li sha %` instead of split `%li%`
     pgSearchEnabled = false;
     executed.length = 0;
     await GET(makeRequest("q=447&sort=latest&limit=12&offset=0"));
     const trgmNumPrimary = galleryQueries()[0]!;
+    expect(trgmNumPrimary.sql).toMatch(/series_number\s+IS\s+NOT\s+NULL/i);
     expect(trgmNumPrimary.params).toContain("% 447 %");
     expect(trgmNumPrimary.params).not.toContain("%447%");
     expect(executed.some((e) => /word_similarity|search_title\s+%/i.test(e.sql))).toBe(false);

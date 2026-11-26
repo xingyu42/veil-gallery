@@ -587,7 +587,7 @@ describe("syncGalleries", () => {
     });
 
     expect(shiftResult.stoppedEarly).toBe(false);
-    expect(syncedShiftIds).toEqual([4, 3, 2, 1]);
+    expect(syncedShiftIds).toEqual([4, 3, 2, 1, 5]);
 
     // 3. Full baseline verifies excluded windows before interior all-hole gaps ([6, 5])
     const interiorHoleDataset: GalleryListItem[] = [
@@ -1417,5 +1417,156 @@ describe("syncGalleries", () => {
         (b) => b.min <= 21 && b.max >= 23 && !b.seen.includes(22)
       )
     ).toBe(true);
+
+    // 16. P1: Contiguous incremental head scan captures multiple simultaneous new head items (1002 & 1001)
+    // across 1000-item catalog with 800 holes, reconciles deleted boundary 200->199,
+    // full scan re-enqueues prepends from empty pendingPrefixRanges, and upsertGalleryBatch skips no-ops.
+    const incMultiDataset: GalleryListItem[] = [
+      makeGallery(1002),
+      makeGallery(1001),
+      ...Array.from({ length: 800 }, (_, idx) =>
+        makeGallery(1000 - idx, { uploaded_images: 0, cover: null })
+      ),
+      ...Array.from({ length: 200 }, (_, idx) => makeGallery(200 - idx)),
+    ];
+    const incMultiSynced: number[] = [];
+    let incMultiUpsertSql = "";
+    const { db: imBaseDb, cursorStore: imCursorStore } = createFakeDb({
+      total: 1000,
+      denseCount: 200,
+      startOffset: 800,
+      maxSyncedId: 200,
+      denseBoundaryId: 200,
+      headMaxId: 1000,
+    });
+    const origImQuery = imBaseDb.query.bind(imBaseDb);
+    const imDb: DbClient = {
+      async query(sql: string, params: unknown[] = []) {
+        if (/INSERT\s+INTO\s+galleries/i.test(sql)) {
+          incMultiUpsertSql = sql;
+          incMultiSynced.push(...((params[0] as number[]) ?? []));
+        }
+        return origImQuery(sql, params);
+      },
+    };
+    const imRes = await syncGalleries(imDb, {
+      mode: "incremental",
+      batchSize: 4,
+      minDelayMs: 0,
+      fetchJson: vi.fn(async (path: string) => {
+        const url = new URL(path, "https://veil.ortlinde.com");
+        const limit = Number(url.searchParams.get("limit") ?? "4");
+        const offset = Number(url.searchParams.get("offset") ?? "0");
+        return {
+          items: incMultiDataset.slice(offset, offset + limit),
+          total: incMultiDataset.length,
+          offset,
+          limit,
+        };
+      }),
+    });
+    expect(imRes.stoppedEarly).toBe(false);
+    expect(incMultiSynced).toContain(1002);
+    expect(incMultiSynced).toContain(1001);
+    expect(incMultiUpsertSql).toMatch(
+      /WHERE\s+EXCLUDED\.updated_at\s*>\s*galleries\.updated_at[\s\S]*IS\s+DISTINCT\s+FROM/i
+    );
+    expect(
+      (imCursorStore.get("galleries_cursor") as { headMaxId?: number }).headMaxId
+    ).toBe(1002);
+
+    // P2: Incremental deleted boundary reconciliation (old denseBoundaryId = 200 deleted, now 199 at boundary)
+    const delBoundaryDataset: GalleryListItem[] = [
+      makeGallery(205, { uploaded_images: 0, cover: null }),
+      makeGallery(204, { uploaded_images: 0, cover: null }),
+      makeGallery(203, { uploaded_images: 0, cover: null }),
+      makeGallery(202, { uploaded_images: 0, cover: null }),
+      makeGallery(201, { uploaded_images: 0, cover: null }),
+      ...Array.from({ length: 10 }, (_, idx) => makeGallery(199 - idx)),
+    ];
+    const delBReconciled: Array<{ min: number; max: number; seen: number[] }> = [];
+    const { db: dbBase } = createFakeDb({
+      total: 16,
+      denseCount: 11,
+      startOffset: 5,
+      maxSyncedId: 200,
+      denseBoundaryId: 200,
+      headMaxId: 205,
+    });
+    const origDbQuery = dbBase.query.bind(dbBase);
+    await syncGalleries(
+      {
+        async query(sql: string, params: unknown[] = []) {
+          if (/UPDATE\s+galleries\s+AS\s+g[\s\S]*status\s*=\s*'deleted'/i.test(sql)) {
+            delBReconciled.push({
+              min: Number(params[0]),
+              max: Number(params[1]),
+              seen: (params[2] as number[]) ?? [],
+            });
+          }
+          return origDbQuery(sql, params);
+        },
+      },
+      {
+        mode: "incremental",
+        batchSize: 4,
+        minDelayMs: 0,
+        fetchJson: vi.fn(async (path: string) => {
+          const url = new URL(path, "https://veil.ortlinde.com");
+          const limit = Number(url.searchParams.get("limit") ?? "4");
+          const offset = Number(url.searchParams.get("offset") ?? "0");
+          return {
+            items: delBoundaryDataset.slice(offset, offset + limit),
+            total: delBoundaryDataset.length,
+            offset,
+            limit,
+          };
+        }),
+      }
+    );
+    expect(
+      delBReconciled.some(
+        (b) => b.min <= 199 && b.max >= 200 && !b.seen.includes(200)
+      )
+    ).toBe(true);
+
+    // P2: Full dense-from-0 baseline re-queues prepends after page 0 even when pendingPrefixRanges was empty
+    const dense0Dataset: GalleryListItem[] = Array.from({ length: 8 }, (_, idx) =>
+      makeGallery(108 - idx)
+    );
+    let dense0Prepended = false;
+    const dense0Synced: number[] = [];
+    await syncGalleries(
+      {
+        async query(sql: string, params: unknown[] = []) {
+          if (/INSERT\s+INTO\s+galleries/i.test(sql)) {
+            dense0Synced.push(...((params[0] as number[]) ?? []));
+          }
+          return [];
+        },
+      },
+      {
+        mode: "full",
+        batchSize: 4,
+        minDelayMs: 0,
+        fetchJson: vi.fn(async (path: string) => {
+          const url = new URL(path, "https://veil.ortlinde.com");
+          const limit = Number(url.searchParams.get("limit") ?? "4");
+          const offset = Number(url.searchParams.get("offset") ?? "0");
+          if (!dense0Prepended && offset === 4 && limit === 4) {
+            dense0Prepended = true;
+            dense0Dataset.unshift(makeGallery(110), makeGallery(109));
+          }
+          return {
+            items: dense0Dataset.slice(offset, offset + limit),
+            total: dense0Dataset.length,
+            offset,
+            limit,
+          };
+        }),
+      }
+    );
+    expect(dense0Synced).toContain(110);
+    expect(dense0Synced).toContain(109);
   });
 });

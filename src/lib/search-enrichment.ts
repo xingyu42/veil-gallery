@@ -78,8 +78,12 @@ async function executeEnrichmentUpsert(
   const searchTags = normalizeSearchTags(cleanedTags, searchTitle);
 
   const enrichedAtExpr = payload.markEnriched ? "NOW()" : "NULL";
-  const isDetailFresherOrEqual = "EXCLUDED.updated_at >= galleries.updated_at";
-  const isStrictNewer = "EXCLUDED.updated_at > galleries.updated_at";
+  const isDetailFresherOrEqual = payload.authoritativeTimestamp
+    ? "EXCLUDED.updated_at >= galleries.updated_at"
+    : "FALSE";
+  const isStrictNewer = payload.authoritativeTimestamp
+    ? "EXCLUDED.updated_at > galleries.updated_at"
+    : "FALSE";
   const isExistingDisplayable =
     "(galleries.uploaded_images > 0 AND galleries.cover_image_id IS NOT NULL)";
   const metaCoverAttrExpr = (
@@ -91,10 +95,15 @@ async function executeEnrichmentUpsert(
          ELSE galleries.${col}
        END`;
   const enrichedAtConflictExpr = payload.markEnriched
-    ? `CASE
-         WHEN ${isDetailFresherOrEqual} THEN NOW()
-         ELSE galleries.enriched_at
-       END`
+    ? payload.authoritativeTimestamp
+      ? `CASE
+           WHEN ${isDetailFresherOrEqual} THEN NOW()
+           ELSE galleries.enriched_at
+         END`
+      : `CASE
+           WHEN galleries.enriched_at IS NULL THEN NOW()
+           ELSE galleries.enriched_at
+         END`
     : "galleries.enriched_at";
 
   // Do not let stale/equal-version detail responses re-list a gallery delisted by list sync
@@ -142,10 +151,11 @@ async function executeEnrichmentUpsert(
   const onConflictSet = payload.authoritativeSummary
     ? `title = CASE
          WHEN ${isDetailFresherOrEqual} THEN EXCLUDED.title
-         ELSE galleries.title
+         ELSE COALESCE(NULLIF(galleries.title, ''), EXCLUDED.title)
        END,
        search_title = CASE
          WHEN ${isDetailFresherOrEqual} THEN EXCLUDED.search_title
+         WHEN NULLIF(galleries.title, '') IS NULL AND NULLIF(EXCLUDED.title, '') IS NOT NULL THEN EXCLUDED.search_title
          ELSE galleries.search_title
        END,
        search_tags = CASE
@@ -206,7 +216,11 @@ async function executeEnrichmentUpsert(
          }
          ELSE galleries.cover_file_name
        END,
-       updated_at = GREATEST(galleries.updated_at, EXCLUDED.updated_at),
+       updated_at = ${
+         payload.authoritativeTimestamp
+           ? "GREATEST(galleries.updated_at, EXCLUDED.updated_at)"
+           : "galleries.updated_at"
+       },
        model_name = ${detailModelExpr("model_name", payload.explicitModelName)},
        model_name_cn = ${detailModelExpr("model_name_cn", payload.explicitModelNameCn)},
        tags = CASE
@@ -516,7 +530,7 @@ export async function upsertGalleryEnrichmentFromDetail(
     coverHeight: gallery.cover?.height ?? null,
     coverOrientation: gallery.cover?.orientation ?? null,
     coverFileName: gallery.cover?.file_name ?? null,
-    updatedAt: gallery.updated_at?.trim() || new Date().toISOString(),
+    updatedAt: gallery.updated_at?.trim() || "1970-01-01T00:00:00.000Z",
     modelName: cleanOptionalText(gallery.model_name),
     modelNameCn: cleanOptionalText(gallery.model_name_cn),
     tags: Array.isArray(gallery.tags) ? gallery.tags : [],
@@ -648,15 +662,17 @@ export function scheduleGalleryEnrichment(task: () => Promise<unknown>): void {
  */
 export async function updateExistingEnrichmentFromDetail(
   gallery: GalleryDetail,
-  dbClient: DbClient
+  dbClient?: DbClient | null
 ): Promise<boolean> {
+  const db = dbClient === undefined ? getDb() : dbClient;
+  if (!db) return false;
   const title = cleanOptionalText(gallery.title);
   const searchTitle = title ? normalizeSearchTitle(title) : null;
   const cleanedTags = cleanGalleryTags(gallery.tags, title);
   const searchTags = normalizeSearchTags(cleanedTags, searchTitle ?? "");
   const updatedAt = gallery.updated_at?.trim() || null;
 
-  const updatedRows = await dbClient.query(
+  const updatedRows = await db.query(
     `UPDATE galleries
      SET title = CASE
            WHEN $2::text IS NOT NULL AND ($11::timestamptz IS NULL OR $11::timestamptz >= updated_at) THEN $2
