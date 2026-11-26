@@ -79,7 +79,8 @@ describe("GET /api/image/[id]/meta", () => {
 
     expect(queries).toHaveLength(1);
     expect(queries[0]!.sql).toMatch(/INSERT\s+INTO\s+galleries/i);
-    expect(queries[0]!.sql).toMatch(/enriched_at\s*=\s*NOW\(\)/i);
+    expect(queries[0]!.sql).not.toMatch(/enriched_at\s*=\s*NOW\(\)/i);
+    expect(queries[0]!.sql).toMatch(/enriched_at\s*=\s*galleries\.enriched_at/i);
     const tagsParam = queries[0]!.params.find((p) => Array.isArray(p)) as string[];
     expect(tagsParam).toEqual(["丝袜", "Cosplay"]);
     expect(queries[0]!.params).toContain("丝袜 cosplay");

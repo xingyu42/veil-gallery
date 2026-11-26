@@ -101,13 +101,40 @@ function parseGalleryPage(
   };
 }
 
-function classifyDenseWindow(
-  window: GalleryPageWindow
-): "sparse" | "dense" | number {
-  const firstDisplayable = window.items.findIndex(isDisplayableGallery);
-  if (firstDisplayable < 0) return "sparse";
-  if (firstDisplayable === 0) return "dense";
-  return window.offset + firstDisplayable;
+function firstDisplayableIndex(window: GalleryPageWindow): number {
+  return window.items.findIndex(isDisplayableGallery);
+}
+
+async function markNonDisplayableExisting(
+  db: DbClient,
+  galleries: GalleryListItem[]
+): Promise<void> {
+  if (galleries.length === 0) return;
+
+  const ids: number[] = [];
+  const uploadedImages: number[] = [];
+  const statuses: string[] = [];
+  const coverImageIds: (number | null)[] = [];
+
+  for (const g of galleries) {
+    ids.push(g.id);
+    uploadedImages.push(Math.max(0, g.uploaded_images ?? 0));
+    statuses.push(g.status ?? "ready");
+    coverImageIds.push(g.cover?.image_id ?? null);
+  }
+
+  await db.query(
+    `UPDATE galleries AS g
+     SET uploaded_images = t.uploaded_images,
+         status = t.status,
+         cover_image_id = t.cover_image_id,
+         synced_at = NOW()
+     FROM UNNEST($1::int[], $2::int[], $3::text[], $4::int[])
+       AS t(id, uploaded_images, status, cover_image_id)
+     WHERE g.id = t.id
+       AND (g.uploaded_images > 0 OR g.cover_image_id IS NOT NULL)`,
+    [ids, uploadedImages, statuses, coverImageIds]
+  );
 }
 
 async function readCursor(db: DbClient): Promise<GalleriesSyncCursor | null> {
@@ -352,6 +379,7 @@ export async function syncGalleries(
     try {
       let low = 0;
       let high = total;
+      let bestStartOffset: number | null = null;
 
       // Local probe around cached denseCount when doing incremental sync
       if (existingCursor && existingCursor.denseCount > 0) {
@@ -364,19 +392,20 @@ export async function syncGalleries(
           probeStart,
           Math.min(windowSize, total - probeStart)
         );
-        if (probe.total < total) {
+        if (probe.total !== total) {
           total = probe.total;
           high = Math.min(high, total);
         }
         if (probe.items.length === 0) {
           high = Math.min(high, probeStart);
         } else {
-          const cls = classifyDenseWindow(probe);
-          if (typeof cls === "number") {
-            low = cls;
-            high = cls;
-          } else if (cls === "dense") {
-            high = probeStart;
+          const idx = firstDisplayableIndex(probe);
+          if (idx >= 0) {
+            const candidate = probeStart + idx;
+            bestStartOffset = candidate;
+            // Mixed/dense window may still have earlier displayable items before a hole;
+            // keep high at probeStart so [low, probeStart) is verified rather than skipped.
+            high = Math.min(high, probeStart);
           } else {
             low = Math.min(high, probeStart + probe.items.length);
           }
@@ -394,26 +423,29 @@ export async function syncGalleries(
             ? low
             : Math.max(low, Math.floor((low + high - limit) / 2));
         const page = await fetchWindow(offset, limit);
-        if (page.total < total) {
+        if (page.total !== total) {
           total = page.total;
           high = Math.min(high, total);
           low = Math.min(low, high);
+          if (bestStartOffset !== null && bestStartOffset > total) {
+            bestStartOffset = null;
+          }
         }
         if (page.items.length === 0) {
           high = Math.min(high, offset);
           low = Math.min(low, high);
           continue;
         }
-        const cls = classifyDenseWindow(page);
-        if (typeof cls === "number") {
-          low = cls;
-          high = cls;
-          break;
-        }
         const prevLow = low;
         const prevHigh = high;
-        if (cls === "dense") {
-          high = offset;
+        const idx = firstDisplayableIndex(page);
+        if (idx >= 0) {
+          const candidate = offset + idx;
+          bestStartOffset =
+            bestStartOffset === null
+              ? candidate
+              : Math.min(bestStartOffset, candidate);
+          high = Math.min(high, offset);
         } else {
           low = Math.min(high, offset + page.items.length);
         }
@@ -422,7 +454,7 @@ export async function syncGalleries(
         }
       }
 
-      startOffset = Math.min(low, total);
+      startOffset = Math.min(bestStartOffset ?? low, total);
       cursorOffset = startOffset;
     } catch (error) {
       const reason = classifyUpstreamStopReason(error);
@@ -451,6 +483,10 @@ export async function syncGalleries(
   let upsertedCount = 0;
   let skippedCount = 0;
   let scanPages = 0;
+  let prevTotal = total;
+  let lastMinId: number | null = null;
+  let rewinds = 0;
+  const seenIds = new Set<number>();
   let maxSyncedId =
     activeCheckpoint?.maxSyncedId ?? existingCursor?.maxSyncedId ?? null;
 
@@ -507,21 +543,62 @@ export async function syncGalleries(
       throw error;
     }
 
-    if (page.items.length === 0) break;
+    const totalDelta = page.total - prevTotal;
+    prevTotal = page.total;
+    total = page.total;
+    if (totalDelta > 0 && startOffset > 0) {
+      startOffset = Math.min(total, startOffset + totalDelta);
+    }
+
+    if (page.items.length === 0) {
+      if (cursorOffset > 0 && totalDelta < 0 && rewinds < 10) {
+        rewinds += 1;
+        cursorOffset = Math.max(
+          0,
+          cursorOffset - Math.max(batchSize, -totalDelta)
+        );
+        continue;
+      }
+      break;
+    }
+
+    let maxIdInPage: number | null = null;
+    let minIdInPage: number | null = null;
+    for (const item of page.items) {
+      if (maxIdInPage === null || item.id > maxIdInPage) maxIdInPage = item.id;
+      if (minIdInPage === null || item.id < minIdInPage) minIdInPage = item.id;
+    }
+
+    // Detect upstream deletions shifting IDs left past lastMinId
+    if (
+      lastMinId !== null &&
+      maxIdInPage !== null &&
+      maxIdInPage < lastMinId - 1 &&
+      totalDelta < 0 &&
+      rewinds < 10
+    ) {
+      rewinds += 1;
+      cursorOffset = Math.max(
+        0,
+        cursorOffset - Math.max(batchSize, -totalDelta)
+      );
+      continue;
+    }
 
     const displayable: GalleryListItem[] = [];
-    let minIdInPage: number | null = null;
+    const nonDisplayable: GalleryListItem[] = [];
 
     for (const item of page.items) {
-      if (minIdInPage === null || item.id < minIdInPage) {
-        minIdInPage = item.id;
-      }
+      if (seenIds.has(item.id)) continue;
+      seenIds.add(item.id);
+
       if (isDisplayableGallery(item)) {
         displayable.push(item);
         if (maxSyncedId === null || item.id > maxSyncedId) {
           maxSyncedId = item.id;
         }
       } else {
+        nonDisplayable.push(item);
         skippedCount += 1;
       }
     }
@@ -530,6 +607,11 @@ export async function syncGalleries(
       await upsertGalleryBatch(db, displayable);
       upsertedCount += displayable.length;
     }
+    if (nonDisplayable.length > 0) {
+      await markNonDisplayableExisting(db, nonDisplayable);
+    }
+
+    lastMinId = minIdInPage ?? lastMinId;
 
     options.onProgress?.({
       offset: cursorOffset,

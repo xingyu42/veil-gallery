@@ -223,9 +223,18 @@ async function queryRemainingTier(
 function computeRemainingTokens(
   queryTokens: readonly string[],
   matchedModelCn: string | null | undefined,
-  cjkTokens: readonly string[]
+  matchedTokens: readonly string[] = []
 ): string[] {
   if (queryTokens.length <= 1) return [];
+  if (matchedTokens.length > 0) {
+    const matchedSet = new Set(
+      matchedTokens.map((t) => normalizeSearchText(t)).filter(Boolean)
+    );
+    const unmatched = queryTokens.filter((token) => !matchedSet.has(token));
+    if (unmatched.length < queryTokens.length) {
+      return unmatched;
+    }
+  }
   const normCn = matchedModelCn ? normalizeSearchText(matchedModelCn) : "";
   if (normCn) {
     const unmatched = queryTokens.filter((token) => !normCn.includes(token));
@@ -233,14 +242,13 @@ function computeRemainingTokens(
       return unmatched;
     }
   }
-  return queryTokens.filter((token) => !cjkTokens.includes(token));
+  return [...queryTokens];
 }
 
 function collectNormalizedAliases(
   rows: DbRow[],
   normalizedQuery: string,
-  queryTokens: readonly string[],
-  cjkTokens: readonly string[]
+  queryTokens: readonly string[]
 ): ResolvedModelAlias[] {
   const seen = new Set<string>();
   const aliases: ResolvedModelAlias[] = [];
@@ -258,9 +266,16 @@ function collectNormalizedAliases(
         : typeof row.sample_cn === "string"
           ? row.sample_cn
           : null;
+    const matchedTokens = Array.isArray(row.matched_tokens)
+      ? row.matched_tokens.filter((t): t is string => typeof t === "string")
+      : [];
     aliases.push({
       alias: normalized,
-      remainingTokens: computeRemainingTokens(queryTokens, sampleCn, cjkTokens),
+      remainingTokens: computeRemainingTokens(
+        queryTokens,
+        sampleCn,
+        matchedTokens
+      ),
     });
     if (aliases.length >= MAX_MODEL_ALIASES) break;
   }
@@ -292,16 +307,24 @@ async function resolveModelAliases(
   if (usePgSearch) {
     const params: unknown[] = [normalizedQuery];
     const matchClauses = ["model_name_cn ### $1", "model_name_cn &&& $1"];
-    if (tokens.length > 1) {
+    let matchedTokensSelect = "ARRAY[]::text[] AS matched_tokens";
+    if (tokens.length > 1 && cjkTokens.length > 0) {
+      const matchedCases: string[] = [];
       for (const token of cjkTokens) {
         params.push(token);
-        matchClauses.push(`model_name_cn ### $${params.length}`);
+        const ref = `$${params.length}`;
+        matchClauses.push(`model_name_cn ### ${ref}`);
+        matchedCases.push(
+          `CASE WHEN BOOL_OR(model_name_cn ### ${ref}) THEN ${ref}::text ELSE NULL END`
+        );
       }
+      matchedTokensSelect = `ARRAY_REMOVE(ARRAY[${matchedCases.join(", ")}], NULL) AS matched_tokens`;
     }
 
     const rows = await db.query(
       `SELECT model_name,
               MIN(LOWER(BTRIM(model_name_cn))) AS sample_cn,
+              ${matchedTokensSelect},
               COUNT(*)::int AS alias_count
        FROM galleries
        WHERE ${baseFilter}
@@ -311,7 +334,7 @@ async function resolveModelAliases(
        LIMIT 20`,
       params
     );
-    return collectNormalizedAliases(rows, normalizedQuery, tokens, cjkTokens);
+    return collectNormalizedAliases(rows, normalizedQuery, tokens);
   }
 
   const trimmedRaw = rawQuery.trim();
@@ -320,14 +343,27 @@ async function resolveModelAliases(
     "LOWER(BTRIM(model_name_cn)) = LOWER($1)",
     "model_name_cn ILIKE $2 ESCAPE '\\'",
   ];
+  let matchedTokensSelect = "ARRAY[]::text[] AS matched_tokens";
   if (tokens.length > 1 && cjkTokens.length > 0) {
     params.push(cjkTokens);
     matchClauses.push(`LOWER(BTRIM(model_name_cn)) = ANY($${params.length}::text[])`);
+    const matchedCases: string[] = [];
+    for (const token of cjkTokens) {
+      params.push(token);
+      const tokenRef = `$${params.length}`;
+      params.push(`%${escapeLikePattern(token)}%`);
+      const likeRef = `$${params.length}`;
+      matchedCases.push(
+        `CASE WHEN BOOL_OR(LOWER(BTRIM(model_name_cn)) = LOWER(${tokenRef}::text) OR model_name_cn ILIKE ${likeRef} ESCAPE '\\') THEN ${tokenRef}::text ELSE NULL END`
+      );
+    }
+    matchedTokensSelect = `ARRAY_REMOVE(ARRAY[${matchedCases.join(", ")}], NULL) AS matched_tokens`;
   }
 
   const rows = await db.query(
     `SELECT model_name,
             MIN(LOWER(BTRIM(model_name_cn))) AS sample_cn,
+            ${matchedTokensSelect},
             COUNT(*)::int AS alias_count
      FROM galleries
      WHERE ${baseFilter}
@@ -339,7 +375,7 @@ async function resolveModelAliases(
      LIMIT 20`,
     params
   );
-  return collectNormalizedAliases(rows, normalizedQuery, tokens, cjkTokens);
+  return collectNormalizedAliases(rows, normalizedQuery, tokens);
 }
 
 function buildPgSearchDirectMatch(paramRef: string): string {
@@ -614,14 +650,17 @@ async function searchWithPgSearch(
   };
 }
 
+function buildIndexedColumnTokenMatch(paramRef: string): string {
+  return `(search_title ILIKE ${paramRef} ESCAPE '\\' OR search_tags ILIKE ${paramRef} ESCAPE '\\' OR (model_name IS NOT NULL AND model_name ILIKE ${paramRef} ESCAPE '\\') OR (model_name_cn IS NOT NULL AND model_name_cn ILIKE ${paramRef} ESCAPE '\\') OR (category IS NOT NULL AND category ILIKE ${paramRef} ESCAPE '\\'))`;
+}
+
 function buildTrgmDirectWhere(
   tokens: readonly string[],
-  searchCorpusExpr: string,
   params: unknown[]
 ): string {
   const tokenClauses = tokens.map((token) => {
     params.push(`%${escapeLikePattern(token)}%`);
-    return `${searchCorpusExpr} ILIKE $${params.length} ESCAPE '\\'`;
+    return buildIndexedColumnTokenMatch(`$${params.length}`);
   });
   return tokenClauses.join(" AND ");
 }
@@ -668,7 +707,6 @@ function buildTrgmPrimaryRelevance(
 
 function buildTrgmAliasClauses(
   aliases: readonly ResolvedModelAlias[],
-  searchCorpusExpr: string,
   whereParams: unknown[],
   buildOrderRelevance = false,
   orderStartIndex = 0
@@ -680,7 +718,7 @@ function buildTrgmAliasClauses(
     const allRequiredTokens = [...aliasTokens, ...remainingTokens];
     const tokenClauses = allRequiredTokens.map((token) => {
       whereParams.push(`%${escapeLikePattern(token)}%`);
-      return `${searchCorpusExpr} ILIKE $${whereParams.length} ESCAPE '\\'`;
+      return buildIndexedColumnTokenMatch(`$${whereParams.length}`);
     });
     perAliasClauses.push(`(${tokenClauses.join(" AND ")})`);
   }
@@ -724,19 +762,13 @@ async function searchWithTrgmFallback(
   hasPgTrgm: boolean
 ): Promise<SearchGalleriesResult> {
   const tokens = normalizedQuery.split(/\s+/).filter(Boolean);
-  const searchCorpusExpr =
-    "concat_ws(' ', search_title, search_tags, model_name, model_name_cn, category)";
 
   if (sort !== "relevance") {
     const primaryParams: unknown[] = [];
-    const directMatch = buildTrgmDirectWhere(
-      tokens,
-      searchCorpusExpr,
-      primaryParams
-    );
+    const directMatch = buildTrgmDirectWhere(tokens, primaryParams);
     const primaryCombined =
       aliases.length > 0
-        ? `((${directMatch}) OR (${buildTrgmAliasClauses(aliases, searchCorpusExpr, primaryParams, false).aliasMatch}))`
+        ? `((${directMatch}) OR (${buildTrgmAliasClauses(aliases, primaryParams, false).aliasMatch}))`
         : `(${directMatch})`;
     const categoryClause = appendCategoryFilter(category, primaryParams);
     const tagClause = appendHybridTagFilters(tags, primaryParams, false);
@@ -770,14 +802,10 @@ async function searchWithTrgmFallback(
     }
 
     const unifiedParams: unknown[] = [normalizedQuery];
-    const unifiedDirect = buildTrgmDirectWhere(
-      tokens,
-      searchCorpusExpr,
-      unifiedParams
-    );
+    const unifiedDirect = buildTrgmDirectWhere(tokens, unifiedParams);
     const unifiedCombined =
       aliases.length > 0
-        ? `((${unifiedDirect}) OR (${buildTrgmAliasClauses(aliases, searchCorpusExpr, unifiedParams, false).aliasMatch}))`
+        ? `((${unifiedDirect}) OR (${buildTrgmAliasClauses(aliases, unifiedParams, false).aliasMatch}))`
         : `(${unifiedDirect})`;
     const unifiedCategory = appendCategoryFilter(category, unifiedParams);
     const unifiedTag = appendHybridTagFilters(tags, unifiedParams, false);
@@ -809,11 +837,7 @@ async function searchWithTrgmFallback(
 
   // Relevance sort: Tier 1 (direct match)
   const primaryParams: unknown[] = [];
-  const primaryDirect = buildTrgmDirectWhere(
-    tokens,
-    searchCorpusExpr,
-    primaryParams
-  );
+  const primaryDirect = buildTrgmDirectWhere(tokens, primaryParams);
   const categoryClause = appendCategoryFilter(category, primaryParams);
   const tagClause = appendHybridTagFilters(tags, primaryParams, false);
   const primaryWhere = `${DISPLAYABLE_GALLERY_SQL}${categoryClause}${tagClause} AND (${primaryDirect})`;
@@ -841,14 +865,9 @@ async function searchWithTrgmFallback(
   // Tier 2 (relevance): alias-only supplemental recall strictly after Tier 1
   if (aliases.length > 0) {
     const aliasParams: unknown[] = [];
-    const aliasDirect = buildTrgmDirectWhere(
-      tokens,
-      searchCorpusExpr,
-      aliasParams
-    );
+    const aliasDirect = buildTrgmDirectWhere(tokens, aliasParams);
     const aliasResult = buildTrgmAliasClauses(
       aliases,
-      searchCorpusExpr,
       aliasParams,
       true,
       0 // compute after category/tag params
@@ -857,7 +876,6 @@ async function searchWithTrgmFallback(
     const aliasTag = appendHybridTagFilters(tags, aliasParams, false);
     const aliasOrderInfo = buildTrgmAliasClauses(
       aliases,
-      searchCorpusExpr,
       [],
       true,
       aliasParams.length + 1
@@ -902,16 +920,11 @@ async function searchWithTrgmFallback(
 
   // Tier 3 (relevance): pg_trgm similarity fuzzy fallback
   const fallbackParams: unknown[] = [normalizedQuery];
-  const fallbackDirect = buildTrgmDirectWhere(
-    tokens,
-    searchCorpusExpr,
-    fallbackParams
-  );
+  const fallbackDirect = buildTrgmDirectWhere(tokens, fallbackParams);
   let excludeClause = `NOT (${fallbackDirect})`;
   if (aliases.length > 0) {
     const { aliasMatch } = buildTrgmAliasClauses(
       aliases,
-      searchCorpusExpr,
       fallbackParams,
       false
     );

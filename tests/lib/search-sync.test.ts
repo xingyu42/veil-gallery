@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import type { DbClient, DbRow } from "@/lib/db";
 import type { GalleryListItem } from "@/lib/types";
+import { normalizeSearchTitle } from "@/lib/search-normalize";
 import { syncGalleries } from "@/lib/search-sync";
 
 function makeGallery(
@@ -487,5 +488,105 @@ describe("syncGalleries", () => {
 
     expect(shrinkResult.stoppedEarly).toBe(false);
     expect(probeCalls).toBeLessThan(10);
+  });
+
+  it("locates earliest displayable gallery across mixed windows, survives head prepends, marks non-displayable rows without inserting placeholders, and strips full-width count markers", async () => {
+    expect(normalizeSearchTitle("示例（７０Ｐ）")).toBe("示例");
+
+    // 1. Mixed window [hole, 5] must still rewind and sync earlier displayable [8, 7]
+    const mixedDataset: GalleryListItem[] = [
+      makeGallery(10, { uploaded_images: 0, cover: null }), // idx 0 (tail hole)
+      makeGallery(9, { uploaded_images: 0, cover: null }), // idx 1 (tail hole)
+      makeGallery(8), // idx 2 (earliest displayable)
+      makeGallery(7), // idx 3
+      makeGallery(6, { uploaded_images: 0, cover: null }), // idx 4 (interior hole)
+      makeGallery(5), // idx 5
+      makeGallery(4), // idx 6
+      makeGallery(3), // idx 7
+      makeGallery(2), // idx 8
+      makeGallery(1), // idx 9
+    ];
+
+    const { db: mixedDb, queries: mixedQueries } = createFakeDb();
+    const mixedResult = await syncGalleries(mixedDb, {
+      mode: "full",
+      batchSize: 2,
+      minDelayMs: 0,
+      fetchJson: vi.fn(async (path: string) => {
+        const url = new URL(path, "https://veil.ortlinde.com");
+        const limit = Number(url.searchParams.get("limit") ?? "1");
+        const offset = Number(url.searchParams.get("offset") ?? "0");
+        return {
+          items: mixedDataset.slice(offset, offset + limit),
+          total: mixedDataset.length,
+          offset,
+          limit,
+        };
+      }),
+    });
+
+    expect(mixedResult.startOffset).toBe(2);
+    expect(mixedResult.upsertedCount).toBe(7);
+    expect(mixedResult.skippedCount).toBe(1); // hole 6 during dense scan
+    expect(mixedResult.maxSyncedId).toBe(8);
+    expect(
+      mixedQueries.some(
+        (q) =>
+          /UPDATE\s+galleries/i.test(q.sql) &&
+          /SET\s+uploaded_images\s*=/i.test(q.sql) &&
+          Array.isArray(q.params[0]) &&
+          (q.params[0] as number[]).includes(6)
+      )
+    ).toBe(true);
+    expect(
+      mixedQueries.some(
+        (q) =>
+          /INSERT\s+INTO\s+galleries/i.test(q.sql) &&
+          Array.isArray(q.params[0]) &&
+          (q.params[0] as number[]).includes(6)
+      )
+    ).toBe(false);
+
+    // 2. Upstream prepend during scan expands total so ID 1 is still reached and deduplicated
+    const shiftDataset: GalleryListItem[] = [
+      makeGallery(4),
+      makeGallery(3),
+      makeGallery(2),
+      makeGallery(1),
+    ];
+    let prepended = false;
+    const syncedShiftIds: number[] = [];
+    const shiftDb: DbClient = {
+      async query(sql: string, params: unknown[] = []): Promise<DbRow[]> {
+        if (/INSERT\s+INTO\s+galleries/i.test(sql)) {
+          syncedShiftIds.push(...((params[0] as number[]) ?? []));
+        }
+        return [];
+      },
+    };
+    const shiftResult = await syncGalleries(shiftDb, {
+      mode: "full",
+      batchSize: 2,
+      minDelayMs: 0,
+      fetchJson: vi.fn(async (path: string) => {
+        const url = new URL(path, "https://veil.ortlinde.com");
+        const limit = Number(url.searchParams.get("limit") ?? "1");
+        const offset = Number(url.searchParams.get("offset") ?? "0");
+        if (!prepended && offset === 2) {
+          prepended = true;
+          // Simulate upstream prepend of ID 5 after page 0 (offset=0) was fetched
+          shiftDataset.unshift(makeGallery(5));
+        }
+        return {
+          items: shiftDataset.slice(offset, offset + limit),
+          total: shiftDataset.length,
+          offset,
+          limit,
+        };
+      }),
+    });
+
+    expect(shiftResult.stoppedEarly).toBe(false);
+    expect(syncedShiftIds).toEqual([4, 3, 2, 1]);
   });
 });

@@ -144,7 +144,11 @@ async function upsertTagBatch(db: DbClient, tags: TagItem[]): Promise<void> {
        normalized_name = EXCLUDED.normalized_name,
        search_name = EXCLUDED.search_name,
        gallery_count = EXCLUDED.gallery_count,
-       synced_at = NOW()`,
+       synced_at = NOW()
+     WHERE tags.name IS DISTINCT FROM EXCLUDED.name
+        OR tags.normalized_name IS DISTINCT FROM EXCLUDED.normalized_name
+        OR tags.search_name IS DISTINCT FROM EXCLUDED.search_name
+        OR tags.gallery_count IS DISTINCT FROM EXCLUDED.gallery_count`,
     [ids, names, normalizedNames, searchNames, galleryCounts]
   );
 }

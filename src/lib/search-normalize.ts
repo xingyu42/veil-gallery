@@ -12,7 +12,7 @@ const NON_WORD_RE = /[^\p{L}\p{N}]+/gu;
  * from a title without touching the display title itself.
  */
 export function stripTrailingCountMarker(title: string): string {
-  return title.replace(TRAILING_COUNT_MARKER_RE, "").trim();
+  return title.normalize("NFKC").replace(TRAILING_COUNT_MARKER_RE, "").trim();
 }
 
 /**

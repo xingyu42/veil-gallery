@@ -58,6 +58,7 @@ interface EnrichmentPayload {
   authoritativeSummary: boolean;
   authoritativeUploadedImages: boolean;
   markEnriched: boolean;
+  throwOnDbError?: boolean;
 }
 
 async function executeEnrichmentUpsert(
@@ -156,6 +157,9 @@ async function executeEnrichmentUpsert(
     );
     return true;
   } catch (error) {
+    if (payload.throwOnDbError) {
+      throw error;
+    }
     console.warn(
       `[search-enrichment] Failed to upsert enrichment for gallery ${payload.id}:`,
       error
@@ -166,11 +170,13 @@ async function executeEnrichmentUpsert(
 
 /**
  * Read-through write of Gallery Enrichment (and Displayable Gallery summary)
- * from a single-gallery detail response. Strictly fail-open.
+ * from a single-gallery detail response. Strictly fail-open unless
+ * `options.throwOnDbError` is set (used by offline batch sync).
  */
 export async function upsertGalleryEnrichmentFromDetail(
   gallery: GalleryDetail,
-  dbClient?: DbClient | null
+  dbClient?: DbClient | null,
+  options?: { throwOnDbError?: boolean }
 ): Promise<boolean> {
   const db = dbClient === undefined ? getDb() : dbClient;
   if (!db) return false;
@@ -209,13 +215,15 @@ export async function upsertGalleryEnrichmentFromDetail(
     authoritativeSummary: true,
     authoritativeUploadedImages: true,
     markEnriched: true,
+    throwOnDbError: options?.throwOnDbError,
   });
 }
 
 /**
- * Read-through write of Gallery Enrichment from an Image Metadata response.
+ * Read-through write of partial Gallery Enrichment from an Image Metadata response.
  * Idempotently inserts orphan Displayable Galleries while preserving existing
- * Gallery Summary fields on conflict. Strictly fail-open.
+ * Gallery Summary fields on conflict, and keeps `enriched_at` untouched so the
+ * hourly authoritative detail backfill still captures full model/tag metadata.
  */
 export async function upsertGalleryEnrichmentFromImageMeta(
   meta: ImageMeta,
@@ -254,10 +262,6 @@ export async function upsertGalleryEnrichmentFromImageMeta(
     meta.release_time ?? gallery.release_time
   );
   const rawTags = Array.isArray(meta.tags) ? meta.tags : [];
-  const cleanedTags = cleanGalleryTags(rawTags, title);
-  const markEnriched = Boolean(
-    modelName || modelNameCn || cleanedTags.length > 0 || releaseTime
-  );
 
   return executeEnrichmentUpsert(db, {
     id: gallery.id,
@@ -284,7 +288,7 @@ export async function upsertGalleryEnrichmentFromImageMeta(
     releaseTime,
     authoritativeSummary: false,
     authoritativeUploadedImages: hasExplicitUploaded,
-    markEnriched,
+    markEnriched: false,
   });
 }
 

@@ -1,4 +1,6 @@
+import { randomUUID } from "node:crypto";
 import { neon } from "@neondatabase/serverless";
+import type { DbRow } from "@/lib/db";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { DbClient } from "@/lib/db";
 import { matchSearchCategories } from "@/lib/search-categories";
@@ -33,9 +35,6 @@ interface SeedTag {
   name: string;
   gallery_count: number;
 }
-
-const TEST_ID_MIN = 900_000;
-const TEST_ID_MAX = 909_999;
 
 const SEED_GALLERIES: SeedGallery[] = [
   {
@@ -231,21 +230,31 @@ const SEED_TAGS: SeedTag[] = [
 describe.skipIf(!TEST_DATABASE_URL)(
   "Neon Postgres real-DB search relevance benchmark",
   () => {
+    const testSchema = `test_search_${randomUUID().replace(/-/g, "")}`;
+    let rawSql: ReturnType<typeof neon>;
     let db: DbClient;
     let caps: SearchCapabilities;
 
     beforeAll(async () => {
-      db = neon(TEST_DATABASE_URL!) as unknown as DbClient;
-      caps = await ensureSearchSchema(db);
+      rawSql = neon(TEST_DATABASE_URL!);
+      const pathRows = (await rawSql.query("SHOW search_path")) as DbRow[];
+      const baseSearchPath = String(pathRows[0]?.search_path ?? "public");
 
-      await db.query(
-        "DELETE FROM galleries WHERE id BETWEEN $1 AND $2",
-        [TEST_ID_MIN, TEST_ID_MAX]
-      );
-      await db.query("DELETE FROM tags WHERE id BETWEEN $1 AND $2", [
-        TEST_ID_MIN,
-        TEST_ID_MAX,
-      ]);
+      await rawSql.query(`CREATE SCHEMA "${testSchema}"`);
+
+      db = {
+        async query(sqlText: string, params: unknown[] = []): Promise<DbRow[]> {
+          const results = await rawSql.transaction((txn) => [
+            txn.query(
+              `SET LOCAL search_path TO "${testSchema}", ${baseSearchPath}`
+            ),
+            txn.query(sqlText, params),
+          ]);
+          return (results[1] ?? []) as DbRow[];
+        },
+      };
+
+      caps = await ensureSearchSchema(db);
 
       for (const g of SEED_GALLERIES) {
         const searchTitle = normalizeSearchTitle(g.title);
@@ -300,15 +309,8 @@ describe.skipIf(!TEST_DATABASE_URL)(
     }, 60_000);
 
     afterAll(async () => {
-      if (!db) return;
-      await db.query(
-        "DELETE FROM galleries WHERE id BETWEEN $1 AND $2",
-        [TEST_ID_MIN, TEST_ID_MAX]
-      );
-      await db.query("DELETE FROM tags WHERE id BETWEEN $1 AND $2", [
-        TEST_ID_MIN,
-        TEST_ID_MAX,
-      ]);
+      if (!rawSql) return;
+      await rawSql.query(`DROP SCHEMA IF EXISTS "${testSchema}" CASCADE`);
     }, 30_000);
 
     const expectIdsContain = (ids: number[], expectedId: number, topK?: number) => {
@@ -366,8 +368,13 @@ describe.skipIf(!TEST_DATABASE_URL)(
       expect(q70Ids).not.toContain(900_001); // (70P – 1V) stripped
     });
 
-    it("supports Simplified/Traditional Chinese equivalence via pg_search t2s", async () => {
-      if (!caps.pg_search) return;
+    it("supports Simplified/Traditional Chinese equivalence via pg_search t2s", async (ctx) => {
+      if (!caps.pg_search) {
+        if (process.env.TEST_ALLOW_PG_TRGM_ONLY === "1") {
+          ctx.skip();
+        }
+        expect(caps.pg_search).toBe(true);
+      }
 
       const qTradBlue = await searchGalleries(db, { q: "蔚藍檔案" });
       expect(qTradBlue.items[0]?.id).toBe(900_001);

@@ -70,6 +70,7 @@ const CREATE_TRGM_INDEXES_SQL = [
   `CREATE INDEX IF NOT EXISTS galleries_search_tags_trgm_idx ON galleries USING GIN (search_tags gin_trgm_ops)`,
   `CREATE INDEX IF NOT EXISTS galleries_model_name_trgm_idx ON galleries USING GIN (model_name gin_trgm_ops)`,
   `CREATE INDEX IF NOT EXISTS galleries_model_name_cn_trgm_idx ON galleries USING GIN (model_name_cn gin_trgm_ops)`,
+  `CREATE INDEX IF NOT EXISTS galleries_category_trgm_idx ON galleries USING GIN (category gin_trgm_ops)`,
   `CREATE INDEX IF NOT EXISTS tags_name_trgm_idx ON tags USING GIN (name gin_trgm_ops)`,
   `CREATE INDEX IF NOT EXISTS tags_normalized_name_trgm_idx ON tags USING GIN (normalized_name gin_trgm_ops)`,
   `CREATE INDEX IF NOT EXISTS tags_search_name_trgm_idx ON tags USING GIN (search_name gin_trgm_ops)`,

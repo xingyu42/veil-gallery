@@ -137,6 +137,7 @@ describe("syncTags", () => {
     expect(tagUpserts.length).toBeGreaterThanOrEqual(8);
     for (const q of tagUpserts) {
       expect(q.sql).toMatch(/ON\s+CONFLICT\s*\(\s*id\s*\)\s+DO\s+UPDATE/i);
+      expect(q.sql).toMatch(/IS\s+DISTINCT\s+FROM/i);
     }
 
     // Verify normalized search_name is included in the first upsert batch

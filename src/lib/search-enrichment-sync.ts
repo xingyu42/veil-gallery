@@ -63,21 +63,14 @@ async function markEnrichedOnNotFound(
   db: DbClient,
   galleryId: number
 ): Promise<void> {
-  try {
-    await db.query(
-      `UPDATE galleries
-       SET uploaded_images = 0,
-           status = 'not_found',
-           enriched_at = NOW()
-       WHERE id = $1`,
-      [galleryId]
-    );
-  } catch (error) {
-    console.warn(
-      `[sync:enrichment] Failed to mark 404 gallery ${galleryId} non-displayable:`,
-      error
-    );
-  }
+  await db.query(
+    `UPDATE galleries
+     SET uploaded_images = 0,
+         status = 'not_found',
+         enriched_at = NOW()
+     WHERE id = $1`,
+    [galleryId]
+  );
 }
 
 /**
@@ -154,7 +147,9 @@ export async function syncGalleryEnrichment(
       throw error;
     }
 
-    const saved = await upsertGalleryEnrichmentFromDetail(detail, db);
+    const saved = await upsertGalleryEnrichmentFromDetail(detail, db, {
+      throwOnDbError: true,
+    });
     if (saved) {
       enrichedCount += 1;
     } else {

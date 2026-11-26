@@ -47,6 +47,7 @@ export default function TagsCloud({
   const [hasNext, setHasNext] = useState(initialData?.has_next ?? false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(initialError);
+  const [failedPage, setFailedPage] = useState<number | null>(null);
 
   const abortRef = useRef<AbortController | null>(null);
   const debounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -94,6 +95,7 @@ export default function TagsCloud({
 
       setLoading(true);
       setError(null);
+      setFailedPage(null);
       syncBrowserUrl(qVal, sortVal, pageNum);
       lastFetchedQuerySortRef.current = `${qVal}::${sortVal}`;
 
@@ -131,6 +133,7 @@ export default function TagsCloud({
         }
       } catch (err) {
         if (controller.signal.aborted && !timedOut) return;
+        setFailedPage(pageNum);
         setError(
           timedOut
             ? "标签加载超时，请稍后重试"
@@ -280,7 +283,7 @@ export default function TagsCloud({
           <p>{error}</p>
           <button
             type="button"
-            onClick={() => void fetchTags(query, sortMode, page)}
+            onClick={() => void fetchTags(query, sortMode, failedPage ?? page)}
             className="mt-2 text-xs text-accent underline"
           >
             重试加载

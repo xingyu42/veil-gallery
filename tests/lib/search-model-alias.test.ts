@@ -398,5 +398,44 @@ describe("searchGalleries Model Alias Expansion", () => {
     );
     expect(unified).toBeDefined();
     expect(unified!.sql).not.toMatch(/AND\s+NOT\s*\(/i);
+    expect(unified!.sql).not.toMatch(/concat_ws/i);
+    expect(unified!.sql).toMatch(/search_title\s+ILIKE/i);
+
+    // CJK model + CJK keyword keeps unmatched CJK keyword ("泳装") via SQL matched_tokens
+    const t2sExecuted: Array<{ sql: string; params: unknown[] }> = [];
+    const t2sQuery = vi.fn(async (sql: string, params: unknown[] = []) => {
+      t2sExecuted.push({ sql, params });
+      if (/FROM\s+sync_state/i.test(sql)) {
+        return [{ value: { pg_search: false, pg_trgm: true } }];
+      }
+      if (/GROUP\s+BY\s+model_name/i.test(sql)) {
+        return [
+          {
+            model_name: "Li Li Sha",
+            sample_cn: "李丽莎",
+            matched_tokens: ["李麗莎"],
+            alias_count: 5,
+          },
+        ];
+      }
+      if (/FROM\s+galleries/i.test(sql)) {
+        if (/COUNT\(\*\)::int\s+AS\s+total_count\s+FROM\s+galleries/i.test(sql)) {
+          return [{ total_count: 1 }];
+        }
+        return [makeRow(502, { total_count: 1 })];
+      }
+      return [];
+    });
+
+    await searchGalleries(
+      { query: t2sQuery },
+      { q: "李麗莎 泳装", sort: "relevance", limit: 12, offset: 0 }
+    );
+    const t2sAliasTier = t2sExecuted.find(
+      (e) => /FROM\s+galleries/i.test(e.sql) && /AND\s+NOT\s*\(/i.test(e.sql)
+    )!;
+    expect(t2sAliasTier.params).toContain("%li%");
+    expect(t2sAliasTier.params).toContain("%sha%");
+    expect(t2sAliasTier.params).toContain("%泳装%");
   });
 });

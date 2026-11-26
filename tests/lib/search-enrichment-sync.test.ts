@@ -320,4 +320,30 @@ describe("syncGalleryEnrichment", () => {
       }
     }
   });
+
+  it("aborts immediately on DB write error instead of burning remaining upstream fetches", async () => {
+    const db: DbClient = {
+      async query(sql: string): Promise<DbRow[]> {
+        if (/SELECT\s+id\s+FROM\s+galleries/i.test(sql)) {
+          return [{ id: 701 }, { id: 702 }, { id: 703 }];
+        }
+        if (/INSERT\s+INTO\s+galleries/i.test(sql)) {
+          throw new Error("DB write failed");
+        }
+        return [];
+      },
+    };
+    const fetchJson = vi.fn(async (path: string) => {
+      const id = Number(path.split("/").pop());
+      return makeGalleryDetail(id);
+    });
+
+    await expect(
+      syncGalleryEnrichment(db, {
+        minDelayMs: 0,
+        fetchJson,
+      })
+    ).rejects.toThrow("DB write failed");
+    expect(fetchJson).toHaveBeenCalledTimes(1);
+  });
 });

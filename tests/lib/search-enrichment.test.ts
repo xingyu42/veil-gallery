@@ -107,7 +107,9 @@ describe("search-enrichment", () => {
     const { sql, params } = queries[0]!;
     expect(sql).toMatch(/INSERT\s+INTO\s+galleries/i);
     expect(sql).toMatch(/ON\s+CONFLICT\s*\(\s*id\s*\)\s+DO\s+UPDATE/i);
-    expect(sql).toMatch(/enriched_at\s*=\s*NOW\(\)/i);
+    // Partial ImageMeta never sets enriched_at (preserves existing enrichment timestamp)
+    expect(sql).not.toMatch(/enriched_at\s*=\s*NOW\(\)/i);
+    expect(sql).toMatch(/enriched_at\s*=\s*galleries\.enriched_at/i);
     // Preserve existing gallery summary cover/counts on conflict (do not inflate uploaded_images from image_count)
     expect(sql).toMatch(/COALESCE\(\s*galleries\.cover_image_id/i);
     expect(sql).toMatch(/uploaded_images\s*=\s*galleries\.uploaded_images/i);
@@ -178,6 +180,11 @@ describe("search-enrichment", () => {
         failingDb
       )
     ).resolves.toBe(false);
+    await expect(
+      upsertGalleryEnrichmentFromDetail(detail, failingDb, {
+        throwOnDbError: true,
+      })
+    ).rejects.toThrow("connection timeout");
     expect(warnSpy).toHaveBeenCalledTimes(2);
     warnSpy.mockRestore();
 
