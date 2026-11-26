@@ -20,6 +20,7 @@
     "@vercel/analytics": "^2.0.1",
     "@vercel/speed-insights": "^2.0.0",
     "next": "15.5.7",
+    "opencc-js": "^1.4.2",
     "react": "19.0.1",
     "react-dom": "19.0.1",
     "yet-another-react-lightbox": "^3.32.2"

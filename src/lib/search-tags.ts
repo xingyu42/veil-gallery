@@ -1,9 +1,8 @@
 import type { DbClient, DbRow } from "./db";
-import { sanitizeDbErrorMessage } from "./db-error";
 import { withSearchCache } from "./search-cache";
 import { normalizeSearchQuery, normalizeSearchText } from "./search-normalize";
 import { getSearchCapabilities } from "./search-schema";
-import { escapeLikePattern, isPgSearchUnavailableError } from "./search-sql";
+import { escapeLikePattern } from "./search-sql";
 import {
   type UpstreamStopReason,
   classifyUpstreamStopReason,
@@ -535,7 +534,6 @@ async function executeRankedTagSearch(
   sort: TagSort,
   limit: number,
   offset: number,
-  usePgSearch: boolean,
   hasPgTrgm: boolean
 ): Promise<{ items: TagItem[]; total: number }> {
   const exactRaw = rawQuery;
@@ -567,30 +565,16 @@ async function executeRankedTagSearch(
     ? "(name ILIKE $3 ESCAPE '\\' OR normalized_name ILIKE $3 ESCAPE '\\' OR search_name ILIKE $6 ESCAPE '\\')"
     : "(name ILIKE $3 ESCAPE '\\' OR normalized_name ILIKE $3 ESCAPE '\\')";
 
-  const ftsPrimaryExpr =
-    usePgSearch && hasNormalized
-      ? "(name ### $4 OR name &&& $4 OR normalized_name ### $4 OR normalized_name &&& $4 OR search_name ### $4 OR search_name &&& $4)"
-      : null;
-
-  const tier1Expr = ftsPrimaryExpr
-    ? `(${substrExpr} OR ${ftsPrimaryExpr})`
-    : substrExpr;
-
-  const fuzzyExpr =
-    usePgSearch && hasNormalized
-      ? "(name ||| $4::pdb.fuzzy(1) OR normalized_name ||| $4::pdb.fuzzy(1) OR search_name ||| $4::pdb.fuzzy(1))"
-      : hasPgTrgm
-        ? "(name % $1 OR normalized_name % $1)"
-        : null;
-
-  const whereParts = [exactExpr, prefixExpr, tier1Expr];
-  if (fuzzyExpr) whereParts.push(fuzzyExpr);
+  const whereParts = [exactExpr, prefixExpr, substrExpr];
+  if (hasPgTrgm) {
+    whereParts.push("(name % $1 OR normalized_name % $1)");
+  }
   const whereClause = whereParts.join(" OR ");
 
   const rankCase = `CASE
     WHEN ${exactExpr} THEN 3
     WHEN ${prefixExpr} THEN 2
-    WHEN ${tier1Expr} THEN 1
+    WHEN ${substrExpr} THEN 1
     ELSE 0
   END`;
 
@@ -647,7 +631,7 @@ export async function loadCachedTagPage(
 
 /**
  * Search and paginate the full synced `tags` directory in Neon Postgres.
- * Ranks matches by `exact > prefix > substring/FTS > gallery_count DESC`
+ * Ranks matches by `exact > prefix > substring > pg_trgm similarity > gallery_count DESC`
  * when `q` is non-empty.
  */
 export async function searchTags(
@@ -696,49 +680,15 @@ export async function searchTags(
 
   const normalizedQuery = normalizeSearchQuery(rawQuery);
   const caps = await getSearchCapabilities(db);
-
-  let page: { items: TagItem[]; total: number };
-  if (caps.pg_search && normalizedQuery) {
-    try {
-      page = await executeRankedTagSearch(
-        db,
-        rawQuery,
-        normalizedQuery,
-        sort,
-        limit,
-        offset,
-        true,
-        caps.pg_trgm
-      );
-    } catch (error) {
-      if (!isPgSearchUnavailableError(error)) throw error;
-      console.warn(
-        "[search-tags] pg_search query failed, falling back to pg_trgm/ILIKE:",
-        sanitizeDbErrorMessage(error)
-      );
-      page = await executeRankedTagSearch(
-        db,
-        rawQuery,
-        normalizedQuery,
-        sort,
-        limit,
-        offset,
-        false,
-        caps.pg_trgm
-      );
-    }
-  } else {
-    page = await executeRankedTagSearch(
-      db,
-      rawQuery,
-      normalizedQuery,
-      sort,
-      limit,
-      offset,
-      false,
-      caps.pg_trgm
-    );
-  }
+  const page = await executeRankedTagSearch(
+    db,
+    rawQuery,
+    normalizedQuery,
+    sort,
+    limit,
+    offset,
+    caps.pg_trgm
+  );
 
   const nextOffset = offset + page.items.length;
   return {

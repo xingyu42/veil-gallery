@@ -138,12 +138,12 @@ describe("GET /api/tags", () => {
     expect(executed[0]!.sql).toMatch(/ORDER\s+BY\s+LOWER\(name\)\s+ASC/i);
   });
 
-  it("supports server-side keyword search with pg_search and falls back to pg_trgm/ILIKE when unavailable", async () => {
+  it("supports server-side keyword search using pg_trgm and ILIKE ranking", async () => {
     const executed: Array<{ sql: string; params: unknown[] }> = [];
     const query = vi.fn(async (sql: string, params: unknown[] = []) => {
       executed.push({ sql, params });
       if (/FROM\s+sync_state/i.test(sql)) {
-        return [{ value: { pg_search: false, pg_trgm: true } }];
+        return [{ value: { pg_trgm: true } }];
       }
       return [
         {

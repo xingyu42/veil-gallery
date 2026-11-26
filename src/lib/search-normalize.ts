@@ -1,6 +1,12 @@
+import { Converter } from "opencc-js/t2cn";
+import { dedupeTags } from "./search-tag-utils";
+
+export { dedupeTags };
+
 const TRAILING_COUNT_MARKER_RE =
   /(\s*[(\[（【]\s*\d+\s*[pPvV](?:\s*[-–—~+/]\s*\d+\s*[pPvV])*\s*[)\]）】])+\s*$/u;
 
+const HAN_RE = /\p{Script=Han}/u;
 const CJK_CHAR_CLASS =
   "\\p{Script=Han}\\p{Script=Hiragana}\\p{Script=Katakana}\\p{Script=Hangul}";
 const CJK_TO_ALNUM_RE = new RegExp(`([${CJK_CHAR_CLASS}])([a-z0-9])`, "gu");
@@ -8,6 +14,17 @@ const ALNUM_TO_CJK_RE = new RegExp(`([a-z0-9])([${CJK_CHAR_CLASS}])`, "gu");
 const LATIN_TO_DIGIT_RE = /([a-z])([0-9])/g;
 const DIGIT_TO_LATIN_RE = /([0-9])([a-z])/g;
 const NON_WORD_RE = /[^\p{L}\p{N}]+/gu;
+
+const t2sConverter = Converter({ from: "t", to: "cn" });
+
+/**
+ * Convert Traditional Chinese characters to Simplified Chinese on the server
+ * using OpenCC, with a fast-path skip for strings without Han characters.
+ */
+export function toSimplifiedChinese(input: string): string {
+  if (!HAN_RE.test(input)) return input;
+  return t2sConverter(input);
+}
 
 /**
  * Strip trailing page/video count markers such as `(70P)`, `(70P – 1V)`, or `[12P]`
@@ -19,12 +36,12 @@ export function stripTrailingCountMarker(title: string): string {
 
 /**
  * Normalize text for search indexing and querying:
- * - NFKC fullwidth-to-halfwidth folding + lowercase
+ * - NFKC fullwidth-to-halfwidth folding + Traditional-to-Simplified Chinese + lowercase
  * - Space insertion across CJK <-> ASCII alphanumeric boundaries
  * - Symbol/punctuation boundaries collapsed into single spaces
  */
 export function normalizeSearchText(input: string): string {
-  const folded = input.normalize("NFKC").toLowerCase();
+  const folded = toSimplifiedChinese(input.normalize("NFKC")).toLowerCase();
   const spaced = folded
     .replace(CJK_TO_ALNUM_RE, "$1 $2")
     .replace(ALNUM_TO_CJK_RE, "$1 $2")
@@ -46,21 +63,6 @@ export function normalizeSearchTitle(title: string): string {
 /** Normalize a user search query with the same tokenization rules as indexed text. */
 export function normalizeSearchQuery(query: string): string {
   return normalizeSearchText(query);
-}
-
-/** Deduplicate raw tags while preserving order and trimming whitespace. */
-export function dedupeTags(tags: readonly string[]): string[] {
-  const seen = new Set<string>();
-  const result: string[] = [];
-  for (const raw of tags) {
-    const trimmed = raw.trim();
-    if (!trimmed) continue;
-    const key = trimmed.normalize("NFKC").toLowerCase();
-    if (seen.has(key)) continue;
-    seen.add(key);
-    result.push(trimmed);
-  }
-  return result;
 }
 
 /**

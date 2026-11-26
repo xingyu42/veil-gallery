@@ -10,7 +10,7 @@ import {
 } from "react";
 import GalleryCard from "./GalleryCard";
 import type { SearchGalleriesResult, SearchSort } from "@/lib/search-galleries";
-import { dedupeTags } from "@/lib/search-normalize";
+import { dedupeTags } from "@/lib/search-tag-utils";
 import type { CategoryItem, GalleryListItem, TagItem } from "@/lib/types";
 
 const DEBOUNCE_MS = 300;

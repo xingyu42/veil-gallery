@@ -28,20 +28,6 @@ export function escapeLikePattern(value: string): string {
 }
 
 /**
- * Identify errors caused by ParadeDB `pg_search` extension, schema, type,
- * operator, or BM25 index being absent on the target Postgres instance.
- * Intentionally excludes general SQL syntax errors so bugs are never masked.
- */
-export function isPgSearchUnavailableError(error: unknown): boolean {
-  if (!(error instanceof Error)) return false;
-  const msg = error.message;
-  if (/\bsyntax error\b/i.test(msg)) return false;
-  return /extension[^"\n]*pg_search|access method\s+"?paradedb"?|schema\s+"?pdb"?\s+does not exist|(?:type|function)\s+"?pdb\.[^"\s]*"?\s+does not exist|operator does not exist|\b(?:galleries|tags)_bm25_idx\b/i.test(
-    msg
-  );
-}
-
-/**
  * Parse a strict positive integer (`>= 1`) from a query string parameter.
  * Returns `null` when absent/blank, or `NaN` when invalid.
  */

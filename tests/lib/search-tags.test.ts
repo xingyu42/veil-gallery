@@ -46,21 +46,19 @@ function createFakeSyncDb(initialCursor?: Record<string, unknown>) {
 }
 
 describe("ensureSearchSchema (tags)", () => {
-  it("creates tags table along with gallery_count, pg_trgm, and pg_search indexes", async () => {
+  it("creates tags table along with gallery_count and pg_trgm indexes", async () => {
     const { db, queries } = createFakeSyncDb();
 
     const caps = await ensureSearchSchema(db);
 
-    expect(caps.pg_search).toBe(true);
     expect(caps.pg_trgm).toBe(true);
 
     const allSql = queries.map((q) => q.sql).join("\n");
     expect(allSql).toMatch(/CREATE\s+TABLE\s+IF\s+NOT\s+EXISTS\s+tags/i);
-    expect(allSql).toMatch(/pg_catalog\.to_regclass\('galleries'\)/i);
-    expect(allSql).toMatch(/series_number::pdb\.chinese_compatible/i);
+    expect(allSql).toMatch(/galleries_search_title_trgm_idx/i);
     expect(allSql).toMatch(/tags_gallery_count_idx/i);
     expect(allSql).toMatch(/tags_name_trgm_idx/i);
-    expect(allSql).toMatch(/tags_bm25_idx/i);
+    expect(allSql).not.toMatch(/pg_search|bm25_idx/i);
   });
 });
 
@@ -561,55 +559,6 @@ describe("searchTags", () => {
     const tagQuery = executed.find((e) => /FROM\s+tags/i.test(e.sql))!;
     expect(tagQuery.sql).toMatch(/CASE\s+WHEN/i);
     expect(tagQuery.sql).toMatch(/ORDER\s+BY[\s\S]*gallery_count\s+DESC/i);
-  });
-
-  it("falls back on missing pg_search index/extension/operator errors without masking unrelated SQL syntax errors", async () => {
-    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
-
-    const missingIdxDb: DbClient = {
-      async query(sql: string): Promise<DbRow[]> {
-        if (/FROM\s+sync_state/i.test(sql)) {
-          return [{ value: { pg_search: true, pg_trgm: true } }];
-        }
-        if (/###/.test(sql)) {
-          throw new Error('index "tags_bm25_idx" does not exist');
-        }
-        if (/FROM\s+tags/i.test(sql)) {
-          return [
-            {
-              id: 21,
-              name: "丝袜",
-              normalized_name: "丝袜",
-              gallery_count: 100,
-              total_count: 1,
-            },
-          ];
-        }
-        return [];
-      },
-    };
-
-    const fallbackResult = await searchTags(missingIdxDb, { q: "丝袜" });
-    expect(fallbackResult.items.map((t) => t.id)).toEqual([21]);
-    expect(warnSpy).toHaveBeenCalled();
-
-    const syntaxErrDb: DbClient = {
-      async query(sql: string): Promise<DbRow[]> {
-        if (/FROM\s+sync_state/i.test(sql)) {
-          return [{ value: { pg_search: true, pg_trgm: true } }];
-        }
-        if (/###/.test(sql)) {
-          throw new Error('syntax error at or near "pdb.fuzzy"');
-        }
-        return [];
-      },
-    };
-
-    await expect(searchTags(syntaxErrDb, { q: "丝袜" })).rejects.toThrow(
-      'syntax error at or near "pdb.fuzzy"'
-    );
-
-    warnSpy.mockRestore();
   });
 
   it("loads unfiltered tag pages via top-level total count separation without COUNT(*) OVER()", async () => {

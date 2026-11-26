@@ -99,12 +99,12 @@ describe("GET /api/search", () => {
     expect(query).not.toHaveBeenCalled();
   });
 
-  it("returns paginated GalleryListItem rows with CDN Cache-Control and pg_search phrase/AND ranking", async () => {
+  it("returns paginated GalleryListItem rows with CDN Cache-Control and ILIKE/trgm ranking", async () => {
     const executed: Array<{ sql: string; params: unknown[] }> = [];
     const query = vi.fn(async (sql: string, params: unknown[] = []) => {
       executed.push({ sql, params });
       if (/FROM\s+sync_state/i.test(sql)) {
-        return [{ value: { pg_search: true, pg_trgm: true } }];
+        return [{ value: { pg_trgm: true } }];
       }
       if (isCategoryAggSql(sql)) {
         return [
@@ -185,9 +185,8 @@ describe("GET /api/search", () => {
       (e) => /FROM\s+galleries/i.test(e.sql) && !isCategoryAggSql(e.sql) && !isAliasLookupSql(e.sql)
     );
     expect(searchSql).toBeDefined();
-    expect(searchSql!.sql).toContain("###");
-    expect(searchSql!.sql).toContain("&&&");
-    expect(searchSql!.sql).toContain("pdb.score(id)");
+    expect(searchSql!.sql).toMatch(/ILIKE/i);
+    expect(searchSql!.sql).toMatch(/similarity\(/i);
     expect(searchSql!.params).toContain("xingyan 星颜社");
   });
 
@@ -196,7 +195,7 @@ describe("GET /api/search", () => {
     const query = vi.fn(async (sql: string, params: unknown[] = []) => {
       executed.push({ sql, params });
       if (/FROM\s+sync_state/i.test(sql)) {
-        return [{ value: { pg_search: true, pg_trgm: true } }];
+        return [{ value: { pg_trgm: true } }];
       }
       if (isCategoryAggSql(sql)) return [];
       return [makeDbRow(101, { total_count: 1 })];
@@ -226,7 +225,7 @@ describe("GET /api/search", () => {
     const query = vi.fn(async (sql: string, params: unknown[] = []) => {
       executed.push({ sql, params });
       if (/FROM\s+sync_state/i.test(sql)) {
-        return [{ value: { pg_search: true, pg_trgm: true } }];
+        return [{ value: { pg_trgm: true } }];
       }
       if (isCategoryAggSql(sql)) {
         return [
@@ -286,13 +285,13 @@ describe("GET /api/search", () => {
     expect(combinedSql.params).toContain("Cosplay");
   });
 
-  it("triggers fuzzy / pg_trgm fallback when primary pg_search returns too few hits", async () => {
+  it("triggers pg_trgm similarity fallback when primary recall returns fewer than 5 hits", async () => {
     const executed: Array<{ sql: string; params: unknown[] }> = [];
     let galleryCalls = 0;
     const query = vi.fn(async (sql: string, params: unknown[] = []) => {
       executed.push({ sql, params });
       if (/FROM\s+sync_state/i.test(sql)) {
-        return [{ value: { pg_search: true, pg_trgm: true } }];
+        return [{ value: { pg_trgm: true } }];
       }
       if (isCategoryAggSql(sql)) {
         return [];
@@ -300,10 +299,8 @@ describe("GET /api/search", () => {
       if (/FROM\s+galleries/i.test(sql)) {
         galleryCalls += 1;
         if (galleryCalls === 1) {
-          // Primary returns only 1 match (< 5 threshold)
           return [makeDbRow(501, { title: "Xingy Match", total_count: 1 })];
         }
-        // Fallback returns 2 fuzzy/trgm matches
         return [
           makeDbRow(502, { title: "XingYan Studio", total_count: 2 }),
           makeDbRow(503, { title: "XingYan Vol.12", total_count: 2 }),
@@ -325,26 +322,19 @@ describe("GET /api/search", () => {
       (e) => /FROM\s+galleries/i.test(e.sql) && !isCategoryAggSql(e.sql) && !isAliasLookupSql(e.sql)
     );
     expect(galleryQueries).toHaveLength(2);
-    expect(galleryQueries[1]!.sql).toMatch(/pdb\.fuzzy|similarity/i);
+    expect(galleryQueries[1]!.sql).toMatch(/word_similarity/i);
   });
 
-  it("falls back gracefully to pg_trgm / ILIKE when pg_search is unavailable", async () => {
+  it("works cleanly with ILIKE even when pg_trgm is disabled", async () => {
     const executed: Array<{ sql: string; params: unknown[] }> = [];
-    let galleryCalls = 0;
     const query = vi.fn(async (sql: string, params: unknown[] = []) => {
       executed.push({ sql, params });
       if (/FROM\s+sync_state/i.test(sql)) {
-        return [{ value: { pg_search: false, pg_trgm: true } }];
+        return [{ value: { pg_trgm: false } }];
       }
-      if (isCategoryAggSql(sql)) {
-        return [];
-      }
+      if (isCategoryAggSql(sql)) return [];
       if (/FROM\s+galleries/i.test(sql)) {
-        galleryCalls += 1;
-        if (galleryCalls === 1) {
-          return [makeDbRow(601, { title: "Fallback Match", total_count: 1 })];
-        }
-        return [];
+        return [makeDbRow(601, { title: "Fallback Match", total_count: 1 })];
       }
       return [];
     });
@@ -358,8 +348,9 @@ describe("GET /api/search", () => {
     const galleryQueries = executed.filter(
       (e) => /FROM\s+galleries/i.test(e.sql) && !isCategoryAggSql(e.sql) && !isAliasLookupSql(e.sql)
     );
-    expect(galleryQueries.some((q) => q.sql.includes("###"))).toBe(false);
-    expect(galleryQueries[0]!.sql).toMatch(/ILIKE|similarity/i);
+    expect(galleryQueries).toHaveLength(1);
+    expect(galleryQueries[0]!.sql).toMatch(/ILIKE/i);
+    expect(galleryQueries[0]!.sql).not.toMatch(/similarity/i);
   });
 
   it("returns up to 12 matched_tags when q is non-empty and skips tag query when q is empty", async () => {
@@ -367,7 +358,7 @@ describe("GET /api/search", () => {
     const query = vi.fn(async (sql: string, params: unknown[] = []) => {
       executed.push({ sql, params });
       if (/FROM\s+sync_state/i.test(sql)) {
-        return [{ value: { pg_search: true, pg_trgm: true } }];
+        return [{ value: { pg_trgm: true } }];
       }
       if (/FROM\s+galleries/i.test(sql)) {
         return [makeDbRow(701, { total_count: 1 })];
@@ -408,55 +399,12 @@ describe("GET /api/search", () => {
     expect(executed.some((e) => /FROM\s+tags/i.test(e.sql))).toBe(false);
   });
 
-  it("supports tag-only browsing without q using Hybrid Tag Filter (tags @> ARRAY OR title/category phrase match)", async () => {
+  it("supports tag-only browsing and multi-tag AND intersection alongside q and category", async () => {
     const executed: Array<{ sql: string; params: unknown[] }> = [];
     const query = vi.fn(async (sql: string, params: unknown[] = []) => {
       executed.push({ sql, params });
       if (/FROM\s+sync_state/i.test(sql)) {
-        return [{ value: { pg_search: true, pg_trgm: true } }];
-      }
-      if (/FROM\s+galleries/i.test(sql)) {
-        return [
-          makeDbRow(801, {
-            title: "Unenriched 丝袜 Gallery (40P)",
-            total_count: 1,
-          }),
-        ];
-      }
-      return [];
-    });
-    mocks.getDb.mockReturnValue({ query });
-
-    const res = await GET(
-      makeRequest(`tag=${encodeURIComponent("丝袜")}&limit=12&offset=0`)
-    );
-    expect(res.status).toBe(200);
-    expect(res.headers.get("Cache-Control")).toBe(
-      "public, s-maxage=300, stale-while-revalidate=1800"
-    );
-
-    const body = await res.json();
-    expect(body.tags).toEqual(["丝袜"]);
-    expect(body.q).toBe("");
-    expect(body.items.map((i: { id: number }) => i.id)).toEqual([801]);
-    expect(body.matched_tags).toEqual([]);
-
-    const gallerySql = executed.find(
-      (e) => /FROM\s+galleries/i.test(e.sql) && !isCategoryAggSql(e.sql) && !isAliasLookupSql(e.sql)
-    )!;
-    expect(gallerySql.sql).toMatch(/tags\s*@>\s*ARRAY\[\$\d+\]::text\[\]/i);
-    expect(gallerySql.sql).toMatch(/search_title\s*###\s*\$\d+/i);
-    expect(gallerySql.sql).toMatch(/category\s*###\s*\$\d+/i);
-    expect(gallerySql.params).toContain("丝袜");
-  });
-
-  it("intersects multiple tag filters with AND alongside q and category, and falls back to ILIKE when pg_search is unavailable", async () => {
-    const executed: Array<{ sql: string; params: unknown[] }> = [];
-    let pgSearchEnabled = true;
-    const query = vi.fn(async (sql: string, params: unknown[] = []) => {
-      executed.push({ sql, params });
-      if (/FROM\s+sync_state/i.test(sql)) {
-        return [{ value: { pg_search: pgSearchEnabled, pg_trgm: true } }];
+        return [{ value: { pg_trgm: true } }];
       }
       if (isCategoryAggSql(sql)) {
         return [{ name: "Cosplay", gallery_count: 50 }];
@@ -468,70 +416,48 @@ describe("GET /api/search", () => {
     });
     mocks.getDb.mockReturnValue({ query });
 
-    // Multi-tag with duplicate tag + q + category (pg_search enabled)
+    const singleTagRes = await GET(
+      makeRequest(`tag=${encodeURIComponent("丝袜")}&limit=12&offset=0`)
+    );
+    expect(singleTagRes.status).toBe(200);
+    const singleSql = executed.find(
+      (e) => /FROM\s+galleries/i.test(e.sql) && !isCategoryAggSql(e.sql) && !isAliasLookupSql(e.sql)
+    )!;
+    expect(singleSql.sql).toMatch(/tags\s*@>\s*ARRAY\[\$\d+\]::text\[\]/i);
+    expect(singleSql.params).toContain("%丝袜%");
+
+    // Multi-tag with duplicate tag + q + category
+    executed.length = 0;
     const res = await GET(
       makeRequest(
-        `q=${encodeURIComponent("优香")}&category=Cosplay&tag=${encodeURIComponent("丝袜")}&tag=${encodeURIComponent("Cosplay")}&tag=${encodeURIComponent(" 丝袜 ")}`
+        `q=${encodeURIComponent("优香")}&category=Cosplay&tag=${encodeURIComponent("开裆丝袜")}&tag=${encodeURIComponent("Cosplay")}&tag=${encodeURIComponent(" 开裆丝袜 ")}`
       )
     );
     expect(res.status).toBe(200);
     const body = await res.json();
-    expect(body.tags).toEqual(["丝袜", "Cosplay"]);
+    expect(body.tags).toEqual(["开裆丝袜", "Cosplay"]);
     expect(body.category).toBe("Cosplay");
     expect(body.q).toBe("优香");
 
-    const pgSearchSql = executed.find(
+    const multiSql = executed.find(
       (e) => /FROM\s+galleries/i.test(e.sql) && !isCategoryAggSql(e.sql) && !isAliasLookupSql(e.sql)
     )!;
-    const arrayMatches = pgSearchSql.sql.match(/tags\s*@>\s*ARRAY\[\$\d+\]::text\[\]/gi) ?? [];
+    const arrayMatches =
+      multiSql.sql.match(/tags\s*@>\s*ARRAY\[\$\d+\]::text\[\]/gi) ?? [];
     expect(arrayMatches).toHaveLength(2);
-    expect(pgSearchSql.sql).toMatch(/AND\s+\(?category\s*=\s*\$\d+/i);
-    expect(pgSearchSql.params).toContain("丝袜");
-    expect(pgSearchSql.params).toContain("Cosplay");
-    expect(pgSearchSql.params).toContain("cosplay");
-
-    // Tag-only browsing when pg_search is unavailable (falls back to ILIKE phrase match)
-    executed.length = 0;
-    pgSearchEnabled = false;
-    const fallbackRes = await GET(
-      makeRequest(
-        `tag=${encodeURIComponent("开裆丝袜")}&tag=${encodeURIComponent("Cosplay")}`
-      )
-    );
-    expect(fallbackRes.status).toBe(200);
-    const fallbackSql = executed.find(
-      (e) => /FROM\s+galleries/i.test(e.sql) && !isCategoryAggSql(e.sql) && !isAliasLookupSql(e.sql)
-    )!;
-    expect(fallbackSql.sql).not.toContain("###");
-    const fallbackArrayMatches =
-      fallbackSql.sql.match(/tags\s*@>\s*ARRAY\[\$\d+\]::text\[\]/gi) ?? [];
-    expect(fallbackArrayMatches).toHaveLength(2);
-    // CJK tag uses unpadded ILIKE so contiguous CJK titles (e.g. 开裆丝袜ol) match;
-    // pure ASCII/Latin tag uses space-padded ILIKE to respect word boundaries.
-    expect(fallbackSql.sql).toMatch(/\bsearch_title\s+ILIKE\s+\$\d+\s+ESCAPE/i);
-    expect(fallbackSql.sql).toMatch(
+    expect(multiSql.sql).toMatch(/\bsearch_title\s+ILIKE\s+\$\d+\s+ESCAPE/i);
+    expect(multiSql.sql).toMatch(
       /\(' '\s*\|\|\s*search_title\s*\|\|\s*' '\)\s+ILIKE\s+\$\d+\s+ESCAPE/i
     );
-    expect(fallbackSql.sql).toMatch(
+    expect(multiSql.sql).toMatch(
       /REGEXP_REPLACE\([\s\S]*NORMALIZE\(LOWER\(COALESCE\(category,\s*''\)\),\s*NFKC\)/i
     );
-    expect(fallbackSql.params).toContain("%开裆丝袜%");
-    expect(fallbackSql.params).not.toContain("% 开裆丝袜 %");
-    expect(fallbackSql.params).toContain("% cosplay %");
+    expect(multiSql.params).toContain("%开裆丝袜%");
+    expect(multiSql.params).not.toContain("% 开裆丝袜 %");
+    expect(multiSql.params).toContain("% cosplay %");
 
     executed.length = 0;
-    const playFallbackRes = await GET(makeRequest("tag=play"));
-    expect(playFallbackRes.status).toBe(200);
-    const playFallbackSql = executed.find(
-      (e) => /FROM\s+galleries/i.test(e.sql) && !isCategoryAggSql(e.sql) && !isAliasLookupSql(e.sql)
-    )!;
-    expect(playFallbackSql.params).toContain("% play %");
-
-    executed.length = 0;
-    const mixedBrandFallbackRes = await GET(
-      makeRequest(`tag=${encodeURIComponent("XingYan星颜社")}`)
-    );
-    expect(mixedBrandFallbackRes.status).toBe(200);
+    await GET(makeRequest(`tag=${encodeURIComponent("XingYan星颜社")}`));
     const mixedBrandSql = executed.find(
       (e) => /FROM\s+galleries/i.test(e.sql) && !isCategoryAggSql(e.sql) && !isAliasLookupSql(e.sql)
     )!;
@@ -539,13 +465,12 @@ describe("GET /api/search", () => {
     expect(mixedBrandSql.params).toContain("%xingyan 星颜社%");
   });
 
-  it("applies full tiered field boost weights: model_name_cn / model_name > title phrase > title tokens > tags > category", async () => {
+  it("applies tiered relevance ordering: model_name_cn / model_name > search_title > search_tags > category", async () => {
     const executed: Array<{ sql: string; params: unknown[] }> = [];
-    let pgSearchEnabled = true;
     const query = vi.fn(async (sql: string, params: unknown[] = []) => {
       executed.push({ sql, params });
       if (/FROM\s+sync_state/i.test(sql)) {
-        return [{ value: { pg_search: pgSearchEnabled, pg_trgm: true } }];
+        return [{ value: { pg_trgm: true } }];
       }
       if (isCategoryAggSql(sql)) return [];
       if (/FROM\s+galleries/i.test(sql)) {
@@ -557,58 +482,20 @@ describe("GET /api/search", () => {
 
     const res = await GET(makeRequest("q=hoshilily%20cosplay&limit=12&offset=0"));
     expect(res.status).toBe(200);
-    const pgSql = executed.find(
+    const searchSql = executed.find(
       (e) => /FROM\s+galleries/i.test(e.sql) && !isCategoryAggSql(e.sql) && !isAliasLookupSql(e.sql)
     )!.sql;
-
-    const extractBoost = (pattern: RegExp): number => {
-      const m = pgSql.match(pattern);
-      expect(m).not.toBeNull();
-      return Number(m![1]);
-    };
-
-    const modelCnPhrase = extractBoost(/model_name_cn\s+###\s+\$1::pdb\.boost\(([\d.]+)\)/);
-    const modelCnAnd = extractBoost(/model_name_cn\s+&&&\s+\$1::pdb\.boost\(([\d.]+)\)/);
-    const modelPhrase = extractBoost(/model_name\s+###\s+\$1::pdb\.boost\(([\d.]+)\)/);
-    const modelAnd = extractBoost(/model_name\s+&&&\s+\$1::pdb\.boost\(([\d.]+)\)/);
-    const titlePhrase = extractBoost(/search_title\s+###\s+\$1::pdb\.boost\(([\d.]+)\)/);
-    const titleAnd = extractBoost(/search_title\s+&&&\s+\$1::pdb\.boost\(([\d.]+)\)/);
-    const tagsPhrase = extractBoost(/search_tags\s+###\s+\$1::pdb\.boost\(([\d.]+)\)/);
-    const tagsAnd = extractBoost(/search_tags\s+&&&\s+\$1::pdb\.boost\(([\d.]+)\)/);
-    const catPhrase = extractBoost(/category\s+###\s+\$1::pdb\.boost\(([\d.]+)\)/);
-    expect(pgSql).not.toMatch(/\)::pdb\.boost\(/);
-
-    expect(modelCnPhrase).toBeGreaterThan(titlePhrase);
-    expect(modelCnAnd).toBeGreaterThan(titlePhrase);
-    expect(modelPhrase).toBeGreaterThan(titlePhrase);
-    expect(modelAnd).toBeGreaterThan(titlePhrase);
-    expect(titlePhrase).toBeGreaterThan(titleAnd);
-    expect(titleAnd).toBeGreaterThan(tagsPhrase);
-    expect(tagsPhrase).toBeGreaterThanOrEqual(tagsAnd);
-    expect(tagsAnd).toBeGreaterThan(catPhrase);
-    // Multi-word query also emits cross-field AND clauses across search_title/category/tags/model
-    expect(pgSql).toMatch(/search_title\s+&&&\s+\$\d+::pdb\.boost\(0\.8\)/);
-    expect(pgSql).toMatch(/category\s+&&&\s+\$\d+::pdb\.boost\(0\.4\)/);
-    expect(executed[executed.length - 1]!.params).toContain("hoshilily");
-    expect(executed[executed.length - 1]!.params).toContain("cosplay");
-
-    // Fallback mode also ranks model_name_cn / model_name > search_title > search_tags > category
-    executed.length = 0;
-    pgSearchEnabled = false;
-    const fallbackRes = await GET(
-      makeRequest("q=hoshilily%20cosplay&limit=12&offset=0")
+    expect(searchSql).toMatch(
+      /ORDER\s+BY[\s\S]*model_name_cn[\s\S]*search_title[\s\S]*search_tags[\s\S]*category/i
     );
-    expect(fallbackRes.status).toBe(200);
-    const fallbackSql = executed.find(
-      (e) => /FROM\s+galleries/i.test(e.sql) && !isCategoryAggSql(e.sql) && !isAliasLookupSql(e.sql)
-    )!.sql;
-    expect(fallbackSql).toMatch(/ORDER\s+BY[\s\S]*model_name_cn[\s\S]*search_title[\s\S]*search_tags[\s\S]*category/i);
+    expect(executed[executed.length - 1]!.params).toContain("%hoshilily%");
+    expect(executed[executed.length - 1]!.params).toContain("%cosplay%");
   });
 
-  it("expands Chinese model queries via Model Alias Expansion through GET /api/search with direct hits ranked before alias hits", async () => {
+  it("expands Chinese model queries via Model Alias Expansion with direct hits ranked before alias hits", async () => {
     const query = vi.fn(async (sql: string) => {
       if (/FROM\s+sync_state/i.test(sql)) {
-        return [{ value: { pg_search: true, pg_trgm: true } }];
+        return [{ value: { pg_trgm: true } }];
       }
       if (isCategoryAggSql(sql)) return [];
       if (/FROM\s+tags/i.test(sql)) return [];
@@ -626,7 +513,7 @@ describe("GET /api/search", () => {
       if (
         /FROM\s+galleries/i.test(sql) &&
         /AND\s+NOT\s*\(/i.test(sql) &&
-        !/pdb\.fuzzy/i.test(sql)
+        !/word_similarity/i.test(sql)
       ) {
         return [
           makeDbRow(1102, {
@@ -649,59 +536,12 @@ describe("GET /api/search", () => {
     expect(body.total).toBe(5);
   });
 
-  it("does not mask unrelated SQL syntax errors in pg_search mode, while falling back on missing pg_search schema/extension/index", async () => {
-    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
-    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
-
-    // Unrelated SQL syntax error (even if error message echoes "pdb.boost") must NOT trigger fallback
-    const syntaxErrQuery = vi.fn(async (sql: string) => {
-      if (/FROM\s+sync_state/i.test(sql)) {
-        return [{ value: { pg_search: true, pg_trgm: true } }];
-      }
-      if (isCategoryAggSql(sql)) return [];
-      if (/###/.test(sql)) {
-        throw new Error('syntax error at or near "::pdb.boost"');
-      }
-      return [makeDbRow(1201, { total_count: 1 })];
-    });
-    mocks.getDb.mockReturnValue({ query: syntaxErrQuery });
-
-    const syntaxRes = await GET(makeRequest("q=hoshilily&limit=12&offset=0"));
-    expect(syntaxRes.status).toBe(503);
-    expect(warnSpy).not.toHaveBeenCalled();
-
-    // Missing pdb schema error SHOULD trigger fallback cleanly
-    const schemaErrQuery = vi.fn(async (sql: string) => {
-      if (/FROM\s+sync_state/i.test(sql)) {
-        return [{ value: { pg_search: true, pg_trgm: true } }];
-      }
-      if (isCategoryAggSql(sql)) return [];
-      if (/###/.test(sql)) {
-        throw new Error('schema "pdb" does not exist');
-      }
-      if (/FROM\s+galleries/i.test(sql)) {
-        return [makeDbRow(1202, { total_count: 6 })];
-      }
-      return [];
-    });
-    mocks.getDb.mockReturnValue({ query: schemaErrQuery });
-
-    const fallbackRes = await GET(makeRequest("q=hoshilily&limit=12&offset=0"));
-    expect(fallbackRes.status).toBe(200);
-    const fallbackBody = await fallbackRes.json();
-    expect(fallbackBody.items.map((i: { id: number }) => i.id)).toEqual([1202]);
-    expect(warnSpy).toHaveBeenCalled();
-
-    errorSpy.mockRestore();
-    warnSpy.mockRestore();
-  });
-
-  it("matches tags NFKC case-insensitively, skips redundant tag/category metadata on pagination, and redacts credentials in error logs", async () => {
+  it("matches tags NFKC case-insensitively, skips redundant metadata on pagination, and redacts credentials in error logs", async () => {
     const executed: Array<{ sql: string; params: unknown[] }> = [];
     const query = vi.fn(async (sql: string, params: unknown[] = []) => {
       executed.push({ sql, params });
       if (/FROM\s+sync_state/i.test(sql)) {
-        return [{ value: { pg_search: true, pg_trgm: true } }];
+        return [{ value: { pg_trgm: true } }];
       }
       if (/FROM\s+tags/i.test(sql)) {
         return [{ id: 1, name: "丝袜", normalized_name: "丝袜", gallery_count: 10 }];
@@ -716,21 +556,20 @@ describe("GET /api/search", () => {
     });
     mocks.getDb.mockReturnValue({ query });
 
-    // Page 1 (offset=0) verifies NFKC lower tag clause & metadata queries
     const page1Res = await GET(
       makeRequest(`q=${encodeURIComponent("丝袜")}&tag=${encodeURIComponent("ＣｏｓＰｌａｙ")}&limit=12&offset=0`)
     );
     expect(page1Res.status).toBe(200);
     expect(
-      executed.some((e) =>
-        /LOWER\(NORMALIZE\(BTRIM\(_t\),\s*NFKC\)\)/i.test(e.sql) &&
-        e.params.includes("cosplay")
+      executed.some(
+        (e) =>
+          /LOWER\(NORMALIZE\(BTRIM\(_t\),\s*NFKC\)\)/i.test(e.sql) &&
+          e.params.includes("cosplay")
       )
     ).toBe(true);
     expect(executed.some((e) => /FROM\s+tags/i.test(e.sql))).toBe(true);
     expect(executed.some((e) => isCategoryAggSql(e.sql))).toBe(true);
 
-    // Page 2 (offset=12, include_meta=0) skips both searchMatchedTags and matchSearchCategories
     executed.length = 0;
     const page2Res = await GET(
       makeRequest(`q=${encodeURIComponent("丝袜")}&limit=12&offset=12&include_meta=0`)
@@ -742,7 +581,6 @@ describe("GET /api/search", () => {
     expect(executed.some((e) => /FROM\s+tags/i.test(e.sql))).toBe(false);
     expect(executed.some((e) => isCategoryAggSql(e.sql))).toBe(false);
 
-    // Credential leakage redaction in route error logging
     const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
     mocks.getDb.mockReturnValue({
       query: vi
@@ -761,13 +599,12 @@ describe("GET /api/search", () => {
     errorSpy.mockRestore();
   });
 
-  it("keeps numeric series numbers exact in low-hit fuzzy fallback for pure numeric and mixed queries", async () => {
+  it("keeps numeric series numbers word-bounded in primary and pg_trgm fuzzy queries", async () => {
     const executed: Array<{ sql: string; params: unknown[] }> = [];
-    let pgSearchEnabled = true;
     const query = vi.fn(async (sql: string, params: unknown[] = []) => {
       executed.push({ sql, params });
       if (/FROM\s+sync_state/i.test(sql)) {
-        return [{ value: { pg_search: pgSearchEnabled, pg_trgm: true } }];
+        return [{ value: { pg_trgm: true } }];
       }
       if (isCategoryAggSql(sql)) return [];
       if (/FROM\s+tags/i.test(sql)) return [];
@@ -786,36 +623,11 @@ describe("GET /api/search", () => {
           !isAliasLookupSql(e.sql)
       );
 
-    // 1. Pure numeric query `447` (< 5 hits) must NOT issue pdb.fuzzy(1) / pg_trgm fuzzy queries
     await GET(makeRequest("q=447&sort=latest&limit=12&offset=0"));
-    expect(galleryQueries().some((e) => /pdb\.fuzzy|%/.test(e.sql))).toBe(false);
-
-    executed.length = 0;
-    await GET(makeRequest("q=447&sort=relevance&limit=12&offset=0"));
-    expect(galleryQueries().some((e) => /pdb\.fuzzy|%/.test(e.sql))).toBe(false);
-
-    // 2. Mixed query `Vol.447` (< 5 hits) widens only `vol` to fuzzy while requiring exact `447`
-    executed.length = 0;
-    await GET(makeRequest("q=Vol.447&sort=latest&limit=12&offset=0"));
-    const pgLatestFuzzy = galleryQueries().find((e) => /pdb\.fuzzy\(1\)/i.test(e.sql));
-    expect(pgLatestFuzzy).toBeDefined();
-    expect(pgLatestFuzzy!.params).toContain("vol");
-    expect(pgLatestFuzzy!.params).toContain("447");
-    expect(pgLatestFuzzy!.sql).toMatch(/series_number\s+###/i);
-    expect(pgLatestFuzzy!.sql).toMatch(
-      /\(\s*search_title\s+&&&\s+\$\d+\s+OR\s+search_tags\s+&&&\s+\$\d+\s+OR\s+series_number\s+&&&\s+\$\d+\s*\)/i
-    );
-
-    // 3. Fallback pg_trgm mode:
-    // - numeric token in primary query (447 / Vol.447) uses word-boundary `% 447 %` instead of substring `%447%` and checks series_number
-    // - alias expansion ("李丽莎" -> "Li Li Sha") matches whole phrase `% li li sha %` instead of split `%li%`
-    pgSearchEnabled = false;
-    executed.length = 0;
-    await GET(makeRequest("q=447&sort=latest&limit=12&offset=0"));
-    const trgmNumPrimary = galleryQueries()[0]!;
-    expect(trgmNumPrimary.sql).toMatch(/series_number\s+IS\s+NOT\s+NULL/i);
-    expect(trgmNumPrimary.params).toContain("% 447 %");
-    expect(trgmNumPrimary.params).not.toContain("%447%");
+    const numPrimary = galleryQueries()[0]!;
+    expect(numPrimary.sql).toMatch(/series_number\s+IS\s+NOT\s+NULL/i);
+    expect(numPrimary.params).toContain("% 447 %");
+    expect(numPrimary.params).not.toContain("%447%");
     expect(executed.some((e) => /word_similarity|search_title\s+%/i.test(e.sql))).toBe(false);
 
     executed.length = 0;
@@ -825,26 +637,5 @@ describe("GET /api/search", () => {
     expect(trgmFuzzy!.params).toContain("vol");
     expect(trgmFuzzy!.params).toContain("% 447 %");
     expect(trgmFuzzy!.params).not.toContain("%447%");
-
-    executed.length = 0;
-    mocks.getDb.mockReturnValue({
-      query: vi.fn(async (sql: string, params: unknown[] = []) => {
-        executed.push({ sql, params });
-        if (/FROM\s+sync_state/i.test(sql)) {
-          return [{ value: { pg_search: false, pg_trgm: true } }];
-        }
-        if (isAliasLookupSql(sql)) {
-          return [{ model_name: "Li Li Sha", alias_count: 2 }];
-        }
-        if (/FROM\s+galleries/i.test(sql) && !isCategoryAggSql(sql)) {
-          return [makeDbRow(1402, { total_count: 6 })];
-        }
-        return [];
-      }),
-    });
-    await GET(makeRequest(`q=${encodeURIComponent("李丽莎")}&sort=latest&limit=12&offset=0`));
-    const trgmAliasSql = galleryQueries()[0]!;
-    expect(trgmAliasSql.params).toContain("% li li sha %");
-    expect(trgmAliasSql.params).not.toContain("%li%");
   });
 });

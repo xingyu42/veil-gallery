@@ -368,13 +368,8 @@ describe.skipIf(!TEST_DATABASE_URL)(
       expect(q70Ids).not.toContain(900_001); // (70P – 1V) stripped
     });
 
-    it("supports Simplified/Traditional Chinese equivalence via pg_search t2s", async (ctx) => {
-      if (!caps.pg_search) {
-        if (process.env.TEST_ALLOW_PG_TRGM_ONLY === "1") {
-          ctx.skip();
-        }
-        expect(caps.pg_search).toBe(true);
-      }
+    it("supports Simplified/Traditional Chinese equivalence via t2s normalization", async () => {
+      expect(caps.pg_trgm).toBe(true);
 
       const qTradBlue = await searchGalleries(db, { q: "蔚藍檔案" });
       expect(qTradBlue.items[0]?.id).toBe(900_001);
@@ -431,13 +426,11 @@ describe.skipIf(!TEST_DATABASE_URL)(
       expectRelativeOrder(ids, 900_003, 900_007);
       expectRelativeOrder(ids, 900_002, 900_003);
 
-      if (caps.pg_search) {
-        const tradAlias = await searchGalleries(db, { q: "李麗莎", limit: 12 });
-        const tradIds = tradAlias.items.map((i) => i.id);
-        expect(tradIds).toContain(900_002);
-        expect(tradIds).toContain(900_007);
-        expectRelativeOrder(tradIds, 900_002, 900_007);
-      }
+      const tradAlias = await searchGalleries(db, { q: "李麗莎", limit: 12 });
+      const tradIds = tradAlias.items.map((i) => i.id);
+      expect(tradIds).toContain(900_002);
+      expect(tradIds).toContain(900_007);
+      expectRelativeOrder(tradIds, 900_002, 900_007);
     });
 
     it("enforces field boost hierarchy: model > title phrase > tags > category", async () => {
