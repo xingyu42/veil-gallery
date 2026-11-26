@@ -1,10 +1,20 @@
 "use client";
 
 import Link from "next/link";
+import { useRouter } from "next/navigation";
+import { type FormEvent, useState } from "react";
 import { useTheme } from "./ThemeProvider";
 
 export default function Header() {
   const { toggle } = useTheme();
+  const router = useRouter();
+  const [query, setQuery] = useState("");
+
+  const handleSearchSubmit = (e: FormEvent<HTMLFormElement>) => {
+    e.preventDefault();
+    const trimmed = query.trim();
+    router.push(trimmed ? `/search?q=${encodeURIComponent(trimmed)}` : "/search");
+  };
 
   return (
     <header className="sticky top-0 z-50 border-b border-border bg-header backdrop-blur-xl">
@@ -21,7 +31,7 @@ export default function Header() {
           </span>
         </Link>
 
-        <nav className="flex items-center gap-5 text-sm font-medium text-muted sm:gap-6">
+        <nav className="flex items-center gap-4 text-sm font-medium text-muted sm:gap-5">
           <Link href="/" className="transition hover:text-accent">
             首页
           </Link>
@@ -35,10 +45,70 @@ export default function Header() {
             标签
           </Link>
 
+          <form
+            onSubmit={handleSearchSubmit}
+            role="search"
+            className="hidden items-center md:flex"
+          >
+            <div className="relative flex items-center">
+              <input
+                type="search"
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+                placeholder="搜索图集、期号..."
+                aria-label="搜索图集"
+                className="h-8 w-44 rounded-full border border-border bg-card pl-3 pr-8 text-xs text-foreground placeholder:text-subtle transition focus:w-56 focus:border-accent/60 focus:outline-none"
+              />
+              <button
+                type="submit"
+                aria-label="执行搜索"
+                title="搜索"
+                className="absolute right-2 flex h-5 w-5 items-center justify-center text-muted transition hover:text-accent"
+              >
+                <svg
+                  xmlns="http://www.w3.org/2000/svg"
+                  width="14"
+                  height="14"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="2"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                >
+                  <circle cx="11" cy="11" r="8" />
+                  <path d="m21 21-4.3-4.3" />
+                </svg>
+              </button>
+            </div>
+          </form>
+
+          <Link
+            href="/search"
+            aria-label="搜索"
+            title="搜索"
+            className="flex h-8 w-8 items-center justify-center rounded-full border border-border text-muted transition hover:border-accent/50 hover:text-accent md:hidden"
+          >
+            <svg
+              xmlns="http://www.w3.org/2000/svg"
+              width="15"
+              height="15"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="2"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            >
+              <circle cx="11" cy="11" r="8" />
+              <path d="m21 21-4.3-4.3" />
+            </svg>
+          </Link>
+
           <button
             type="button"
             onClick={toggle}
-            className="ml-1 flex h-8 w-8 items-center justify-center rounded-full border border-border text-muted transition hover:border-accent/50 hover:text-accent"
+            className="flex h-8 w-8 items-center justify-center rounded-full border border-border text-muted transition hover:border-accent/50 hover:text-accent"
             aria-label="切换主题"
             title="切换主题"
           >

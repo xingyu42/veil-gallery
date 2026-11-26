@@ -1,0 +1,434 @@
+import { isDisplayableGallery } from "./api";
+import type { DbClient } from "./db";
+import { normalizeSearchTitle } from "./search-normalize";
+import type { GalleryListItem, Paginated } from "./types";
+import { USER_AGENT, upstreamUrl } from "./upstream";
+import { getUpstreamError } from "./upstream-error";
+
+export const DEFAULT_SYNC_DELAY_MS = 3500;
+const DEFAULT_BATCH_SIZE = 100;
+const CURSOR_KEY = "galleries_cursor";
+
+export interface GalleriesSyncCursor {
+  total: number;
+  denseCount: number;
+  startOffset: number;
+  maxSyncedId: number | null;
+  lastFullSyncAt?: string;
+  lastIncrementalSyncAt?: string;
+}
+
+export interface SyncGalleriesOptions {
+  mode?: "full" | "incremental";
+  batchSize?: number;
+  minDelayMs?: number;
+  startOffsetOverride?: number;
+  fetchJson?: (path: string) => Promise<unknown>;
+  sleep?: (ms: number) => Promise<void>;
+  now?: () => number;
+  onProgress?: (info: {
+    offset: number;
+    total: number;
+    upsertedCount: number;
+    pagesFetched: number;
+  }) => void;
+}
+
+export interface SyncGalleriesResult {
+  mode: "full" | "incremental";
+  total: number;
+  startOffset: number;
+  pagesFetched: number;
+  upsertedCount: number;
+  skippedCount: number;
+  maxSyncedId: number | null;
+}
+
+interface GalleryPageWindow {
+  items: GalleryListItem[];
+  total: number;
+  offset: number;
+}
+
+function defaultSleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+async function defaultFetchJson(path: string): Promise<unknown> {
+  const res = await fetch(upstreamUrl(path), {
+    headers: {
+      Accept: "application/json",
+      "User-Agent": USER_AGENT,
+    },
+    cache: "no-store",
+    signal: AbortSignal.timeout(20_000),
+  });
+  if (!res.ok) {
+    const upstreamError = getUpstreamError(res.status);
+    if (upstreamError) throw upstreamError;
+    throw new Error(`API ${res.status}: ${path}`);
+  }
+  return res.json();
+}
+
+function parseGalleryPage(
+  payload: unknown,
+  expectedOffset: number
+): GalleryPageWindow {
+  const page = payload as Partial<Paginated<GalleryListItem>>;
+  if (
+    !page ||
+    !Array.isArray(page.items) ||
+    !Number.isInteger(page.total) ||
+    Number(page.total) < 0 ||
+    !Number.isInteger(page.offset)
+  ) {
+    throw new Error("INVALID_UPSTREAM_GALLERY_PAGE");
+  }
+  if (Number(page.offset) !== expectedOffset) {
+    throw new Error(
+      `UPSTREAM_GALLERY_OFFSET_MISMATCH: expected ${expectedOffset}, got ${page.offset}`
+    );
+  }
+  return {
+    items: page.items,
+    total: Number(page.total),
+    offset: Number(page.offset),
+  };
+}
+
+function classifyDenseWindow(
+  window: GalleryPageWindow
+): "sparse" | "dense" | number {
+  const firstDisplayable = window.items.findIndex(isDisplayableGallery);
+  if (firstDisplayable < 0) return "sparse";
+  if (firstDisplayable === 0) return "dense";
+  return window.offset + firstDisplayable;
+}
+
+async function readCursor(db: DbClient): Promise<GalleriesSyncCursor | null> {
+  const rows = await db.query(
+    "SELECT value FROM sync_state WHERE key = $1 LIMIT 1",
+    [CURSOR_KEY]
+  );
+  if (rows.length === 0) return null;
+  const raw = rows[0]?.value;
+  const parsed =
+    typeof raw === "string"
+      ? (JSON.parse(raw) as Partial<GalleriesSyncCursor>)
+      : (raw as Partial<GalleriesSyncCursor> | undefined);
+  if (
+    !parsed ||
+    !Number.isInteger(parsed.total) ||
+    !Number.isInteger(parsed.denseCount) ||
+    !Number.isInteger(parsed.startOffset)
+  ) {
+    return null;
+  }
+  return {
+    total: Number(parsed.total),
+    denseCount: Number(parsed.denseCount),
+    startOffset: Number(parsed.startOffset),
+    maxSyncedId:
+      typeof parsed.maxSyncedId === "number" ? parsed.maxSyncedId : null,
+    lastFullSyncAt: parsed.lastFullSyncAt,
+    lastIncrementalSyncAt: parsed.lastIncrementalSyncAt,
+  };
+}
+
+async function saveCursor(
+  db: DbClient,
+  cursor: GalleriesSyncCursor
+): Promise<void> {
+  await db.query(
+    `INSERT INTO sync_state (key, value, updated_at)
+     VALUES ($1, $2::jsonb, NOW())
+     ON CONFLICT (key) DO UPDATE SET
+       value = EXCLUDED.value,
+       updated_at = NOW()`,
+    [CURSOR_KEY, JSON.stringify(cursor)]
+  );
+}
+
+async function upsertGalleryBatch(
+  db: DbClient,
+  galleries: GalleryListItem[]
+): Promise<void> {
+  if (galleries.length === 0) return;
+
+  const ids: number[] = [];
+  const titles: string[] = [];
+  const searchTitles: string[] = [];
+  const seriesNumbers: (string | null)[] = [];
+  const categories: (string | null)[] = [];
+  const imageCounts: number[] = [];
+  const uploadedImages: number[] = [];
+  const statuses: string[] = [];
+  const coverImageIds: (number | null)[] = [];
+  const coverWidths: (number | null)[] = [];
+  const coverHeights: (number | null)[] = [];
+  const coverOrientations: (string | null)[] = [];
+  const coverFileNames: (string | null)[] = [];
+  const updatedAts: string[] = [];
+
+  for (const g of galleries) {
+    ids.push(g.id);
+    titles.push(g.title);
+    searchTitles.push(normalizeSearchTitle(g.title));
+    seriesNumbers.push(g.series_number ?? null);
+    categories.push(g.category ?? null);
+    imageCounts.push(g.image_count ?? 0);
+    uploadedImages.push(g.uploaded_images ?? 0);
+    statuses.push(g.status ?? "ready");
+    coverImageIds.push(g.cover?.image_id ?? null);
+    coverWidths.push(g.cover?.width ?? null);
+    coverHeights.push(g.cover?.height ?? null);
+    coverOrientations.push(g.cover?.orientation ?? null);
+    coverFileNames.push(g.cover?.file_name ?? null);
+    updatedAts.push(g.updated_at || new Date().toISOString());
+  }
+
+  await db.query(
+    `INSERT INTO galleries (
+       id, title, search_title, series_number, category,
+       image_count, uploaded_images, status,
+       cover_image_id, cover_width, cover_height, cover_orientation, cover_file_name,
+       updated_at, synced_at
+     )
+     SELECT * FROM UNNEST(
+       $1::int[], $2::text[], $3::text[], $4::text[], $5::text[],
+       $6::int[], $7::int[], $8::text[],
+       $9::int[], $10::int[], $11::int[], $12::text[], $13::text[],
+       $14::timestamptz[]
+     ) AS t(
+       id, title, search_title, series_number, category,
+       image_count, uploaded_images, status,
+       cover_image_id, cover_width, cover_height, cover_orientation, cover_file_name,
+       updated_at
+     ), LATERAL (SELECT NOW() AS synced_at) AS ts
+     ON CONFLICT (id) DO UPDATE SET
+       title = EXCLUDED.title,
+       search_title = EXCLUDED.search_title,
+       series_number = EXCLUDED.series_number,
+       category = EXCLUDED.category,
+       image_count = EXCLUDED.image_count,
+       uploaded_images = EXCLUDED.uploaded_images,
+       status = EXCLUDED.status,
+       cover_image_id = EXCLUDED.cover_image_id,
+       cover_width = EXCLUDED.cover_width,
+       cover_height = EXCLUDED.cover_height,
+       cover_orientation = EXCLUDED.cover_orientation,
+       cover_file_name = EXCLUDED.cover_file_name,
+       updated_at = EXCLUDED.updated_at,
+       synced_at = NOW()`,
+    [
+      ids,
+      titles,
+      searchTitles,
+      seriesNumbers,
+      categories,
+      imageCounts,
+      uploadedImages,
+      statuses,
+      coverImageIds,
+      coverWidths,
+      coverHeights,
+      coverOrientations,
+      coverFileNames,
+      updatedAts,
+    ]
+  );
+}
+
+/**
+ * Synchronize Displayable Galleries from upstream `/v1/galleries` into Neon Postgres.
+ * Enforces >= 3.5s delay between upstream requests and uses idempotent UPSERTs only.
+ */
+export async function syncGalleries(
+  db: DbClient,
+  options: SyncGalleriesOptions = {}
+): Promise<SyncGalleriesResult> {
+  const requestedMode = options.mode ?? "incremental";
+  const batchSize = Math.max(
+    1,
+    Math.min(100, Math.floor(options.batchSize ?? DEFAULT_BATCH_SIZE))
+  );
+  const minDelayMs = Math.max(0, options.minDelayMs ?? DEFAULT_SYNC_DELAY_MS);
+  const fetchJson = options.fetchJson ?? defaultFetchJson;
+  const sleep = options.sleep ?? defaultSleep;
+  const now = options.now ?? Date.now;
+
+  let lastRequestAt: number | null = null;
+  let pagesFetched = 0;
+
+  async function fetchWindow(
+    offset: number,
+    limit: number
+  ): Promise<GalleryPageWindow> {
+    if (lastRequestAt !== null && minDelayMs > 0) {
+      const elapsed = now() - lastRequestAt;
+      if (elapsed < minDelayMs) {
+        await sleep(minDelayMs - elapsed);
+      }
+    }
+    lastRequestAt = now();
+    const payload = await fetchJson(
+      `/v1/galleries?limit=${limit}&offset=${offset}`
+    );
+    pagesFetched += 1;
+    return parseGalleryPage(payload, offset);
+  }
+
+  const existingCursor = await readCursor(db);
+  const effectiveMode: "full" | "incremental" =
+    requestedMode === "full" ||
+    !existingCursor ||
+    existingCursor.maxSyncedId === null
+      ? "full"
+      : "incremental";
+
+  // 1. Read total from head
+  const head = await fetchWindow(0, 1);
+  const total = head.total;
+  if (total === 0) {
+    return {
+      mode: effectiveMode,
+      total: 0,
+      startOffset: 0,
+      pagesFetched,
+      upsertedCount: 0,
+      skippedCount: 0,
+      maxSyncedId: existingCursor?.maxSyncedId ?? null,
+    };
+  }
+
+  // 2. Locate dense-tail startOffset (using cursor hint when available, or binary search)
+  const windowSize = Math.min(batchSize, total);
+  let startOffset: number;
+
+  if (
+    typeof options.startOffsetOverride === "number" &&
+    options.startOffsetOverride >= 0
+  ) {
+    startOffset = Math.min(total, Math.floor(options.startOffsetOverride));
+  } else {
+    let low = 0;
+    let high = total;
+
+    // Local probe around cached denseCount when doing incremental sync
+    if (existingCursor && existingCursor.denseCount > 0) {
+      const predicted = Math.max(
+        0,
+        Math.min(total - windowSize, total - existingCursor.denseCount)
+      );
+      const probeStart = Math.max(0, predicted - Math.floor(windowSize / 2));
+      const probe = await fetchWindow(probeStart, Math.min(windowSize, total - probeStart));
+      const cls = classifyDenseWindow(probe);
+      if (typeof cls === "number") {
+        low = cls;
+        high = cls;
+      } else if (cls === "dense") {
+        high = probeStart;
+      } else {
+        low = probeStart + probe.items.length;
+      }
+    }
+
+    while (low < high) {
+      const span = high - low;
+      const limit = Math.min(windowSize, span);
+      const offset =
+        span <= windowSize
+          ? low
+          : Math.max(low, Math.floor((low + high - limit) / 2));
+      const page = await fetchWindow(offset, limit);
+      const cls = classifyDenseWindow(page);
+      if (typeof cls === "number") {
+        low = cls;
+        high = cls;
+        break;
+      }
+      if (cls === "dense") {
+        high = offset;
+      } else {
+        low = offset + page.items.length;
+      }
+    }
+
+    startOffset = low;
+  }
+
+  // 3. Scan forward from startOffset
+  let cursorOffset = startOffset;
+  let upsertedCount = 0;
+  let skippedCount = 0;
+  let maxSyncedId = existingCursor?.maxSyncedId ?? null;
+
+  while (cursorOffset < total) {
+    const page = await fetchWindow(cursorOffset, batchSize);
+    if (page.items.length === 0) break;
+
+    const displayable: GalleryListItem[] = [];
+    let minIdInPage: number | null = null;
+
+    for (const item of page.items) {
+      if (minIdInPage === null || item.id < minIdInPage) {
+        minIdInPage = item.id;
+      }
+      if (isDisplayableGallery(item)) {
+        displayable.push(item);
+        if (maxSyncedId === null || item.id > maxSyncedId) {
+          maxSyncedId = item.id;
+        }
+      } else {
+        skippedCount += 1;
+      }
+    }
+
+    if (displayable.length > 0) {
+      await upsertGalleryBatch(db, displayable);
+      upsertedCount += displayable.length;
+    }
+
+    options.onProgress?.({
+      offset: cursorOffset,
+      total,
+      upsertedCount,
+      pagesFetched,
+    });
+
+    cursorOffset += page.items.length;
+
+    // In incremental mode, once the id DESC scan reaches or crosses the previous
+    // maxSyncedId, newly completed galleries at the dense-tail boundary are covered.
+    if (
+      effectiveMode === "incremental" &&
+      existingCursor?.maxSyncedId != null &&
+      minIdInPage !== null &&
+      minIdInPage <= existingCursor.maxSyncedId
+    ) {
+      break;
+    }
+  }
+
+  const nowIso = new Date().toISOString();
+  await saveCursor(db, {
+    total,
+    denseCount: Math.max(0, total - startOffset),
+    startOffset,
+    maxSyncedId,
+    lastFullSyncAt:
+      effectiveMode === "full" ? nowIso : existingCursor?.lastFullSyncAt,
+    lastIncrementalSyncAt: nowIso,
+  });
+
+  return {
+    mode: effectiveMode,
+    total,
+    startOffset,
+    pagesFetched,
+    upsertedCount,
+    skippedCount,
+    maxSyncedId,
+  };
+}
