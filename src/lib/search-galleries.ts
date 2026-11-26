@@ -167,12 +167,13 @@ function appendHybridTagFilters(
       : `% ${escapedNorm} %`;
     params.push(titlePattern);
     const titleLikeParam = `$${params.length}`;
-    params.push(`%${escapeLikePattern(tag)}%`);
-    const catLikeParam = `$${params.length}`;
     const titleExpr = NON_ASCII_RE.test(normTag)
       ? "search_title"
       : "(' ' || search_title || ' ')";
-    return `(${explicitTagMatch} OR ${titleExpr} ILIKE ${titleLikeParam} ESCAPE '\\' OR category ILIKE ${catLikeParam} ESCAPE '\\')`;
+    const categoryExpr = NON_ASCII_RE.test(normTag)
+      ? "NORMALIZE(LOWER(COALESCE(category, '')), NFKC)"
+      : "(' ' || REGEXP_REPLACE(NORMALIZE(LOWER(COALESCE(category, '')), NFKC), '[^[:alnum:]]+', ' ', 'g') || ' ')";
+    return `(${explicitTagMatch} OR ${titleExpr} ILIKE ${titleLikeParam} ESCAPE '\\' OR ${categoryExpr} ILIKE ${titleLikeParam} ESCAPE '\\')`;
   });
   return ` AND ${clauses.join(" AND ")}`;
 }

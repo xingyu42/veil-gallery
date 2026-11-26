@@ -203,6 +203,8 @@ export async function syncTags(
   let total = activeCheckpoint ? activeCheckpoint.total : 0;
   const startedFromZero = offset === 0;
   const seenIdSet = new Set<number>();
+  let initialTotal: number | null = null;
+  let totalChangedDuringRun = false;
 
   async function saveTagCheckpoint(reason: UpstreamStopReason): Promise<void> {
     if (pagesFetched > 0 || activeCheckpoint) {
@@ -252,6 +254,11 @@ export async function syncTags(
 
     pagesFetched += 1;
     const page = parseTagPage(payload, offset);
+    if (initialTotal === null) {
+      initialTotal = page.total;
+    } else if (page.total !== initialTotal) {
+      totalChangedDuringRun = true;
+    }
     total = page.total;
 
     if (page.items.length === 0) {
@@ -295,9 +302,9 @@ export async function syncTags(
   }
 
   if (startedFromZero && total > 0) {
-    if (seenIdSet.size < total) {
+    if (totalChangedDuringRun || seenIdSet.size !== total) {
       // Clear stale offset-at-end checkpoint so next run restarts cleanly from offset 0
-      // rather than skipping past missing IDs.
+      // rather than deleting valid shifted/re-indexed tags or skipping missing IDs.
       if (existingCursor || activeCheckpoint) {
         await upsertSyncState(db, TAGS_CURSOR_KEY, {
           total: existingCursor?.total ?? 0,
@@ -308,7 +315,7 @@ export async function syncTags(
         } satisfies TagsSyncCursor);
       }
       console.warn(
-        `[sync:tags] Skipping stale tag cleanup: collected ${seenIdSet.size} unique tags, expected ${total}.`
+        `[sync:tags] Skipping stale tag cleanup: collected ${seenIdSet.size} unique tags, initialTotal=${initialTotal}, finalTotal=${total}.`
       );
       return {
         total,

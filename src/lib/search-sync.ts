@@ -30,6 +30,8 @@ export interface GalleriesSyncCheckpoint {
   holeStreak?: number;
   pendingPrefixRanges?: Array<[number, number]>;
   lastProcessedId?: number | null;
+  prefixLastProcessedId?: number | null;
+  prefixLastEndOffset?: number | null;
   previousMaxSyncedId: number | null;
   stoppedReason: UpstreamStopReason | null;
   stoppedAt: string;
@@ -52,6 +54,7 @@ export interface SyncGalleriesOptions {
   minDelayMs?: number;
   checkpointEveryPages?: number;
   startOffsetOverride?: number;
+  maxDurationMs?: number;
   fetchJson?: (path: string) => Promise<unknown>;
   sleep?: (ms: number) => Promise<void>;
   now?: () => number;
@@ -211,12 +214,13 @@ async function markNonDisplayableExisting(
      SET uploaded_images = t.uploaded_images,
          status = t.status,
          cover_image_id = t.cover_image_id,
-         updated_at = COALESCE(GREATEST(g.updated_at, t.updated_at), g.updated_at),
+         updated_at = COALESCE(t.updated_at, g.updated_at),
          synced_at = NOW()
      FROM UNNEST($1::int[], $2::int[], $3::text[], $4::int[], $5::timestamptz[])
        AS t(id, uploaded_images, status, cover_image_id, updated_at)
      WHERE g.id = t.id
-       AND (g.uploaded_images > 0 OR g.cover_image_id IS NOT NULL)`,
+       AND (g.uploaded_images > 0 OR g.cover_image_id IS NOT NULL)
+       AND (t.updated_at IS NULL OR g.updated_at IS NULL OR t.updated_at >= g.updated_at)`,
     [ids, uploadedImages, statuses, coverImageIds, updatedAts]
   );
 }
@@ -401,6 +405,15 @@ export async function syncGalleries(
     sleep: options.sleep,
     now: options.now,
   });
+
+  const nowFn = options.now ?? Date.now;
+  const startedAtMs = nowFn();
+  const maxDurationMs =
+    typeof options.maxDurationMs === "number" && options.maxDurationMs > 0
+      ? options.maxDurationMs
+      : null;
+  const hasTimeBudgetElapsed = () =>
+    maxDurationMs !== null && nowFn() - startedAtMs >= maxDurationMs;
 
   let pagesFetched = 0;
 
@@ -714,6 +727,12 @@ export async function syncGalleries(
       : null;
   let minScannedId: number | null = null;
   let maxScannedId: number | null = null;
+  let prefixLastMinId: number | null =
+    activeCheckpoint?.prefixLastProcessedId ?? null;
+  let prefixLastEndOffset: number | null =
+    activeCheckpoint?.prefixLastEndOffset != null
+      ? Math.max(0, Math.min(total, activeCheckpoint.prefixLastEndOffset + resumeDelta))
+      : null;
   let maxSyncedId =
     activeCheckpoint?.maxSyncedId ?? existingCursor?.maxSyncedId ?? null;
 
@@ -753,6 +772,8 @@ export async function syncGalleries(
         holeStreak,
         pendingPrefixRanges,
         lastProcessedId: lastMinId ?? activeCheckpoint?.lastProcessedId ?? null,
+        prefixLastProcessedId: prefixLastMinId,
+        prefixLastEndOffset,
         previousMaxSyncedId,
         stoppedReason: reason,
         stoppedAt: new Date().toISOString(),
@@ -761,6 +782,25 @@ export async function syncGalleries(
   }
 
   while (cursorOffset < total) {
+    if (hasTimeBudgetElapsed()) {
+      await persistCheckpoint("time_budget");
+      console.warn(
+        `[sync:galleries] Pausing at offset ${cursorOffset} (time budget ${maxDurationMs}ms reached).`
+      );
+      return {
+        mode: effectiveMode,
+        total,
+        startOffset,
+        pagesFetched,
+        upsertedCount,
+        skippedCount,
+        maxSyncedId,
+        nextOffset: cursorOffset,
+        stoppedEarly: true,
+        stoppedReason: "time_budget",
+      };
+    }
+
     let page: GalleryPageWindow;
     try {
       page = await fetchWindow(cursorOffset, batchSize);
@@ -950,10 +990,32 @@ export async function syncGalleries(
       await persistCheckpoint(null);
     }
     let prefixPages = 0;
+    let prefixPrevTotal = total;
+    let prefixRewinds = 0;
     while (pendingPrefixRanges.length > 0) {
+      if (hasTimeBudgetElapsed()) {
+        await persistCheckpoint("time_budget");
+        console.warn(
+          `[sync:galleries] Pausing during full prefix verification (time budget ${maxDurationMs}ms reached).`
+        );
+        return {
+          mode: effectiveMode,
+          total,
+          startOffset,
+          pagesFetched,
+          upsertedCount,
+          skippedCount,
+          maxSyncedId,
+          nextOffset: cursorOffset,
+          stoppedEarly: true,
+          stoppedReason: "time_budget",
+        };
+      }
       const [rStart, rEnd] = pendingPrefixRanges[0]!;
       if (rEnd <= rStart) {
         pendingPrefixRanges.shift();
+        prefixLastMinId = null;
+        prefixLastEndOffset = null;
         continue;
       }
       const chunkLimit = Math.min(batchSize, rEnd - rStart);
@@ -982,6 +1044,25 @@ export async function syncGalleries(
         }
         throw error;
       }
+
+      const prefixTotalDelta = prefixPage.total - prefixPrevTotal;
+      prefixPrevTotal = prefixPage.total;
+      total = prefixPage.total;
+      if (prefixTotalDelta !== 0 && pendingPrefixRanges.length > 1) {
+        const shiftedTail = pendingPrefixRanges
+          .slice(1)
+          .map(
+            ([s, e]) =>
+              [
+                Math.max(0, Math.min(total, s + prefixTotalDelta)),
+                Math.max(0, Math.min(total, e + prefixTotalDelta)),
+              ] as [number, number]
+          )
+          .filter(([s, e]) => e > s);
+        pendingPrefixRanges.splice(1, pendingPrefixRanges.length - 1, ...shiftedTail);
+      }
+      const shiftedEnd = Math.min(total, Math.max(0, rEnd + prefixTotalDelta));
+
       if (prefixPage.items.length === 0) {
         if (rStart < prefixPage.total) {
           await persistCheckpoint("incomplete");
@@ -1002,6 +1083,8 @@ export async function syncGalleries(
           };
         }
         pendingPrefixRanges.shift();
+        prefixLastMinId = null;
+        prefixLastEndOffset = null;
         continue;
       }
 
@@ -1034,15 +1117,42 @@ export async function syncGalleries(
       if (prefixNonDisplayable.length > 0) {
         await markNonDisplayableExisting(db, prefixNonDisplayable);
       }
-      if (prefixMinId !== null && prefixMaxId !== null && prefixSeenIds.size > 0) {
-        await reconcileDeletedInRange(db, prefixMinId, prefixMaxId, prefixSeenIds);
+
+      if (prefixTotalDelta < 0 && rStart > 0 && prefixRewinds < 20) {
+        prefixRewinds += 1;
+        const rewindStart = Math.max(0, rStart + prefixTotalDelta);
+        prefixLastMinId = null;
+        prefixLastEndOffset = null;
+        if (rewindStart >= shiftedEnd) {
+          pendingPrefixRanges.shift();
+        } else {
+          pendingPrefixRanges[0] = [rewindStart, shiftedEnd];
+        }
+        continue;
       }
 
-      const nextStart = rStart + prefixPage.items.length;
-      if (nextStart >= rEnd) {
+      if (prefixMinId !== null && prefixMaxId !== null && prefixSeenIds.size > 0) {
+        // When continuing contiguously across prefix pages without stream deletion shrinkage,
+        // include any missing IDs sitting strictly between the prior page's minId and this page's maxId.
+        const gapUpper =
+          prefixLastEndOffset === rStart &&
+          prefixTotalDelta <= 0 &&
+          prefixLastMinId !== null &&
+          prefixLastMinId - 1 > prefixMaxId
+            ? prefixLastMinId - 1
+            : prefixMaxId;
+        await reconcileDeletedInRange(db, prefixMinId, gapUpper, prefixSeenIds);
+      }
+
+      prefixLastMinId = prefixMinId;
+      prefixLastEndOffset = rStart + prefixPage.items.length;
+      const nextStart = prefixLastEndOffset;
+      if (nextStart >= shiftedEnd) {
         pendingPrefixRanges.shift();
+        prefixLastMinId = null;
+        prefixLastEndOffset = null;
       } else {
-        pendingPrefixRanges[0] = [nextStart, rEnd];
+        pendingPrefixRanges[0] = [nextStart, shiftedEnd];
       }
       prefixPages += 1;
       if (

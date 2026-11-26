@@ -15,7 +15,8 @@ export async function withSearchCache<T>(
   }
 
   try {
-    const cached = unstable_cache(loader, ["veil-search", ...keyParts], {
+    const serializedKey = JSON.stringify(keyParts);
+    const cached = unstable_cache(loader, ["veil-search", serializedKey], {
       revalidate: revalidateSeconds,
     });
     return await cached();

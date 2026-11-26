@@ -62,7 +62,9 @@ describe("search-enrichment", () => {
     const { sql, params } = queries[0]!;
     expect(sql).toMatch(/INSERT\s+INTO\s+galleries/i);
     expect(sql).toMatch(/ON\s+CONFLICT\s*\(\s*id\s*\)\s+DO\s+UPDATE/i);
-    expect(sql).toMatch(/enriched_at\s*=\s*NOW\(\)/i);
+    expect(sql).toMatch(
+      /enriched_at\s*=\s*CASE\s+WHEN\s+EXCLUDED\.updated_at\s*>=\s*galleries\.updated_at\s+THEN\s+NOW\(\)/i
+    );
     expect(sql).toMatch(/WHEN\s+EXCLUDED\.updated_at\s*>=\s*galleries\.updated_at\s+THEN\s+EXCLUDED\.title/i);
     expect(sql).toMatch(/galleries\.enriched_at\s+IS\s+NULL\s+OR\s+EXCLUDED\.updated_at\s*>=\s*galleries\.updated_at/i);
     expect(sql).toMatch(/EXCLUDED\.updated_at\s*>\s*galleries\.updated_at/i);
@@ -269,5 +271,65 @@ describe("search-enrichment", () => {
     expect(queries[0]!.params[7]).toBe(2); // uploaded_images from availableImages
     expect(queries[0]!.params[9]).toBe(8002); // cover_image_id from first usable image
     expect(queries[0]!.sql).toMatch(/GREATEST\(\s*galleries\.uploaded_images,\s*EXCLUDED\.uploaded_images\s*\)/i);
+  });
+
+  it("gates enriched_at by EXCLUDED.updated_at, clears explicit null model/time, and blocks ImageMeta revival", async () => {
+    const { db, queries } = createSpyDb();
+    await upsertGalleryEnrichmentFromDetail(
+      makeDetail({
+        id: 88,
+        model_name: null,
+        model_name_cn: null,
+        release_time: null,
+        uploaded_images: undefined,
+        images: [
+          {
+            id: 9001,
+            sort_order: 1,
+            width: 800,
+            height: 1200,
+            orientation: "portrait",
+            status: "active",
+            uploaded: true,
+          },
+        ],
+      }),
+      db
+    );
+    expect(queries).toHaveLength(1);
+    const detailSql = queries[0]!.sql;
+    expect(detailSql).toMatch(
+      /enriched_at\s*=\s*CASE\s+WHEN\s+EXCLUDED\.updated_at\s*>=\s*galleries\.updated_at\s+THEN\s+NOW\(\)\s+ELSE\s+galleries\.enriched_at\s+END/i
+    );
+    expect(detailSql).toMatch(
+      /model_name\s*=\s*CASE\s+WHEN\s+EXCLUDED\.updated_at\s*>=\s*galleries\.updated_at\s+THEN\s+EXCLUDED\.model_name/i
+    );
+    expect(detailSql).toMatch(
+      /WHEN\s+\(galleries\.uploaded_images\s*>\s*0\s+AND\s+galleries\.cover_image_id\s+IS\s+NOT\s+NULL\)\s+AND\s+EXCLUDED\.updated_at\s*>=\s*galleries\.updated_at\s+THEN\s+GREATEST\(\s*galleries\.uploaded_images,\s*EXCLUDED\.uploaded_images\s*\)/i
+    );
+
+    await upsertGalleryEnrichmentFromImageMeta(
+      {
+        id: 9101,
+        width: 800,
+        height: 1200,
+        orientation: "portrait",
+        gallery: {
+          id: 89,
+          title: "Partial Meta",
+          uploaded_images: 12,
+        },
+      },
+      db
+    );
+    expect(queries).toHaveLength(2);
+    const metaSql = queries[1]!.sql;
+    expect(metaSql).toMatch(/uploaded_images\s*=\s*galleries\.uploaded_images/i);
+    expect(metaSql).toMatch(
+      /image_count\s*=\s*CASE\s+WHEN\s+\(galleries\.uploaded_images\s*>\s*0\s+AND\s+galleries\.cover_image_id\s+IS\s+NOT\s+NULL\)\s+AND\s+galleries\.image_count\s*<=\s*0/i
+    );
+    expect(metaSql).toMatch(
+      /cover_image_id\s*=\s*CASE\s+WHEN\s+\(galleries\.uploaded_images\s*>\s*0\s+AND\s+galleries\.cover_image_id\s+IS\s+NOT\s+NULL\)/i
+    );
   });
 });

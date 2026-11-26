@@ -11,7 +11,8 @@ export type UpstreamStopReason =
   | "forbidden"
   | "timeout"
   | "network_error"
-  | "incomplete";
+  | "incomplete"
+  | "time_budget";
 
 export class UpstreamNotFoundError extends Error {
   readonly status = 404;

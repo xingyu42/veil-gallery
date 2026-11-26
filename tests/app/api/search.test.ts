@@ -512,9 +512,20 @@ describe("GET /api/search", () => {
     expect(fallbackSql.sql).toMatch(
       /\(' '\s*\|\|\s*search_title\s*\|\|\s*' '\)\s+ILIKE\s+\$\d+\s+ESCAPE/i
     );
+    expect(fallbackSql.sql).toMatch(
+      /REGEXP_REPLACE\(NORMALIZE\(LOWER\(COALESCE\(category,\s*''\)\),\s*NFKC\),\s*'\[\^\[:alnum:\]\]\+',\s*' ',\s*'g'\)/i
+    );
     expect(fallbackSql.params).toContain("%开裆丝袜%");
     expect(fallbackSql.params).not.toContain("% 开裆丝袜 %");
     expect(fallbackSql.params).toContain("% cosplay %");
+
+    executed.length = 0;
+    const playFallbackRes = await GET(makeRequest("tag=play"));
+    expect(playFallbackRes.status).toBe(200);
+    const playFallbackSql = executed.find(
+      (e) => /FROM\s+galleries/i.test(e.sql) && !isCategoryAggSql(e.sql) && !isAliasLookupSql(e.sql)
+    )!;
+    expect(playFallbackSql.params).toContain("% play %");
   });
 
   it("applies full tiered field boost weights: model_name_cn / model_name > title phrase > title tokens > tags > category", async () => {

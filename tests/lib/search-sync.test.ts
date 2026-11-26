@@ -874,7 +874,10 @@ describe("syncGalleries", () => {
       delistQueries.some(
         (q) =>
           /UPDATE\s+galleries\s+AS\s+g/i.test(q.sql) &&
-          /updated_at\s*=\s*COALESCE\(GREATEST\(g\.updated_at,\s*t\.updated_at\)/i.test(
+          /updated_at\s*=\s*COALESCE\(t\.updated_at,\s*g\.updated_at\)/i.test(
+            q.sql
+          ) &&
+          /\(t\.updated_at\s+IS\s+NULL\s+OR\s+g\.updated_at\s+IS\s+NULL\s+OR\s+t\.updated_at\s*>=\s*g\.updated_at\)/i.test(
             q.sql
           ) &&
           Array.isArray(q.params[0]) &&
@@ -1038,5 +1041,99 @@ describe("syncGalleries", () => {
     expect(headUpsertSql).toMatch(
       /WHEN\s+EXCLUDED\.updated_at\s*>=\s*galleries\.updated_at\s+THEN\s+EXCLUDED\.title/i
     );
+
+    // 11. Prefix loop handles pDelta > 0, inter-page gaps (900 -> 898 missing 899), and maxDurationMs time_budget pause/resume
+    // Dataset: [1000..997] (4 dense-prefix holes), [996..995] (2 displayable), [994..983] (12 holes so prefix range [0, 6) stays queued), [982..975] (dense tail)
+    // Wait: make holes in [0, 6) actually displayable [10..5] followed by 10 holes [4..-5] and dense tail so prefix [0, 6) has [1000, 999, 998, 997, 996, 995] (with 998 missing -> 1000, 999, 997, ... wait, let's test prefix inter-page gap directly):
+    const prefixDataset: GalleryListItem[] = [
+      makeGallery(901),
+      makeGallery(900),
+      // 899 is deleted upstream between page 0 [901, 900] and page 1 [898, 897]
+      makeGallery(898),
+      makeGallery(897),
+      ...Array.from({ length: 12 }, (_, idx) =>
+        makeGallery(896 - idx, { uploaded_images: 0, cover: null })
+      ),
+      ...Array.from({ length: 6 }, (_, idx) => makeGallery(884 - idx)),
+    ];
+    let prefixPrependDone = false;
+    let sawPrefixSecondChunk = false;
+    const prefixSyncedIds: number[] = [];
+    const deletedReconcileBounds: Array<{ min: number; max: number; seen: number[] }> = [];
+    const { db: pBaseDb, cursorStore: pCursorStore } = createFakeDb();
+    const origPQuery = pBaseDb.query.bind(pBaseDb);
+    const pDb: DbClient = {
+      async query(sql: string, params: unknown[] = []) {
+        if (/INSERT\s+INTO\s+galleries/i.test(sql)) {
+          prefixSyncedIds.push(...((params[0] as number[]) ?? []));
+        }
+        if (/UPDATE\s+galleries\s+AS\s+g[\s\S]*status\s*=\s*'deleted'/i.test(sql)) {
+          deletedReconcileBounds.push({
+            min: Number(params[0]),
+            max: Number(params[1]),
+            seen: (params[2] as number[]) ?? [],
+          });
+        }
+        return origPQuery(sql, params);
+      },
+    };
+
+    const prefixFetch = vi.fn(async (path: string) => {
+      const url = new URL(path, "https://veil.ortlinde.com");
+      const limit = Number(url.searchParams.get("limit") ?? "2");
+      const offset = Number(url.searchParams.get("offset") ?? "0");
+      if (offset === 0 && limit === 2) {
+        sawPrefixSecondChunk = false;
+      }
+      if (!prefixPrependDone && offset === 2 && limit === 2 && prefixSyncedIds.includes(884)) {
+        // Right before second prefix chunk [2, 4), prepend 902 at head so 897 shifts out past rEnd=4 -> 5!
+        prefixPrependDone = true;
+        prefixDataset.unshift(makeGallery(902));
+      }
+      if (offset === 2 && limit === 2 && prefixPrependDone) {
+        sawPrefixSecondChunk = true;
+      }
+      return {
+        items: prefixDataset.slice(offset, offset + limit),
+        total: prefixDataset.length,
+        offset,
+        limit,
+      };
+    });
+
+    let fakeClockMs = 0;
+    const budgetRun1 = await syncGalleries(pDb, {
+      mode: "full",
+      batchSize: 2,
+      minDelayMs: 0,
+      maxDurationMs: 50,
+      now: () => {
+        fakeClockMs += 10;
+        return fakeClockMs;
+      },
+      fetchJson: prefixFetch,
+    });
+    expect(budgetRun1.stoppedEarly).toBe(true);
+    expect(budgetRun1.stoppedReason).toBe("time_budget");
+    expect(pCursorStore.get("galleries_cursor")).toEqual(
+      expect.objectContaining({
+        checkpoint: expect.objectContaining({ stoppedReason: "time_budget" }),
+      })
+    );
+
+    const budgetRun2 = await syncGalleries(pDb, {
+      mode: "full",
+      batchSize: 2,
+      minDelayMs: 0,
+      fetchJson: prefixFetch,
+    });
+    expect(budgetRun2.stoppedEarly).toBe(false);
+    expect(sawPrefixSecondChunk).toBe(true);
+    expect(prefixSyncedIds).toContain(897);
+    expect(
+      deletedReconcileBounds.some(
+        (b) => b.min <= 898 && b.max >= 900 && !b.seen.includes(899)
+      )
+    ).toBe(true);
   });
 });

@@ -354,23 +354,35 @@ export default function TagsCloud({
       {!error && !loading && items.length === 0 && (
         <div className="rounded-xl border border-[color:var(--border)] bg-[color:var(--card)] px-6 py-16 text-center">
           <p className="text-sm text-[color:var(--muted)]">
-            {activeQuery
-              ? `未找到与“${activeQuery}”匹配的标签`
-              : "标签索引暂无数据，请稍后再试。"}
+            {total > 0 && page > totalPages
+              ? `第 ${page.toLocaleString()} 页超出当前结果范围（共 ${totalPages.toLocaleString()} 页）`
+              : activeQuery
+                ? `未找到与“${activeQuery}”匹配的标签`
+                : "标签索引暂无数据，请稍后再试。"}
           </p>
-          {activeQuery && (
+          {total > 0 && page > totalPages ? (
             <button
               type="button"
-              onClick={handleClear}
+              onClick={() => handlePageChange(totalPages)}
               className="mt-4 inline-flex items-center rounded-full border border-[color:var(--border)] px-4 py-1.5 text-xs text-foreground transition hover:border-accent/50 hover:text-accent"
             >
-              清空筛选查看全部标签
+              回到第 {totalPages.toLocaleString()} 页
             </button>
+          ) : (
+            activeQuery && (
+              <button
+                type="button"
+                onClick={handleClear}
+                className="mt-4 inline-flex items-center rounded-full border border-[color:var(--border)] px-4 py-1.5 text-xs text-foreground transition hover:border-accent/50 hover:text-accent"
+              >
+                清空筛选查看全部标签
+              </button>
+            )
           )}
         </div>
       )}
 
-      {!error && total > PAGE_SIZE && (
+      {!error && (total > PAGE_SIZE || page > 1) && (
         <nav
           aria-label="标签分页"
           className="mt-8 flex items-center justify-center gap-3 border-t border-[color:var(--border)] pt-6"
@@ -378,7 +390,7 @@ export default function TagsCloud({
           <button
             type="button"
             disabled={loading || isQueryPending || page <= 1}
-            onClick={() => handlePageChange(page - 1)}
+            onClick={() => handlePageChange(Math.min(page - 1, totalPages))}
             className="rounded-lg border border-[color:var(--border)] bg-[color:var(--card)] px-4 py-2 text-sm text-foreground transition hover:border-accent/60 hover:text-accent disabled:cursor-not-allowed disabled:opacity-40"
           >
             上一页

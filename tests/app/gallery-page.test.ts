@@ -128,7 +128,9 @@ describe("GalleryPage (/gallery/[id])", () => {
     await (m.after.mock.calls[0]![0] as () => Promise<void>)();
     expect(queries).toHaveLength(1);
     expect(queries[0]!.sql).toMatch(/INSERT\s+INTO\s+galleries/i);
-    expect(queries[0]!.sql).toMatch(/enriched_at\s*=\s*NOW\(\)/i);
+    expect(queries[0]!.sql).toMatch(
+      /enriched_at\s*=\s*CASE\s+WHEN\s+EXCLUDED\.updated_at\s*>=\s*galleries\.updated_at\s+THEN\s+NOW\(\)/i
+    );
   });
 
   it("does not schedule after() when upstream getGallery fails", async () => {

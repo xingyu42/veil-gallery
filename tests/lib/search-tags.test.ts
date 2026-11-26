@@ -363,6 +363,30 @@ describe("syncTags", () => {
     expect(dupRes.nextOffset).toBe(0);
     expect(dupQueries.some((q) => /\bDELETE\b/i.test(q.sql))).toBe(false);
     expect(dupCursor.get("tags_cursor")).toBeUndefined();
+
+    // Upstream total changes mid-traversal while seenIdSet.size still matches final total -> abort delete
+    const { db: shiftDb, queries: shiftQueries, cursorStore: shiftCursor } =
+      createFakeSyncDb();
+    const shiftRes = await syncTags(shiftDb, {
+      batchSize: 2,
+      minDelayMs: 0,
+      fetchJson: vi.fn(async (path: string) => {
+        const offset = Number(
+          new URL(path, "https://veil.ortlinde.com").searchParams.get("offset") ?? "0"
+        );
+        if (offset === 0) {
+          return { items: [makeTag(1), makeTag(2)], total: 4, offset: 0, limit: 2 };
+        }
+        // Tag 1 was deleted mid-scan before offset=2, shifting [3, 4] left so offset=2 returns [4] with total=3.
+        // seenIdSet={1,2,4} matches total=3, yet valid tag 3 was skipped!
+        return { items: [makeTag(4)], total: 3, offset: 2, limit: 2 };
+      }),
+    });
+    expect(shiftRes.stoppedEarly).toBe(true);
+    expect(shiftRes.stoppedReason).toBe("incomplete");
+    expect(shiftRes.nextOffset).toBe(0);
+    expect(shiftQueries.some((q) => /\bDELETE\b/i.test(q.sql))).toBe(false);
+    expect(shiftCursor.get("tags_cursor")).toBeUndefined();
   });
 });
 

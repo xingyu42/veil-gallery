@@ -217,17 +217,21 @@ export default function SearchClient({
           }
         );
 
-        const body = await res.json().catch(() => ({}));
-        if (seq !== searchSeqRef.current) return;
         if (!res.ok) {
+          const errBody = await res.json().catch(() => ({}));
+          if (seq !== searchSeqRef.current) return;
           throw new Error(
-            (body as { message?: string; error?: string }).message ||
-              (body as { error?: string }).error ||
+            (errBody as { message?: string; error?: string }).message ||
+              (errBody as { error?: string }).error ||
               "搜索服务暂不可用，请稍后再试"
           );
         }
 
-        const data = body as SearchPageData;
+        const data = (await res.json()) as SearchPageData;
+        if (seq !== searchSeqRef.current) return;
+        if (!Array.isArray(data.items)) {
+          throw new Error("搜索服务返回格式异常，请稍后再试");
+        }
         setItems(data.items);
         setMatchedTags(qVal.trim() ? (data.matched_tags ?? []) : []);
         setMatchedCategories(data.matched_categories ?? []);
@@ -310,15 +314,19 @@ export default function SearchClient({
             signal: controller.signal,
           }
         );
-        const body = await res.json().catch(() => ({}));
-        if (seq !== searchSeqRef.current) return;
         if (!res.ok) {
+          const errBody = await res.json().catch(() => ({}));
+          if (seq !== searchSeqRef.current) return;
           throw new Error(
-            (body as { message?: string; error?: string }).message ||
+            (errBody as { message?: string; error?: string }).message ||
               "加载更多失败，请稍后重试"
           );
         }
-        const data = body as SearchGalleriesResult;
+        const data = (await res.json()) as SearchGalleriesResult;
+        if (seq !== searchSeqRef.current) return;
+        if (!Array.isArray(data.items)) {
+          throw new Error("加载更多失败，请稍后重试");
+        }
         setItems((prev) => {
           const seen = new Set(prev.map((item) => item.id));
           return [...prev, ...data.items.filter((item) => !seen.has(item.id))];

@@ -8,11 +8,15 @@ async function main(): Promise<void> {
   const full = args.includes("--full");
   const startOffsetOverride = parseIntArg(args, "--offset=", 0);
   const batchSize = parseIntArg(args, "--batch-size=");
+  const maxDurationMinutes = parseIntArg(args, "--max-duration-minutes=");
+  const maxDurationMs =
+    maxDurationMinutes !== undefined ? maxDurationMinutes * 60_000 : undefined;
 
   const result = await syncGalleries(db, {
     mode: full ? "full" : "incremental",
     startOffsetOverride,
     batchSize,
+    maxDurationMs,
     onProgress: ({ offset, total, upsertedCount, pagesFetched }) => {
       if (pagesFetched === 1 || pagesFetched % 10 === 0) {
         console.log(
@@ -27,6 +31,10 @@ async function main(): Promise<void> {
       `[sync:galleries] Paused (${result.stoppedReason}) with checkpoint saved:`,
       JSON.stringify(result)
     );
+    if (result.stoppedReason === "time_budget") {
+      // Dedicated exit code 75 signals the workflow loop to resume in a fresh invocation.
+      process.exit(75);
+    }
     return;
   }
 

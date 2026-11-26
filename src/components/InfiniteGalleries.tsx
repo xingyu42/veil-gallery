@@ -105,10 +105,10 @@ export default function InfiniteGalleries({
         });
         if (!res.ok || gen !== generationRef.current) return;
         const data: Page = await res.json();
-        if (gen !== generationRef.current || data.reset) return;
+        if (gen !== generationRef.current) return;
         prefetchRef.current = {
           category: categoryKey,
-          source: data.source ?? forSource,
+          source: forSource,
           offset: forOffset,
           data,
         };
