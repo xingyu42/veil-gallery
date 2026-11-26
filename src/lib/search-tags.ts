@@ -1,4 +1,5 @@
 import type { DbClient, DbRow } from "./db";
+import { sanitizeDbErrorMessage } from "./db-error";
 import { normalizeSearchQuery, normalizeSearchText } from "./search-normalize";
 import { getSearchCapabilities } from "./search-schema";
 import { escapeLikePattern, isPgSearchUnavailableError } from "./search-sql";
@@ -200,6 +201,8 @@ export async function syncTags(
   let upsertedCount = 0;
   let offset = activeCheckpoint ? activeCheckpoint.nextOffset : 0;
   let total = activeCheckpoint ? activeCheckpoint.total : 0;
+  const startedFromZero = offset === 0;
+  const seenIds: number[] = [];
 
   while (true) {
     await waitTurn();
@@ -249,6 +252,10 @@ export async function syncTags(
 
     if (page.items.length === 0) break;
 
+    for (const item of page.items) {
+      seenIds.push(item.id);
+    }
+
     for (let i = 0; i < page.items.length; i += upsertChunkSize) {
       const chunk = page.items.slice(i, i + upsertChunkSize);
       await upsertTagBatch(db, chunk);
@@ -265,6 +272,16 @@ export async function syncTags(
     });
 
     if (offset >= total) break;
+  }
+
+  if (startedFromZero && seenIds.length > 0) {
+    await db.query(
+      `DELETE FROM tags AS t
+       WHERE NOT EXISTS (
+         SELECT 1 FROM UNNEST($1::int[]) AS s(id) WHERE s.id = t.id
+       )`,
+      [seenIds]
+    );
   }
 
   await upsertSyncState(db, TAGS_CURSOR_KEY, {
@@ -465,7 +482,7 @@ export async function searchTags(
       if (!isPgSearchUnavailableError(error)) throw error;
       console.warn(
         "[search-tags] pg_search query failed, falling back to pg_trgm/ILIKE:",
-        error
+        sanitizeDbErrorMessage(error)
       );
       page = await executeRankedTagSearch(
         db,

@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import SearchClient from "@/components/SearchClient";
 import { getDb } from "@/lib/db";
+import { sanitizeDbErrorMessage } from "@/lib/db-error";
 import { getSearchCategories } from "@/lib/search-categories";
 import {
   SEARCH_UNAVAILABLE_MESSAGE,
@@ -73,7 +74,10 @@ export default async function SearchPage({ searchParams }: Props) {
       initialData = { ...galleriesResult, matched_tags: matchedTags };
       categories = categoryItems;
     } catch (error) {
-      console.error("[search/page] Initial query failed:", error);
+      console.error(
+        "[search/page] Initial query failed:",
+        sanitizeDbErrorMessage(error)
+      );
       initialError = SEARCH_UNAVAILABLE_MESSAGE;
     }
   }

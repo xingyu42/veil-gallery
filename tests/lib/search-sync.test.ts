@@ -588,5 +588,108 @@ describe("syncGalleries", () => {
 
     expect(shiftResult.stoppedEarly).toBe(false);
     expect(syncedShiftIds).toEqual([4, 3, 2, 1]);
+
+    // 3. Full baseline verifies excluded windows before interior all-hole gaps ([6, 5])
+    const interiorHoleDataset: GalleryListItem[] = [
+      makeGallery(10, { uploaded_images: 0, cover: null }),
+      makeGallery(9, { uploaded_images: 0, cover: null }),
+      makeGallery(8),
+      makeGallery(7),
+      makeGallery(6, { uploaded_images: 0, cover: null }),
+      makeGallery(5, { uploaded_images: 0, cover: null }),
+      makeGallery(4),
+      makeGallery(3),
+      makeGallery(2),
+      makeGallery(1),
+    ];
+    const interiorSyncedIds: number[] = [];
+    const interiorDb: DbClient = {
+      async query(sql: string, params: unknown[] = []): Promise<DbRow[]> {
+        if (/INSERT\s+INTO\s+galleries/i.test(sql)) {
+          interiorSyncedIds.push(...((params[0] as number[]) ?? []));
+        }
+        return [];
+      },
+    };
+    const interiorResult = await syncGalleries(interiorDb, {
+      mode: "full",
+      batchSize: 2,
+      minDelayMs: 0,
+      fetchJson: vi.fn(async (path: string) => {
+        const url = new URL(path, "https://veil.ortlinde.com");
+        const limit = Number(url.searchParams.get("limit") ?? "1");
+        const offset = Number(url.searchParams.get("offset") ?? "0");
+        return {
+          items: interiorHoleDataset.slice(offset, offset + limit),
+          total: interiorHoleDataset.length,
+          offset,
+          limit,
+        };
+      }),
+    });
+    expect(interiorResult.startOffset).toBe(2);
+    expect(interiorSyncedIds).toEqual([8, 7, 4, 3, 2, 1]);
+
+    // 4. Checkpoint resume compensates when upstream deletions occurred during pause
+    const deletionResumeDataset: GalleryListItem[] = [
+      makeGallery(6),
+      makeGallery(5),
+      makeGallery(4),
+      makeGallery(3),
+      makeGallery(2),
+      makeGallery(1),
+    ];
+    const { db: resumeDelDb, cursorStore: resumeDelCursor } = createFakeDb();
+    let seenZeroPageCount = 0;
+    const firstPass = await syncGalleries(resumeDelDb, {
+      mode: "full",
+      batchSize: 2,
+      minDelayMs: 0,
+      fetchJson: vi.fn(async (path: string) => {
+        const url = new URL(path, "https://veil.ortlinde.com");
+        const limit = Number(url.searchParams.get("limit") ?? "1");
+        const offset = Number(url.searchParams.get("offset") ?? "0");
+        if (offset === 0 && limit === 2) {
+          seenZeroPageCount += 1;
+        }
+        if (seenZeroPageCount >= 2 && offset === 2 && limit === 2) {
+          throw new Error("RATE_LIMIT");
+        }
+        return {
+          items: deletionResumeDataset.slice(offset, offset + limit),
+          total: deletionResumeDataset.length,
+          offset,
+          limit,
+        };
+      }),
+    });
+    expect(firstPass.stoppedEarly).toBe(true);
+    expect(firstPass.upsertedCount).toBe(2);
+
+    // Delete ID 6 during pause -> [5, 4, 3, 2, 1]; ID 4 moves from offset 2 to offset 1
+    const shrunkAfterPause = deletionResumeDataset.slice(1);
+    const secondPass = await syncGalleries(resumeDelDb, {
+      mode: "incremental",
+      batchSize: 2,
+      minDelayMs: 0,
+      fetchJson: vi.fn(async (path: string) => {
+        const url = new URL(path, "https://veil.ortlinde.com");
+        const limit = Number(url.searchParams.get("limit") ?? "1");
+        const offset = Number(url.searchParams.get("offset") ?? "0");
+        return {
+          items: shrunkAfterPause.slice(offset, offset + limit),
+          total: shrunkAfterPause.length,
+          offset,
+          limit,
+        };
+      }),
+    });
+
+    expect(secondPass.stoppedEarly).toBe(false);
+    expect(secondPass.upsertedCount).toBe(4);
+    expect(
+      (resumeDelCursor.get("galleries_cursor") as Record<string, unknown>)
+        .checkpoint
+    ).toBeNull();
   });
 });

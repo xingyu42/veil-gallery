@@ -99,6 +99,7 @@ export default function SearchClient({
   const [loading, setLoading] = useState(false);
   const [loadingMore, setLoadingMore] = useState(false);
   const [error, setError] = useState<string | null>(initialError);
+  const [loadMoreError, setLoadMoreError] = useState<string | null>(null);
 
   const sentinelRef = useRef<HTMLDivElement>(null);
   const loadingMoreRef = useRef(false);
@@ -128,6 +129,7 @@ export default function SearchClient({
       for (const tag of tagsVal) {
         if (tag.trim()) params.append("tag", tag.trim());
       }
+      if (off > 0) params.set("include_meta", "0");
       return `/api/search?${params.toString()}`;
     },
     []
@@ -170,6 +172,7 @@ export default function SearchClient({
 
       setLoading(true);
       setError(null);
+      setLoadMoreError(null);
       if (options?.updateHistory !== false) {
         syncBrowserUrl(qVal, categoryVal, tagsVal, sortVal);
       }
@@ -237,62 +240,88 @@ export default function SearchClient({
     [buildApiUrl, syncBrowserUrl]
   );
 
-  const loadMore = useCallback(async () => {
-    if (loadingMoreRef.current || loading || !hasMore || error) return;
-    loadingMoreRef.current = true;
-    setLoadingMore(true);
+  const loadMore = useCallback(
+    async (forceRetry = false) => {
+      if (
+        loadingMoreRef.current ||
+        loading ||
+        !hasMore ||
+        error ||
+        (!forceRetry && loadMoreError)
+      ) {
+        return;
+      }
+      loadingMoreRef.current = true;
+      setLoadingMore(true);
+      setLoadMoreError(null);
 
-    const seq = searchSeqRef.current;
-    loadMoreAbortRef.current?.abort();
-    const controller = new AbortController();
-    loadMoreAbortRef.current = controller;
-    let timedOut = false;
-    const timer = setTimeout(() => {
-      timedOut = true;
-      controller.abort();
-    }, FETCH_TIMEOUT_MS);
+      const seq = searchSeqRef.current;
+      loadMoreAbortRef.current?.abort();
+      const controller = new AbortController();
+      loadMoreAbortRef.current = controller;
+      let timedOut = false;
+      const timer = setTimeout(() => {
+        timedOut = true;
+        controller.abort();
+      }, FETCH_TIMEOUT_MS);
 
-    try {
-      const res = await fetch(
-        buildApiUrl(query, category, tags, sort, offset),
-        {
-          signal: controller.signal,
-        }
-      );
-      const body = await res.json().catch(() => ({}));
-      if (seq !== searchSeqRef.current) return;
-      if (!res.ok) {
-        throw new Error(
-          (body as { message?: string; error?: string }).message ||
-            "加载更多失败，请稍后重试"
+      try {
+        const res = await fetch(
+          buildApiUrl(query, category, tags, sort, offset),
+          {
+            signal: controller.signal,
+          }
         );
+        const body = await res.json().catch(() => ({}));
+        if (seq !== searchSeqRef.current) return;
+        if (!res.ok) {
+          throw new Error(
+            (body as { message?: string; error?: string }).message ||
+              "加载更多失败，请稍后重试"
+          );
+        }
+        const data = body as SearchGalleriesResult;
+        setItems((prev) => {
+          const seen = new Set(prev.map((item) => item.id));
+          return [...prev, ...data.items.filter((item) => !seen.has(item.id))];
+        });
+        setTotal(data.total);
+        setOffset(data.next_offset ?? offset + data.items.length);
+        setHasMore(Boolean(data.has_next));
+      } catch (err) {
+        if (seq !== searchSeqRef.current) return;
+        if (controller.signal.aborted && !timedOut) return;
+        setLoadMoreError(
+          timedOut
+            ? "加载更多超时，请稍后重试"
+            : err instanceof Error
+              ? err.message
+              : "加载更多失败，请稍后重试"
+        );
+      } finally {
+        clearTimeout(timer);
+        if (
+          seq === searchSeqRef.current &&
+          loadMoreAbortRef.current === controller
+        ) {
+          setLoadingMore(false);
+          loadingMoreRef.current = false;
+        }
       }
-      const data = body as SearchGalleriesResult;
-      setItems((prev) => {
-        const seen = new Set(prev.map((item) => item.id));
-        return [...prev, ...data.items.filter((item) => !seen.has(item.id))];
-      });
-      setTotal(data.total);
-      setOffset(data.next_offset ?? offset + data.items.length);
-      setHasMore(Boolean(data.has_next));
-    } catch (err) {
-      if (seq !== searchSeqRef.current) return;
-      if (controller.signal.aborted && !timedOut) return;
-      setError(
-        timedOut
-          ? "加载更多超时，请稍后重试"
-          : err instanceof Error
-            ? err.message
-            : "加载更多失败，请稍后重试"
-      );
-    } finally {
-      clearTimeout(timer);
-      if (seq === searchSeqRef.current && loadMoreAbortRef.current === controller) {
-        setLoadingMore(false);
-        loadingMoreRef.current = false;
-      }
-    }
-  }, [buildApiUrl, category, error, hasMore, loading, offset, query, sort, tags]);
+    },
+    [
+      buildApiUrl,
+      category,
+      error,
+      hasMore,
+      loadMoreError,
+      loading,
+      offset,
+      query,
+      sort,
+      tags,
+    ]
+  );
 
   // Sync props when user navigates from another route to /search with new searchParams
   useEffect(() => {
@@ -314,6 +343,7 @@ export default function SearchClient({
     setOffset(initialData?.next_offset ?? initialData?.items.length ?? 0);
     setHasMore(initialData?.has_next ?? false);
     setError(initialError);
+    setLoadMoreError(null);
     lastFetchedKeyRef.current = buildSearchKey(
       initialQuery,
       initialCategory,
@@ -783,7 +813,25 @@ export default function SearchClient({
         )}
       </div>
 
-      {!error && !loading && !loadingMore && !hasMore && items.length > 0 && (
+      {!error && loadMoreError && items.length > 0 && (
+        <div className="mb-6 rounded-xl border border-amber-500/30 bg-amber-500/10 px-4 py-3 text-center text-sm text-status-warning">
+          <p>{loadMoreError}</p>
+          <button
+            type="button"
+            onClick={() => void loadMore(true)}
+            className="mt-2 text-xs text-accent underline"
+          >
+            重试加载更多
+          </button>
+        </div>
+      )}
+
+      {!error &&
+        !loadMoreError &&
+        !loading &&
+        !loadingMore &&
+        !hasMore &&
+        items.length > 0 && (
         <p className="pb-6 text-center text-sm text-subtle">
           已经到底了 · 共 {items.length} 个图集
         </p>

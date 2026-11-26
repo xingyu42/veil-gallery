@@ -1,5 +1,7 @@
 import { neon } from "@neondatabase/serverless";
+import { sanitizeDbError, sanitizeDbErrorMessage } from "./db-error";
 
+export { sanitizeDbError, sanitizeDbErrorMessage };
 export type DbRow = Record<string, unknown>;
 
 export interface DbClient {
@@ -35,7 +37,22 @@ export function getDb(): DbClient | null {
     return cachedClient;
   }
 
+  let rawClient: DbClient;
+  try {
+    rawClient = neon(url) as unknown as DbClient;
+  } catch (error) {
+    throw sanitizeDbError(error);
+  }
+
   cachedUrl = url;
-  cachedClient = neon(url) as unknown as DbClient;
+  cachedClient = {
+    async query(sql: string, params?: unknown[]): Promise<DbRow[]> {
+      try {
+        return await rawClient.query(sql, params);
+      } catch (error) {
+        throw sanitizeDbError(error);
+      }
+    },
+  };
   return cachedClient;
 }

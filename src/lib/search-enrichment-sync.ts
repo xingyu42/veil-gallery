@@ -1,6 +1,6 @@
 import type { DbClient } from "./db";
 import { upsertGalleryEnrichmentFromDetail } from "./search-enrichment";
-import { DISPLAYABLE_GALLERY_SQL } from "./search-sql";
+import { availableImages, DISPLAYABLE_GALLERY_SQL } from "./search-sql";
 import {
   UpstreamNotFoundError,
   type UpstreamStopReason,
@@ -59,17 +59,51 @@ function isNotFoundError(error: unknown): boolean {
   return error instanceof Error && /^API\s+404\b/i.test(error.message);
 }
 
-async function markEnrichedOnNotFound(
+async function markNotFoundGallery(
   db: DbClient,
   galleryId: number
 ): Promise<void> {
+  // Zero out uploaded_images to dequeue the 404 gallery, while keeping enriched_at NULL
+  // so it will be re-enriched automatically if upstream restores it later.
   await db.query(
     `UPDATE galleries
      SET uploaded_images = 0,
          status = 'not_found',
-         enriched_at = NOW()
+         enriched_at = NULL,
+         synced_at = NOW()
      WHERE id = $1`,
     [galleryId]
+  );
+}
+
+async function markNonDisplayableDetail(
+  db: DbClient,
+  galleryId: number,
+  detail: GalleryDetail
+): Promise<void> {
+  const usableImages = Array.isArray(detail.images)
+    ? availableImages(detail.images)
+    : [];
+  const uploadedImages = Math.max(
+    0,
+    detail.uploaded_images ?? usableImages.length
+  );
+  const coverImageId =
+    detail.cover?.image_id ??
+    detail.cover_image_id ??
+    usableImages[0]?.id ??
+    null;
+  const status = detail.status ?? "ready";
+
+  await db.query(
+    `UPDATE galleries
+     SET uploaded_images = $2,
+         status = $3,
+         cover_image_id = $4,
+         enriched_at = NULL,
+         synced_at = NOW()
+     WHERE id = $1`,
+    [galleryId, uploadedImages, status, coverImageId]
   );
 }
 
@@ -125,7 +159,7 @@ export async function syncGalleryEnrichment(
       detail = (await fetchJson(`/v1/gallery/${id}`)) as GalleryDetail;
     } catch (error) {
       if (isNotFoundError(error)) {
-        await markEnrichedOnNotFound(db, id);
+        await markNotFoundGallery(db, id);
         notFoundCount += 1;
         options.onProgress?.({
           galleryId: id,
@@ -153,6 +187,7 @@ export async function syncGalleryEnrichment(
     if (saved) {
       enrichedCount += 1;
     } else {
+      await markNonDisplayableDetail(db, id, detail);
       skippedCount += 1;
     }
 

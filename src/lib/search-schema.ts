@@ -1,4 +1,5 @@
 import type { DbClient } from "./db";
+import { sanitizeDbErrorMessage } from "./db-error";
 import { DISPLAYABLE_GALLERY_SQL } from "./search-sql";
 import { readSyncState, upsertSyncState } from "./search-sync-helpers";
 
@@ -124,7 +125,10 @@ export async function ensureSearchSchema(
     }
     hasPgTrgm = true;
   } catch (error) {
-    console.warn("[search-schema] pg_trgm setup failed:", error);
+    console.warn(
+      "[search-schema] pg_trgm setup failed:",
+      sanitizeDbErrorMessage(error)
+    );
   }
 
   let hasPgSearch = false;
@@ -136,7 +140,7 @@ export async function ensureSearchSchema(
   } catch (error) {
     console.warn(
       "[search-schema] pg_search unavailable, continuing with pg_trgm fallback:",
-      error
+      sanitizeDbErrorMessage(error)
     );
   }
 

@@ -1,5 +1,7 @@
 import { after } from "next/server";
 import { getDb, type DbClient } from "./db";
+import { sanitizeDbErrorMessage } from "./db-error";
+import { availableImages } from "./search-sql";
 import {
   dedupeTags,
   normalizeSearchTags,
@@ -99,7 +101,12 @@ async function executeEnrichmentUpsert(
        enriched_at = ${enrichedAtConflictExpr}`
     : `title = COALESCE(NULLIF(EXCLUDED.title, ''), galleries.title),
        search_title = CASE WHEN NULLIF(EXCLUDED.title, '') IS NOT NULL THEN EXCLUDED.search_title ELSE galleries.search_title END,
-       search_tags = CASE WHEN cardinality(EXCLUDED.tags) > 0 THEN EXCLUDED.search_tags ELSE galleries.search_tags END,
+       search_tags = CASE
+         WHEN galleries.enriched_at IS NOT NULL THEN galleries.search_tags
+         WHEN cardinality(EXCLUDED.tags) = 0 OR EXCLUDED.search_tags = '' THEN galleries.search_tags
+         WHEN galleries.search_tags = '' THEN EXCLUDED.search_tags
+         ELSE galleries.search_tags || ' ' || EXCLUDED.search_tags
+       END,
        series_number = COALESCE(galleries.series_number, EXCLUDED.series_number),
        category = COALESCE(EXCLUDED.category, galleries.category),
        image_count = GREATEST(galleries.image_count, EXCLUDED.image_count),
@@ -111,7 +118,19 @@ async function executeEnrichmentUpsert(
        cover_file_name = COALESCE(galleries.cover_file_name, EXCLUDED.cover_file_name),
        model_name = COALESCE(EXCLUDED.model_name, galleries.model_name),
        model_name_cn = COALESCE(EXCLUDED.model_name_cn, galleries.model_name_cn),
-       tags = CASE WHEN cardinality(EXCLUDED.tags) > 0 THEN EXCLUDED.tags ELSE galleries.tags END,
+       tags = CASE
+         WHEN galleries.enriched_at IS NOT NULL THEN galleries.tags
+         WHEN cardinality(EXCLUDED.tags) = 0 THEN galleries.tags
+         ELSE ARRAY(
+           SELECT x
+           FROM (
+             SELECT DISTINCT ON (LOWER(BTRIM(x))) x, ord
+             FROM unnest(galleries.tags || EXCLUDED.tags) WITH ORDINALITY AS t(x, ord)
+             ORDER BY LOWER(BTRIM(x)), ord
+           ) merged
+           ORDER BY ord
+         )
+       END,
        release_time = COALESCE(EXCLUDED.release_time, galleries.release_time),
        enriched_at = ${enrichedAtConflictExpr}`;
 
@@ -162,7 +181,7 @@ async function executeEnrichmentUpsert(
     }
     console.warn(
       `[search-enrichment] Failed to upsert enrichment for gallery ${payload.id}:`,
-      error
+      sanitizeDbErrorMessage(error)
     );
     return false;
   }
@@ -181,13 +200,14 @@ export async function upsertGalleryEnrichmentFromDetail(
   const db = dbClient === undefined ? getDb() : dbClient;
   if (!db) return false;
 
-  const uploadedImages =
-    gallery.uploaded_images ??
-    (Array.isArray(gallery.images) ? gallery.images.length : 0);
+  const usableImages = Array.isArray(gallery.images)
+    ? availableImages(gallery.images)
+    : [];
+  const uploadedImages = gallery.uploaded_images ?? usableImages.length;
   const coverImageId =
     gallery.cover?.image_id ??
     gallery.cover_image_id ??
-    gallery.images?.[0]?.id ??
+    usableImages[0]?.id ??
     null;
 
   if (uploadedImages <= 0 || coverImageId === null) {
@@ -302,10 +322,16 @@ export function scheduleGalleryEnrichment(task: () => Promise<unknown>): void {
       try {
         await task();
       } catch (error) {
-        console.warn("[search-enrichment] Async enrichment task failed:", error);
+        console.warn(
+          "[search-enrichment] Async enrichment task failed:",
+          sanitizeDbErrorMessage(error)
+        );
       }
     });
   } catch (error) {
-    console.warn("[search-enrichment] Failed to schedule after() task:", error);
+    console.warn(
+      "[search-enrichment] Failed to schedule after() task:",
+      sanitizeDbErrorMessage(error)
+    );
   }
 }

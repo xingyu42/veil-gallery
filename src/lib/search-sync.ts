@@ -13,6 +13,7 @@ import type { GalleryListItem, Paginated } from "./types";
 
 export const DEFAULT_SYNC_DELAY_MS = 3500;
 const DEFAULT_BATCH_SIZE = 100;
+const FULL_BACKTRACK_EMPTY_WINDOWS = 4;
 const CURSOR_KEY = "galleries_cursor";
 
 export interface GalleriesSyncCheckpoint {
@@ -24,6 +25,7 @@ export interface GalleriesSyncCheckpoint {
   upsertedCount: number;
   skippedCount: number;
   maxSyncedId: number | null;
+  lastProcessedId?: number | null;
   previousMaxSyncedId: number | null;
   stoppedReason: UpstreamStopReason | null;
   stoppedAt: string;
@@ -366,9 +368,19 @@ export async function syncGalleries(
   let cursorOffset: number;
 
   if (activeCheckpoint) {
-    startOffset = Math.min(total, activeCheckpoint.startOffset);
-    const totalDelta = Math.max(0, total - activeCheckpoint.total);
-    cursorOffset = Math.min(total, activeCheckpoint.nextOffset + totalDelta);
+    const resumeDelta = total - activeCheckpoint.total;
+    startOffset = Math.max(
+      0,
+      Math.min(
+        total,
+        activeCheckpoint.startOffset +
+          (activeCheckpoint.startOffset > 0 ? resumeDelta : 0)
+      )
+    );
+    cursorOffset = Math.max(
+      0,
+      Math.min(total, activeCheckpoint.nextOffset + resumeDelta)
+    );
   } else if (
     typeof options.startOffsetOverride === "number" &&
     options.startOffsetOverride >= 0
@@ -455,7 +467,35 @@ export async function syncGalleries(
       }
 
       startOffset = Math.min(bestStartOffset ?? low, total);
-      cursorOffset = startOffset;
+
+      // Binary search assumes a single contiguous dense suffix; in full baseline mode,
+      // walk backwards across bounded all-hole windows so interior empty gaps cannot exclude
+      // earlier displayable galleries.
+      if (effectiveMode === "full" && startOffset > 0) {
+        let probeCursor = startOffset;
+        let consecutiveEmpty = 0;
+        while (
+          probeCursor > 0 &&
+          consecutiveEmpty < FULL_BACKTRACK_EMPTY_WINDOWS
+        ) {
+          const prevOffset = Math.max(0, probeCursor - windowSize);
+          const prevLimit = probeCursor - prevOffset;
+          const backPage = await fetchWindow(prevOffset, prevLimit);
+          if (backPage.total !== total) {
+            total = backPage.total;
+          }
+          const idx = firstDisplayableIndex(backPage);
+          if (idx >= 0) {
+            startOffset = Math.min(startOffset, prevOffset + idx);
+            consecutiveEmpty = 0;
+          } else {
+            consecutiveEmpty += 1;
+          }
+          probeCursor = prevOffset;
+        }
+      }
+
+      cursorOffset = Math.min(startOffset, total);
     } catch (error) {
       const reason = classifyUpstreamStopReason(error);
       if (reason) {
@@ -484,7 +524,8 @@ export async function syncGalleries(
   let skippedCount = 0;
   let scanPages = 0;
   let prevTotal = total;
-  let lastMinId: number | null = null;
+  let lastMinId: number | null = activeCheckpoint?.lastProcessedId ?? null;
+  let resumeOverlapVerified = activeCheckpoint?.lastProcessedId == null;
   let rewinds = 0;
   const seenIds = new Set<number>();
   let maxSyncedId =
@@ -507,6 +548,7 @@ export async function syncGalleries(
         upsertedCount: (activeCheckpoint?.upsertedCount ?? 0) + upsertedCount,
         skippedCount: (activeCheckpoint?.skippedCount ?? 0) + skippedCount,
         maxSyncedId,
+        lastProcessedId: lastMinId ?? activeCheckpoint?.lastProcessedId ?? null,
         previousMaxSyncedId,
         stoppedReason: reason,
         stoppedAt: new Date().toISOString(),
@@ -551,11 +593,15 @@ export async function syncGalleries(
     }
 
     if (page.items.length === 0) {
-      if (cursorOffset > 0 && totalDelta < 0 && rewinds < 10) {
+      if (
+        cursorOffset > 0 &&
+        rewinds < 10 &&
+        (totalDelta < 0 || !resumeOverlapVerified)
+      ) {
         rewinds += 1;
         cursorOffset = Math.max(
           0,
-          cursorOffset - Math.max(batchSize, -totalDelta)
+          cursorOffset - Math.max(batchSize, Math.abs(totalDelta))
         );
         continue;
       }
@@ -568,6 +614,21 @@ export async function syncGalleries(
       if (maxIdInPage === null || item.id > maxIdInPage) maxIdInPage = item.id;
       if (minIdInPage === null || item.id < minIdInPage) minIdInPage = item.id;
     }
+
+    // Verify checkpoint overlap once on resume when upstream deletions shifted IDs left
+    if (
+      !resumeOverlapVerified &&
+      lastMinId !== null &&
+      maxIdInPage !== null &&
+      maxIdInPage < lastMinId - 1 &&
+      cursorOffset > 0 &&
+      rewinds < 10
+    ) {
+      rewinds += 1;
+      cursorOffset = Math.max(0, cursorOffset - batchSize);
+      continue;
+    }
+    resumeOverlapVerified = true;
 
     // Detect upstream deletions shifting IDs left past lastMinId
     if (

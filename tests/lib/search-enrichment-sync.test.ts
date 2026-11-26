@@ -39,6 +39,7 @@ function makeGalleryDetail(
 function createFakeEnrichmentDb(initialIds: number[]) {
   const queries: Array<{ sql: string; params: unknown[] }> = [];
   const enrichedIds = new Set<number>();
+  const nonDisplayableIds = new Set<number>();
   const upsertedPayloads = new Map<number, unknown[]>();
 
   const db: DbClient = {
@@ -48,7 +49,7 @@ function createFakeEnrichmentDb(initialIds: number[]) {
       if (/SELECT\s+id\s+FROM\s+galleries/i.test(sql)) {
         const limit = Number(params[0] ?? 80);
         return initialIds
-          .filter((id) => !enrichedIds.has(id))
+          .filter((id) => !enrichedIds.has(id) && !nonDisplayableIds.has(id))
           .sort((a, b) => b - a)
           .slice(0, limit)
           .map((id) => ({ id }));
@@ -57,13 +58,20 @@ function createFakeEnrichmentDb(initialIds: number[]) {
       if (/INSERT\s+INTO\s+galleries/i.test(sql)) {
         const id = Number(params[0]);
         enrichedIds.add(id);
+        nonDisplayableIds.delete(id);
         upsertedPayloads.set(id, params);
         return [];
       }
 
-      if (/UPDATE\s+galleries\b[\s\S]*enriched_at\s*=\s*NOW\(\)/i.test(sql)) {
+      if (/UPDATE\s+galleries\b/i.test(sql)) {
         const id = Number(params[0]);
-        enrichedIds.add(id);
+        if (
+          /uploaded_images\s*=\s*0/i.test(sql) ||
+          Number(params[1] ?? 0) <= 0 ||
+          params[3] === null
+        ) {
+          nonDisplayableIds.add(id);
+        }
         return [];
       }
 
@@ -71,7 +79,7 @@ function createFakeEnrichmentDb(initialIds: number[]) {
     },
   };
 
-  return { db, queries, enrichedIds, upsertedPayloads };
+  return { db, queries, enrichedIds, nonDisplayableIds, upsertedPayloads };
 }
 
 describe("syncGalleryEnrichment", () => {
@@ -259,8 +267,9 @@ describe("syncGalleryEnrichment", () => {
     expect([...enrichedIds]).toEqual([504, 503, 502]);
   });
 
-  it("marks enriched_at on 404 without crashing the batch and fetches directly from upstream ignoring RESIN_IMAGE_PROXY_BASE_URL", async () => {
-    const { db, queries, enrichedIds } = createFakeEnrichmentDb([601, 602, 603]);
+  it("dequeues 404 rows with enriched_at = NULL (for future restoration) and fetches directly from upstream ignoring RESIN_IMAGE_PROXY_BASE_URL", async () => {
+    const { db, queries, enrichedIds, nonDisplayableIds } =
+      createFakeEnrichmentDb([601, 602, 603]);
 
     const prevProxy = process.env.RESIN_IMAGE_PROXY_BASE_URL;
     process.env.RESIN_IMAGE_PROXY_BASE_URL = "https://resin-proxy.invalid";
@@ -306,11 +315,15 @@ describe("syncGalleryEnrichment", () => {
             /UPDATE\s+galleries/i.test(q.sql) &&
             /uploaded_images\s*=\s*0/i.test(q.sql) &&
             /status\s*=\s*'not_found'/i.test(q.sql) &&
-            /enriched_at\s*=\s*NOW\(\)/i.test(q.sql) &&
+            /enriched_at\s*=\s*NULL/i.test(q.sql) &&
             q.params[0] === 602
         )
       ).toBe(true);
-      expect([...enrichedIds]).toEqual([603, 602, 601]);
+      expect([...enrichedIds]).toEqual([603, 601]);
+      expect([...nonDisplayableIds]).toEqual([602]);
+
+      const rerun = await syncGalleryEnrichment(db, { minDelayMs: 0 });
+      expect(rerun.selectedCount).toBe(0);
     } finally {
       globalThis.fetch = originalFetch;
       if (prevProxy === undefined) {
@@ -345,5 +358,48 @@ describe("syncGalleryEnrichment", () => {
       })
     ).rejects.toThrow("DB write failed");
     expect(fetchJson).toHaveBeenCalledTimes(1);
+  });
+
+  it("dequeues detail records with uploaded_images=0 or un-uploaded images so they do not clog the hourly queue", async () => {
+    const { db, queries, enrichedIds, nonDisplayableIds } =
+      createFakeEnrichmentDb([801, 802]);
+
+    const run1 = await syncGalleryEnrichment(db, {
+      minDelayMs: 0,
+      fetchJson: vi.fn(async (path: string) => {
+        const id = Number(path.split("/").pop());
+        if (id === 802) {
+          return makeGalleryDetail(802, {
+            uploaded_images: 0,
+            cover: { image_id: 80200, width: 1000, height: 1500, orientation: "portrait" },
+          });
+        }
+        return makeGalleryDetail(id);
+      }),
+    });
+
+    expect(run1.selectedCount).toBe(2);
+    expect(run1.enrichedCount).toBe(1);
+    expect(run1.skippedCount).toBe(1);
+    expect([...enrichedIds]).toEqual([801]);
+    expect([...nonDisplayableIds]).toEqual([802]);
+    expect(
+      queries.some(
+        (q) =>
+          /UPDATE\s+galleries/i.test(q.sql) &&
+          /enriched_at\s*=\s*NULL/i.test(q.sql) &&
+          q.params[0] === 802 &&
+          q.params[1] === 0
+      )
+    ).toBe(true);
+
+    // Next hourly run must NOT re-select 802
+    const run2Fetch = vi.fn();
+    const run2 = await syncGalleryEnrichment(db, {
+      minDelayMs: 0,
+      fetchJson: run2Fetch,
+    });
+    expect(run2.selectedCount).toBe(0);
+    expect(run2Fetch).not.toHaveBeenCalled();
   });
 });

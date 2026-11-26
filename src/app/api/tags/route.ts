@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getDb } from "@/lib/db";
+import { sanitizeDbErrorMessage } from "@/lib/db-error";
 import { validatePagingParams } from "@/lib/search-sql";
 import {
   DEFAULT_TAGS_LIMIT,
@@ -60,7 +61,7 @@ export async function GET(req: NextRequest) {
       },
     });
   } catch (error) {
-    console.error("[api/tags] Query failed:", error);
+    console.error("[api/tags] Query failed:", sanitizeDbErrorMessage(error));
     return NextResponse.json(
       { error: TAGS_UNAVAILABLE, message: TAGS_UNAVAILABLE_MESSAGE },
       { status: 503, headers: { "Cache-Control": "no-store" } }

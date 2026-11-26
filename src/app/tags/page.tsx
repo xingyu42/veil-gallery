@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import TagsCloud from "@/components/TagsCloud";
 import { getDb } from "@/lib/db";
+import { sanitizeDbErrorMessage } from "@/lib/db-error";
 import { firstQueryParam } from "@/lib/search-sql";
 import {
   searchTags,
@@ -56,7 +57,10 @@ export default async function TagsPage({ searchParams }: Props) {
         offset,
       });
     } catch (error) {
-      console.error("[tags/page] Initial query failed:", error);
+      console.error(
+        "[tags/page] Initial query failed:",
+        sanitizeDbErrorMessage(error)
+      );
       initialError = TAGS_UNAVAILABLE_MESSAGE;
     }
   }

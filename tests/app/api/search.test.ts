@@ -668,4 +668,69 @@ describe("GET /api/search", () => {
     errorSpy.mockRestore();
     warnSpy.mockRestore();
   });
+
+  it("matches tags NFKC case-insensitively, skips redundant tag/category metadata on pagination, and redacts credentials in error logs", async () => {
+    const executed: Array<{ sql: string; params: unknown[] }> = [];
+    const query = vi.fn(async (sql: string, params: unknown[] = []) => {
+      executed.push({ sql, params });
+      if (/FROM\s+sync_state/i.test(sql)) {
+        return [{ value: { pg_search: true, pg_trgm: true } }];
+      }
+      if (/FROM\s+tags/i.test(sql)) {
+        return [{ id: 1, name: "丝袜", normalized_name: "丝袜", gallery_count: 10 }];
+      }
+      if (isCategoryAggSql(sql)) {
+        return [{ name: "Cosplay", gallery_count: 10 }];
+      }
+      if (/FROM\s+galleries/i.test(sql)) {
+        return [makeDbRow(1301, { total_count: 24 })];
+      }
+      return [];
+    });
+    mocks.getDb.mockReturnValue({ query });
+
+    // Page 1 (offset=0) verifies NFKC lower tag clause & metadata queries
+    const page1Res = await GET(
+      makeRequest(`q=${encodeURIComponent("丝袜")}&tag=${encodeURIComponent("ＣｏｓＰｌａｙ")}&limit=12&offset=0`)
+    );
+    expect(page1Res.status).toBe(200);
+    expect(
+      executed.some((e) =>
+        /LOWER\(NORMALIZE\(BTRIM\(_t\),\s*NFKC\)\)/i.test(e.sql) &&
+        e.params.includes("cosplay")
+      )
+    ).toBe(true);
+    expect(executed.some((e) => /FROM\s+tags/i.test(e.sql))).toBe(true);
+    expect(executed.some((e) => isCategoryAggSql(e.sql))).toBe(true);
+
+    // Page 2 (offset=12, include_meta=0) skips both searchMatchedTags and matchSearchCategories
+    executed.length = 0;
+    const page2Res = await GET(
+      makeRequest(`q=${encodeURIComponent("丝袜")}&limit=12&offset=12&include_meta=0`)
+    );
+    expect(page2Res.status).toBe(200);
+    const page2Body = await page2Res.json();
+    expect(page2Body.matched_tags).toEqual([]);
+    expect(page2Body.matched_categories).toEqual([]);
+    expect(executed.some((e) => /FROM\s+tags/i.test(e.sql))).toBe(false);
+    expect(executed.some((e) => isCategoryAggSql(e.sql))).toBe(false);
+
+    // Credential leakage redaction in route error logging
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    mocks.getDb.mockReturnValue({
+      query: vi
+        .fn()
+        .mockRejectedValue(
+          new Error(
+            "Error connecting to database: fetch failed for postgresql://myuser:s3cr3tPass@ep-test.neon.tech/neondb"
+          )
+        ),
+    });
+    const errRes = await GET(makeRequest("q=coser"));
+    expect(errRes.status).toBe(503);
+    const logged = errorSpy.mock.calls.flat().map(String).join(" ");
+    expect(logged).not.toContain("s3cr3tPass");
+    expect(logged).toContain("postgresql://***@ep-test.neon.tech/neondb");
+    errorSpy.mockRestore();
+  });
 });

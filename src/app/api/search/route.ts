@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getDb } from "@/lib/db";
+import { sanitizeDbErrorMessage } from "@/lib/db-error";
 import { getSearchCategories } from "@/lib/search-categories";
 import {
   SEARCH_UNAVAILABLE,
@@ -56,9 +57,26 @@ export async function GET(req: NextRequest) {
 
   try {
     const trimmedQ = q.trim();
+    const includeMetaParam = searchParams.get("include_meta");
+    const includeMeta =
+      includeMetaParam === "0"
+        ? false
+        : includeMetaParam === "1"
+          ? true
+          : offset === 0;
     const [data, matchedTags, categories] = await Promise.all([
-      searchGalleries(db, { q, category, tags, sort, limit, offset }),
-      trimmedQ ? searchMatchedTags(db, trimmedQ, 12) : Promise.resolve([]),
+      searchGalleries(db, {
+        q,
+        category,
+        tags,
+        sort,
+        limit,
+        offset,
+        includeMatchedCategories: includeMeta,
+      }),
+      includeMeta && trimmedQ
+        ? searchMatchedTags(db, trimmedQ, 12)
+        : Promise.resolve([]),
       includeCategories ? getSearchCategories(db) : Promise.resolve(null),
     ]);
     return NextResponse.json(
@@ -74,7 +92,7 @@ export async function GET(req: NextRequest) {
       }
     );
   } catch (error) {
-    console.error("[api/search] Query failed:", error);
+    console.error("[api/search] Query failed:", sanitizeDbErrorMessage(error));
     return NextResponse.json(
       { error: SEARCH_UNAVAILABLE, message: SEARCH_UNAVAILABLE_MESSAGE },
       { status: 503, headers: { "Cache-Control": "no-store" } }

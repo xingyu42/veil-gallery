@@ -3,8 +3,24 @@
  * for the self-hosted Neon search index.
  */
 
+import type { GalleryImage } from "./types";
+
 export const DISPLAYABLE_GALLERY_SQL =
   "uploaded_images > 0 AND cover_image_id IS NOT NULL";
+
+/**
+ * Filter a gallery image list down to uploaded, active images in display order.
+ * Shared across runtime gallery pages and offline/read-through enrichment.
+ */
+export function availableImages(images: GalleryImage[]): GalleryImage[] {
+  return images
+    .filter((image) => {
+      const statusOk = image.status === "active" || !image.status;
+      const uploaded = image.uploaded === true || image.uploaded === undefined;
+      return statusOk && uploaded;
+    })
+    .sort((a, b) => (a.sort_order ?? 0) - (b.sort_order ?? 0));
+}
 
 /** Escape `%`, `_`, and `\` for SQL `ILIKE ... ESCAPE '\\'` patterns. */
 export function escapeLikePattern(value: string): string {

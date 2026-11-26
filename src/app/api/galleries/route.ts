@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getGalleries } from "@/lib/api";
 import { getDb } from "@/lib/db";
+import { sanitizeDbErrorMessage } from "@/lib/db-error";
 import {
   CATEGORY_FILTER_UNAVAILABLE,
   CATEGORY_FILTER_UNAVAILABLE_MESSAGE,
@@ -71,7 +72,7 @@ export async function GET(req: NextRequest) {
     } catch (error) {
       console.warn(
         "[api/galleries] Neon index unavailable, handling fallback:",
-        error
+        sanitizeDbErrorMessage(error)
       );
     }
   }

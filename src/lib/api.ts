@@ -10,6 +10,7 @@ import type {
   FeaturedTag,
   ImageMeta,
 } from "./types";
+import { availableImages } from "./search-sql";
 import { consumeUpstreamRateLimit } from "./rate-limit";
 import { USER_AGENT, upstreamUrl } from "./upstream";
 import { getUpstreamError } from "./upstream-error";
@@ -207,15 +208,7 @@ function getImageTotal(payload: unknown, fallback: number): number {
   return fallback;
 }
 
-export function availableImages(images: GalleryImage[]): GalleryImage[] {
-  return images
-    .filter((image) => {
-      const statusOk = image.status === "active" || !image.status;
-      const uploaded = image.uploaded === true || image.uploaded === undefined;
-      return statusOk && uploaded;
-    })
-    .sort((a, b) => (a.sort_order ?? 0) - (b.sort_order ?? 0));
-}
+export { availableImages };
 
 export async function getGallery(id: number | string): Promise<GalleryDetail> {
   const gallery = await apiFetch<GalleryDetail>(`/v1/gallery/${id}`, 3600);

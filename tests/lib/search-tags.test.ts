@@ -127,10 +127,16 @@ describe("syncTags", () => {
       expect(ms).toBeGreaterThanOrEqual(3500);
     }
 
-    // Idempotent UPSERT only, never TRUNCATE or DELETE
-    expect(queries.some((q) => /\b(TRUNCATE|DELETE)\b/i.test(q.sql))).toBe(
-      false
+    // Never wipe/truncate tags table; targeted cleanup only after full un-interrupted traversal
+    expect(queries.some((q) => /\bTRUNCATE\b/i.test(q.sql))).toBe(false);
+    expect(
+      queries.some((q) => /DELETE\s+FROM\s+tags\s*;?$/i.test(q.sql.trim()))
+    ).toBe(false);
+    const cleanupDeletes = queries.filter((q) =>
+      /DELETE\s+FROM\s+tags\s+AS\s+t\s+WHERE\s+NOT\s+EXISTS/i.test(q.sql)
     );
+    expect(cleanupDeletes).toHaveLength(1);
+    expect((cleanupDeletes[0]!.params[0] as number[]).length).toBe(totalTags);
     const tagUpserts = queries.filter((q) =>
       /INSERT\s+INTO\s+tags/i.test(q.sql)
     );
@@ -194,7 +200,7 @@ describe("syncTags", () => {
       upsertedCount: 400,
       lastFullSyncAt: "2026-10-01T00:00:00.000Z",
     };
-    const { db, cursorStore } = createFakeSyncDb(initialCursor);
+    const { db, queries, cursorStore } = createFakeSyncDb(initialCursor);
 
     const makePage = (offset: number) => {
       const count = Math.max(0, Math.min(batchSize, totalTags - offset));
@@ -230,6 +236,7 @@ describe("syncTags", () => {
       stoppedReason: "forbidden",
     });
     expect(run1Offsets).toEqual([0, 200]);
+    expect(queries.some((q) => /\bDELETE\b/i.test(q.sql))).toBe(false);
 
     const cursorAfterRun1 = cursorStore.get("tags_cursor") as Record<string, unknown>;
     expect(cursorAfterRun1.lastFullSyncAt).toBe("2026-10-01T00:00:00.000Z");
@@ -296,6 +303,8 @@ describe("syncTags", () => {
     expect(finalCursor.pagesFetched).toBe(3);
     expect(finalCursor.upsertedCount).toBe(500);
     expect(finalCursor.lastFullSyncAt).not.toBe("2026-10-01T00:00:00.000Z");
+    // Resumed checkpoint completion must NOT delete tags from earlier paused pages
+    expect(queries.some((q) => /\bDELETE\b/i.test(q.sql))).toBe(false);
   });
 
   it("rethrows non-recoverable errors such as invalid tag page payload", async () => {

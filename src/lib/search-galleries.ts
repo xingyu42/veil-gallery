@@ -1,4 +1,5 @@
 import type { DbClient, DbRow } from "./db";
+import { sanitizeDbErrorMessage } from "./db-error";
 import {
   MAX_MATCHED_CATEGORIES,
   matchSearchCategories,
@@ -41,6 +42,7 @@ export interface SearchGalleriesParams {
   sort?: SearchSort;
   limit?: number;
   offset?: number;
+  includeMatchedCategories?: boolean;
 }
 
 export interface SearchGalleriesResult extends Paginated<GalleryListItem> {
@@ -123,14 +125,18 @@ function appendHybridTagFilters(
   const clauses = tags.map((tag) => {
     params.push(tag);
     const rawParam = `$${params.length}`;
+    const normKey = tag.trim().normalize("NFKC").toLowerCase();
+    params.push(normKey);
+    const keyParam = `$${params.length}`;
+    const explicitTagMatch = `(tags @> ARRAY[${rawParam}]::text[] OR EXISTS (SELECT 1 FROM unnest(tags) AS _t WHERE LOWER(NORMALIZE(BTRIM(_t), NFKC)) = ${keyParam}))`;
     const normTag = normalizeSearchText(tag);
     if (!normTag) {
-      return `tags @> ARRAY[${rawParam}]::text[]`;
+      return explicitTagMatch;
     }
     if (usePgSearch) {
       params.push(normTag);
       const normParam = `$${params.length}`;
-      return `(tags @> ARRAY[${rawParam}]::text[] OR search_title ### ${normParam} OR category ### ${normParam})`;
+      return `(${explicitTagMatch} OR search_title ### ${normParam} OR category ### ${normParam})`;
     }
     const escapedNorm = escapeLikePattern(normTag);
     const titlePattern = NON_ASCII_RE.test(normTag)
@@ -143,7 +149,7 @@ function appendHybridTagFilters(
     const titleExpr = NON_ASCII_RE.test(normTag)
       ? "search_title"
       : "(' ' || search_title || ' ')";
-    return `(tags @> ARRAY[${rawParam}]::text[] OR ${titleExpr} ILIKE ${titleLikeParam} ESCAPE '\\' OR category ILIKE ${catLikeParam} ESCAPE '\\')`;
+    return `(${explicitTagMatch} OR ${titleExpr} ILIKE ${titleLikeParam} ESCAPE '\\' OR category ILIKE ${catLikeParam} ESCAPE '\\')`;
   });
   return ` AND ${clauses.join(" AND ")}`;
 }
@@ -1030,7 +1036,7 @@ export async function searchGalleries(
           if (!isPgSearchUnavailableError(error)) throw error;
           console.warn(
             "[search-galleries] pg_search tag filter failed, falling back to ILIKE:",
-            error
+            sanitizeDbErrorMessage(error)
           );
           page = await browseWithoutQuery(
             db,
@@ -1087,9 +1093,12 @@ export async function searchGalleries(
     };
   }
 
+  const includeMatchedCategories = params.includeMatchedCategories !== false;
   const [caps, matchedCategories] = await Promise.all([
     getSearchCapabilities(db),
-    matchSearchCategories(db, rawQuery, MAX_MATCHED_CATEGORIES),
+    includeMatchedCategories
+      ? matchSearchCategories(db, rawQuery, MAX_MATCHED_CATEGORIES)
+      : Promise.resolve([]),
   ]);
 
   if (caps.pg_search) {
@@ -1122,7 +1131,7 @@ export async function searchGalleries(
       if (!isPgSearchUnavailableError(error)) throw error;
       console.warn(
         "[search-galleries] pg_search query failed, falling back to pg_trgm/ILIKE:",
-        error
+        sanitizeDbErrorMessage(error)
       );
     }
   }

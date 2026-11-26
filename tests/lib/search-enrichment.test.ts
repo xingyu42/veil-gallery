@@ -114,6 +114,9 @@ describe("search-enrichment", () => {
     expect(sql).toMatch(/COALESCE\(\s*galleries\.cover_image_id/i);
     expect(sql).toMatch(/uploaded_images\s*=\s*galleries\.uploaded_images/i);
     expect(sql).not.toMatch(/GREATEST\(\s*galleries\.uploaded_images/i);
+    expect(sql).toMatch(/WHEN\s+galleries\.enriched_at\s+IS\s+NOT\s+NULL\s+THEN\s+galleries\.tags/i);
+    expect(sql).toMatch(/WHEN\s+galleries\.enriched_at\s+IS\s+NOT\s+NULL\s+THEN\s+galleries\.search_tags/i);
+    expect(sql).toMatch(/unnest\(\s*galleries\.tags\s*\|\|\s*EXCLUDED\.tags\s*\)/i);
 
     expect(params).toContain(999);
     expect(params).toContain(88801);
@@ -207,6 +210,56 @@ describe("search-enrichment", () => {
         db
       )
     ).toBe(false);
+    expect(
+      await upsertGalleryEnrichmentFromDetail(
+        makeDetail({
+          uploaded_images: undefined,
+          cover: null,
+          cover_image_id: undefined,
+          images: [
+            {
+              id: 7001,
+              sort_order: 1,
+              width: 800,
+              height: 1200,
+              orientation: "portrait",
+              status: "active",
+              uploaded: false,
+            },
+            {
+              id: 7002,
+              sort_order: 2,
+              width: 800,
+              height: 1200,
+              orientation: "portrait",
+              status: "deleted",
+              uploaded: true,
+            },
+          ],
+        }),
+        db
+      )
+    ).toBe(false);
     expect(queries).toHaveLength(0);
+
+    // Falls back strictly to active+uploaded images when explicit uploaded_images & cover are omitted
+    expect(
+      await upsertGalleryEnrichmentFromDetail(
+        makeDetail({
+          uploaded_images: undefined,
+          cover: null,
+          cover_image_id: undefined,
+          images: [
+            { id: 8001, sort_order: 1, width: 800, height: 1200, orientation: "portrait", status: "active", uploaded: false },
+            { id: 8002, sort_order: 2, width: 800, height: 1200, orientation: "portrait", status: "active", uploaded: true },
+            { id: 8003, sort_order: 3, width: 800, height: 1200, orientation: "portrait", status: "active", uploaded: true },
+          ],
+        }),
+        db
+      )
+    ).toBe(true);
+    expect(queries).toHaveLength(1);
+    expect(queries[0]!.params[7]).toBe(2); // uploaded_images from availableImages
+    expect(queries[0]!.params[9]).toBe(8002); // cover_image_id from first usable image
   });
 });
