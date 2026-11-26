@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import SearchClient from "@/components/SearchClient";
 import { getDb } from "@/lib/db";
+import { getSearchCategories } from "@/lib/search-categories";
 import {
   SEARCH_UNAVAILABLE_MESSAGE,
   searchGalleries,
@@ -8,25 +9,26 @@ import {
   type SearchSort,
 } from "@/lib/search-galleries";
 import { searchMatchedTags } from "@/lib/search-tags";
-import type { TagItem } from "@/lib/types";
+import type { CategoryItem, TagItem } from "@/lib/types";
 
 export const dynamic = "force-dynamic";
 
 export const metadata: Metadata = {
   title: "搜索",
   description:
-    "搜索 Veil Gallery 全站可展示图集，支持中英日关键词、简繁互搜、期号检索与多种排序。",
+    "搜索 Veil Gallery 全站可展示图集，支持中英日关键词、简繁互搜、全部分类筛选、期号检索与多种排序。",
 };
 
 const VALID_SORTS = new Set<SearchSort>(["relevance", "latest", "images"]);
 
 interface Props {
-  searchParams: Promise<{ q?: string; sort?: string }>;
+  searchParams: Promise<{ q?: string; category?: string; sort?: string }>;
 }
 
 export default async function SearchPage({ searchParams }: Props) {
   const params = await searchParams;
   const q = params.q?.trim() ?? "";
+  const category = params.category?.trim() ?? "";
   const rawSort = params.sort?.trim();
   const sort: SearchSort =
     rawSort && VALID_SORTS.has(rawSort as SearchSort)
@@ -35,6 +37,7 @@ export default async function SearchPage({ searchParams }: Props) {
 
   let initialData: (SearchGalleriesResult & { matched_tags?: TagItem[] }) | null =
     null;
+  let categories: CategoryItem[] = [];
   let initialError: string | null = null;
 
   const db = getDb();
@@ -42,16 +45,19 @@ export default async function SearchPage({ searchParams }: Props) {
     initialError = SEARCH_UNAVAILABLE_MESSAGE;
   } else {
     try {
-      const [galleriesResult, matchedTags] = await Promise.all([
+      const [galleriesResult, matchedTags, categoryItems] = await Promise.all([
         searchGalleries(db, {
           q,
+          category: category || undefined,
           sort,
           limit: 12,
           offset: 0,
         }),
         q ? searchMatchedTags(db, q, 12) : Promise.resolve([]),
+        getSearchCategories(db),
       ]);
       initialData = { ...galleriesResult, matched_tags: matchedTags };
+      categories = categoryItems;
     } catch (error) {
       console.error("[search/page] Initial query failed:", error);
       initialError = SEARCH_UNAVAILABLE_MESSAGE;
@@ -65,13 +71,15 @@ export default async function SearchPage({ searchParams }: Props) {
           搜索图集
         </h1>
         <p className="mt-2 text-sm text-subtle">
-          支持中英日混排词、简繁互搜、期号（如 Vol.447）与模糊容错检索
+          支持中英日混排词、简繁互搜、全部分类筛选、期号（如 Vol.447）与模糊容错检索
         </p>
       </div>
       <SearchClient
         initialQuery={q}
+        initialCategory={category}
         initialSort={sort}
         initialData={initialData}
+        categories={categories}
         initialError={initialError}
       />
     </div>

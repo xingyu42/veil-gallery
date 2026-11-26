@@ -1,7 +1,11 @@
 import type { DbClient, DbRow } from "./db";
+import {
+  MAX_MATCHED_CATEGORIES,
+  matchSearchCategories,
+} from "./search-categories";
 import { normalizeSearchQuery } from "./search-normalize";
 import { getSearchCapabilities } from "./search-schema";
-import type { GalleryListItem, Paginated } from "./types";
+import type { CategoryItem, GalleryListItem, Paginated } from "./types";
 
 export const SEARCH_UNAVAILABLE = "SEARCH_UNAVAILABLE";
 export const SEARCH_UNAVAILABLE_MESSAGE = "搜索索引暂不可用，请稍后再试";
@@ -19,6 +23,7 @@ export type SearchSort = "relevance" | "latest" | "images";
 
 export interface SearchGalleriesParams {
   q?: string;
+  category?: string;
   sort?: SearchSort;
   limit?: number;
   offset?: number;
@@ -29,6 +34,8 @@ export interface SearchGalleriesResult extends Paginated<GalleryListItem> {
   next_offset: number;
   sort: SearchSort;
   q: string;
+  category: string | null;
+  matched_categories?: CategoryItem[];
 }
 
 function mapRowToGalleryListItem(row: DbRow): GalleryListItem {
@@ -123,11 +130,12 @@ async function queryPagedRows(
 async function searchWithPgSearch(
   db: DbClient,
   normalizedQuery: string,
+  category: string | null,
   sort: SearchSort,
   limit: number,
   offset: number,
   hasPgTrgm: boolean
-): Promise<SearchGalleriesResult & { q: string }> {
+): Promise<SearchGalleriesResult> {
   const primaryMatch = `(
     (search_title ### $1)::pdb.boost(4)
     OR (search_title &&& $1)::pdb.boost(2)
@@ -140,13 +148,21 @@ async function searchWithPgSearch(
     OR (category ### $1)::pdb.boost(0.8)
   )`;
 
-  const primaryWhere = `${DISPLAYABLE_FILTER} AND ${primaryMatch}`;
+  const primaryParams: unknown[] = [normalizedQuery];
+  const primaryCategoryClause = category
+    ? (() => {
+        primaryParams.push(category);
+        return ` AND category = $${primaryParams.length}`;
+      })()
+    : "";
+
+  const primaryWhere = `${DISPLAYABLE_FILTER}${primaryCategoryClause} AND ${primaryMatch}`;
   const primaryOrder = buildOrderBy(sort, "pdb.score(id) DESC");
   const primary = await queryPagedRows(
     db,
     primaryWhere,
     primaryOrder,
-    [normalizedQuery],
+    primaryParams,
     limit,
     offset
   );
@@ -162,6 +178,7 @@ async function searchWithPgSearch(
       next_offset: nextOffset,
       sort,
       q: normalizedQuery,
+      category,
     };
   }
 
@@ -181,10 +198,16 @@ async function searchWithPgSearch(
         OR search_tags ||| $1::pdb.fuzzy(1)
       )`;
 
-  const fallbackParams = hasPgTrgm
+  const fallbackParams: unknown[] = hasPgTrgm
     ? [normalizedQuery, `%${normalizedQuery}%`]
     : [normalizedQuery];
-  const fallbackWhere = `${DISPLAYABLE_FILTER} AND NOT (${primaryMatch}) AND ${fuzzyClause}`;
+  const fallbackCategoryClause = category
+    ? (() => {
+        fallbackParams.push(category);
+        return ` AND category = $${fallbackParams.length}`;
+      })()
+    : "";
+  const fallbackWhere = `${DISPLAYABLE_FILTER}${fallbackCategoryClause} AND NOT (${primaryMatch}) AND ${fuzzyClause}`;
   const fallbackRelevance = hasPgTrgm
     ? `(CASE WHEN search_title ILIKE $2 THEN 1 ELSE 0 END) DESC, COALESCE(similarity(search_title, $1), 0) DESC, pdb.score(id) DESC`
     : "pdb.score(id) DESC";
@@ -228,17 +251,19 @@ async function searchWithPgSearch(
     next_offset: nextOffset,
     sort,
     q: normalizedQuery,
+    category,
   };
 }
 
 async function searchWithTrgmFallback(
   db: DbClient,
   normalizedQuery: string,
+  category: string | null,
   sort: SearchSort,
   limit: number,
   offset: number,
   hasPgTrgm: boolean
-): Promise<SearchGalleriesResult & { q: string }> {
+): Promise<SearchGalleriesResult> {
   const tokens = normalizedQuery.split(/\s+/).filter(Boolean);
   const searchCorpusExpr =
     "concat_ws(' ', search_title, search_tags, model_name, model_name_cn, category)";
@@ -247,9 +272,15 @@ async function searchWithTrgmFallback(
     params.push(`%${token}%`);
     return `${searchCorpusExpr} ILIKE $${params.length}`;
   });
+  const categoryClause = category
+    ? (() => {
+        params.push(category);
+        return ` AND category = $${params.length}`;
+      })()
+    : "";
 
   const primaryMatch = tokenClauses.join(" AND ");
-  const primaryWhere = `${DISPLAYABLE_FILTER} AND (${primaryMatch})`;
+  const primaryWhere = `${DISPLAYABLE_FILTER}${categoryClause} AND (${primaryMatch})`;
   const primaryRelevance = hasPgTrgm
     ? "(CASE WHEN search_title ILIKE $2 THEN 1 ELSE 0 END) DESC, COALESCE(similarity(search_title, $1), 0) DESC"
     : "(CASE WHEN search_title ILIKE $2 THEN 1 ELSE 0 END) DESC";
@@ -275,10 +306,11 @@ async function searchWithTrgmFallback(
       next_offset: nextOffset,
       sort,
       q: normalizedQuery,
+      category,
     };
   }
 
-  const fallbackWhere = `${DISPLAYABLE_FILTER} AND NOT (${primaryMatch}) AND (search_title % $1 OR word_similarity($1, search_title) > 0.25)`;
+  const fallbackWhere = `${DISPLAYABLE_FILTER}${categoryClause} AND NOT (${primaryMatch}) AND (search_title % $1 OR word_similarity($1, search_title) > 0.25)`;
   const fallbackOrder = buildOrderBy(
     sort,
     "GREATEST(similarity(search_title, $1), word_similarity($1, search_title)) DESC"
@@ -294,7 +326,7 @@ async function searchWithTrgmFallback(
       db,
       fallbackWhere,
       fallbackOrder,
-      [normalizedQuery],
+      params,
       fallbackNeeded,
       fallbackOffset
     );
@@ -303,7 +335,7 @@ async function searchWithTrgmFallback(
   } else {
     const countRows = await db.query(
       `SELECT COUNT(*)::int AS total_count FROM galleries WHERE ${fallbackWhere}`,
-      [normalizedQuery]
+      params
     );
     fallbackTotal = Number(countRows[0]?.total_count ?? 0);
   }
@@ -321,6 +353,7 @@ async function searchWithTrgmFallback(
     next_offset: nextOffset,
     sort,
     q: normalizedQuery,
+    category,
   };
 }
 
@@ -328,23 +361,29 @@ async function searchWithTrgmFallback(
  * Search Displayable Galleries in Neon Postgres using ParadeDB `pg_search`
  * (phrase + AND primary recall with fuzzy/pg_trgm low-hit fallback) and
  * automatic `pg_trgm`/ILIKE fallback when `pg_search` is unavailable.
+ * Supports optional `category` filtering and `matched_categories` (max 6) when `q` is non-empty.
  */
 export async function searchGalleries(
   db: DbClient,
   params: SearchGalleriesParams = {}
 ): Promise<SearchGalleriesResult> {
   const rawQuery = params.q?.trim() ?? "";
+  const category = params.category?.trim() || null;
   const sort: SearchSort = params.sort ?? "relevance";
   const limit = Math.min(48, Math.max(1, Math.floor(params.limit ?? 12)));
   const offset = Math.max(0, Math.floor(params.offset ?? 0));
 
   if (!rawQuery) {
     const orderBy = buildOrderBy(sort, "");
+    const whereClause = category
+      ? `${DISPLAYABLE_FILTER} AND category = $1`
+      : DISPLAYABLE_FILTER;
+    const queryParams = category ? [category] : [];
     const page = await queryPagedRows(
       db,
-      DISPLAYABLE_FILTER,
+      whereClause,
       orderBy,
-      [],
+      queryParams,
       limit,
       offset
     );
@@ -358,6 +397,7 @@ export async function searchGalleries(
       next_offset: nextOffset,
       sort,
       q: rawQuery,
+      category,
     };
   }
 
@@ -372,22 +412,33 @@ export async function searchGalleries(
       next_offset: offset,
       sort,
       q: rawQuery,
+      category,
+      matched_categories: [],
     };
   }
 
-  const caps = await getSearchCapabilities(db);
+  const [caps, matchedCategories] = await Promise.all([
+    getSearchCapabilities(db),
+    matchSearchCategories(db, rawQuery, MAX_MATCHED_CATEGORIES),
+  ]);
 
   if (caps.pg_search) {
     try {
       const result = await searchWithPgSearch(
         db,
         normalizedQuery,
+        category,
         sort,
         limit,
         offset,
         caps.pg_trgm
       );
-      return { ...result, q: rawQuery };
+      return {
+        ...result,
+        q: rawQuery,
+        category,
+        matched_categories: matchedCategories,
+      };
     } catch (error) {
       if (!isPgSearchOperatorError(error)) throw error;
       console.warn(
@@ -400,10 +451,16 @@ export async function searchGalleries(
   const fallbackResult = await searchWithTrgmFallback(
     db,
     normalizedQuery,
+    category,
     sort,
     limit,
     offset,
     caps.pg_trgm
   );
-  return { ...fallbackResult, q: rawQuery };
+  return {
+    ...fallbackResult,
+    q: rawQuery,
+    category,
+    matched_categories: matchedCategories,
+  };
 }

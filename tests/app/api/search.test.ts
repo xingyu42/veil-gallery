@@ -42,6 +42,10 @@ function makeDbRow(id: number, overrides: Record<string, unknown> = {}) {
   };
 }
 
+function isCategoryAggSql(sql: string): boolean {
+  return /GROUP\s+BY\s+category/i.test(sql);
+}
+
 describe("GET /api/search", () => {
   it("returns 503 with Cache-Control: no-store when Neon is not configured", async () => {
     mocks.getDb.mockReturnValue(null);
@@ -97,6 +101,12 @@ describe("GET /api/search", () => {
       executed.push({ sql, params });
       if (/FROM\s+sync_state/i.test(sql)) {
         return [{ value: { pg_search: true, pg_trgm: true } }];
+      }
+      if (isCategoryAggSql(sql)) {
+        return [
+          { name: "XingYan星颜社", gallery_count: 142 },
+          { name: "Cosplay", gallery_count: 310 },
+        ];
       }
       if (/FROM\s+galleries/i.test(sql)) {
         return [
@@ -162,9 +172,13 @@ describe("GET /api/search", () => {
       sort: "relevance",
       q: "XingYan星颜社",
       matched_tags: [],
+      category: null,
+      matched_categories: [{ name: "XingYan星颜社", gallery_count: 142 }],
     });
 
-    const searchSql = executed.find((e) => /FROM\s+galleries/i.test(e.sql));
+    const searchSql = executed.find(
+      (e) => /FROM\s+galleries/i.test(e.sql) && !isCategoryAggSql(e.sql)
+    );
     expect(searchSql).toBeDefined();
     expect(searchSql!.sql).toContain("###");
     expect(searchSql!.sql).toContain("&&&");
@@ -179,13 +193,16 @@ describe("GET /api/search", () => {
       if (/FROM\s+sync_state/i.test(sql)) {
         return [{ value: { pg_search: true, pg_trgm: true } }];
       }
+      if (isCategoryAggSql(sql)) return [];
       return [makeDbRow(101, { total_count: 1 })];
     });
     mocks.getDb.mockReturnValue({ query });
 
     const latestRes = await GET(makeRequest("sort=latest&limit=12&offset=0"));
     expect(latestRes.status).toBe(200);
-    const latestSql = executed.find((e) => /FROM\s+galleries/i.test(e.sql))!;
+    const latestSql = executed.find(
+      (e) => /FROM\s+galleries/i.test(e.sql) && !isCategoryAggSql(e.sql)
+    )!;
     expect(latestSql.sql).toMatch(/ORDER\s+BY\s+updated_at\s+DESC,\s*id\s+DESC/i);
 
     executed.length = 0;
@@ -193,8 +210,75 @@ describe("GET /api/search", () => {
       makeRequest("q=cosplay&sort=images&limit=12&offset=0")
     );
     expect(imagesRes.status).toBe(200);
-    const imagesSql = executed.find((e) => /FROM\s+galleries/i.test(e.sql))!;
+    const imagesSql = executed.find(
+      (e) => /FROM\s+galleries/i.test(e.sql) && !isCategoryAggSql(e.sql)
+    )!;
     expect(imagesSql.sql).toMatch(/ORDER\s+BY\s+uploaded_images\s+DESC/i);
+  });
+
+  it("supports category-only browsing and combined q + category filtering, capping matched_categories at 6", async () => {
+    const executed: Array<{ sql: string; params: unknown[] }> = [];
+    const query = vi.fn(async (sql: string, params: unknown[] = []) => {
+      executed.push({ sql, params });
+      if (/FROM\s+sync_state/i.test(sql)) {
+        return [{ value: { pg_search: true, pg_trgm: true } }];
+      }
+      if (isCategoryAggSql(sql)) {
+        return [
+          { name: "Cosplay正片", gallery_count: 10 },
+          { name: "Cosplay日常", gallery_count: 20 },
+          { name: "Cosplay漫展", gallery_count: 30 },
+          { name: "Cosplay私房", gallery_count: 40 },
+          { name: "Cosplay精选", gallery_count: 50 },
+          { name: "Cosplay合集", gallery_count: 60 },
+          { name: "Cosplay", gallery_count: 200 },
+          { name: "Cosplay番外", gallery_count: 5 },
+          { name: "XiuRen秀人网", gallery_count: 500 },
+        ];
+      }
+      if (/FROM\s+galleries/i.test(sql)) {
+        return [makeDbRow(701, { category: "Cosplay", total_count: 6 })];
+      }
+      return [];
+    });
+    mocks.getDb.mockReturnValue({ query });
+
+    // Pure category browse without q
+    const categoryOnlyRes = await GET(makeRequest("category=Cosplay&limit=12&offset=0"));
+    expect(categoryOnlyRes.status).toBe(200);
+    const categoryOnlyBody = await categoryOnlyRes.json();
+    expect(categoryOnlyBody.category).toBe("Cosplay");
+    expect(categoryOnlyBody.matched_categories).toBeUndefined();
+    const categoryOnlySql = executed.find(
+      (e) => /FROM\s+galleries/i.test(e.sql) && !isCategoryAggSql(e.sql)
+    )!;
+    expect(categoryOnlySql.sql).toMatch(/category\s*=\s*\$1/i);
+    expect(categoryOnlySql.params).toEqual(["Cosplay", 12, 0]);
+
+    // Combined q + category with matched_categories capped at 6 (exact match ranked first)
+    executed.length = 0;
+    const combinedRes = await GET(
+      makeRequest(`q=${encodeURIComponent("Cosplay")}&category=Cosplay&limit=12&offset=0`)
+    );
+    expect(combinedRes.status).toBe(200);
+    const combinedBody = await combinedRes.json();
+    expect(combinedBody.category).toBe("Cosplay");
+    expect(combinedBody.matched_categories).toHaveLength(6);
+    expect(combinedBody.matched_categories[0]).toEqual({
+      name: "Cosplay",
+      gallery_count: 200,
+    });
+    expect(
+      combinedBody.matched_categories.some(
+        (c: { name: string }) => c.name === "XiuRen秀人网"
+      )
+    ).toBe(false);
+
+    const combinedSql = executed.find(
+      (e) => /FROM\s+galleries/i.test(e.sql) && !isCategoryAggSql(e.sql)
+    )!;
+    expect(combinedSql.sql).toMatch(/AND\s+category\s*=\s*\$\d+/i);
+    expect(combinedSql.params).toContain("Cosplay");
   });
 
   it("triggers fuzzy / pg_trgm fallback when primary pg_search returns too few hits", async () => {
@@ -204,6 +288,9 @@ describe("GET /api/search", () => {
       executed.push({ sql, params });
       if (/FROM\s+sync_state/i.test(sql)) {
         return [{ value: { pg_search: true, pg_trgm: true } }];
+      }
+      if (isCategoryAggSql(sql)) {
+        return [];
       }
       if (/FROM\s+galleries/i.test(sql)) {
         galleryCalls += 1;
@@ -229,7 +316,9 @@ describe("GET /api/search", () => {
     expect(body.total).toBe(3);
     expect(body.has_next).toBe(false);
 
-    const galleryQueries = executed.filter((e) => /FROM\s+galleries/i.test(e.sql));
+    const galleryQueries = executed.filter(
+      (e) => /FROM\s+galleries/i.test(e.sql) && !isCategoryAggSql(e.sql)
+    );
     expect(galleryQueries).toHaveLength(2);
     expect(galleryQueries[1]!.sql).toMatch(/pdb\.fuzzy|similarity/i);
   });
@@ -241,6 +330,9 @@ describe("GET /api/search", () => {
       executed.push({ sql, params });
       if (/FROM\s+sync_state/i.test(sql)) {
         return [{ value: { pg_search: false, pg_trgm: true } }];
+      }
+      if (isCategoryAggSql(sql)) {
+        return [];
       }
       if (/FROM\s+galleries/i.test(sql)) {
         galleryCalls += 1;
@@ -258,7 +350,9 @@ describe("GET /api/search", () => {
     const body = await res.json();
     expect(body.items.map((i: { id: number }) => i.id)).toEqual([601]);
 
-    const galleryQueries = executed.filter((e) => /FROM\s+galleries/i.test(e.sql));
+    const galleryQueries = executed.filter(
+      (e) => /FROM\s+galleries/i.test(e.sql) && !isCategoryAggSql(e.sql)
+    );
     expect(galleryQueries.some((q) => q.sql.includes("###"))).toBe(false);
     expect(galleryQueries[0]!.sql).toMatch(/ILIKE|similarity/i);
   });

@@ -1,5 +1,12 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getGalleries } from "@/lib/api";
+import { getDb } from "@/lib/db";
+import {
+  CATEGORY_FILTER_UNAVAILABLE,
+  CATEGORY_FILTER_UNAVAILABLE_MESSAGE,
+  getSearchCategories,
+} from "@/lib/search-categories";
+import { searchGalleries } from "@/lib/search-galleries";
 import { resolveGalleryBoundary } from "@/lib/start-offset";
 import {
   GALLERY_BOUNDARY_UNAVAILABLE,
@@ -17,7 +24,52 @@ export async function GET(req: NextRequest) {
     Math.max(1, Number.isFinite(requestedLimit) ? requestedLimit : 12)
   );
   const rawOffset = searchParams.get("offset")?.trim();
-  // Upstream list has no category filter; ignore any category query.
+  const category = searchParams.get("category")?.trim() || "";
+  const includeCategories = searchParams.get("include_categories") === "1";
+
+  const db = getDb();
+  if (db) {
+    const indexOffset = rawOffset
+      ? Math.max(0, Number.parseInt(rawOffset, 10) || 0)
+      : 0;
+    try {
+      const [page, categories] = await Promise.all([
+        searchGalleries(db, {
+          category: category || undefined,
+          sort: "latest",
+          limit,
+          offset: indexOffset,
+        }),
+        includeCategories ? getSearchCategories(db) : Promise.resolve(null),
+      ]);
+
+      return NextResponse.json(
+        categories ? { ...page, categories } : page,
+        {
+          headers: {
+            "Cache-Control":
+              "public, s-maxage=300, stale-while-revalidate=600",
+          },
+        }
+      );
+    } catch (error) {
+      console.warn(
+        "[api/galleries] Neon index unavailable, handling fallback:",
+        error
+      );
+    }
+  }
+
+  if (category) {
+    return NextResponse.json(
+      {
+        error: CATEGORY_FILTER_UNAVAILABLE,
+        message: CATEGORY_FILTER_UNAVAILABLE_MESSAGE,
+      },
+      { status: 503, headers: { "Cache-Control": "no-store" } }
+    );
+  }
+
   try {
     const boundary = rawOffset ? null : await resolveGalleryBoundary();
     if (boundary?.status === "unavailable") {

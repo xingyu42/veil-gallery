@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getDb } from "@/lib/db";
+import { getSearchCategories } from "@/lib/search-categories";
 import {
   SEARCH_UNAVAILABLE,
   SEARCH_UNAVAILABLE_MESSAGE,
@@ -30,6 +31,8 @@ function badRequest(message: string) {
 export async function GET(req: NextRequest) {
   const { searchParams } = req.nextUrl;
   const q = searchParams.get("q") ?? "";
+  const category = searchParams.get("category")?.trim() || undefined;
+  const includeCategories = searchParams.get("include_categories") === "1";
 
   const rawSort = searchParams.get("sort")?.trim();
   let sort: SearchSort = "relevance";
@@ -68,12 +71,17 @@ export async function GET(req: NextRequest) {
 
   try {
     const trimmedQ = q.trim();
-    const [data, matchedTags] = await Promise.all([
-      searchGalleries(db, { q, sort, limit, offset }),
+    const [data, matchedTags, categories] = await Promise.all([
+      searchGalleries(db, { q, category, sort, limit, offset }),
       trimmedQ ? searchMatchedTags(db, trimmedQ, 12) : Promise.resolve([]),
+      includeCategories ? getSearchCategories(db) : Promise.resolve(null),
     ]);
     return NextResponse.json(
-      { ...data, matched_tags: matchedTags },
+      {
+        ...data,
+        matched_tags: matchedTags,
+        ...(categories ? { categories } : {}),
+      },
       {
         headers: {
           "Cache-Control": "public, s-maxage=300, stale-while-revalidate=1800",

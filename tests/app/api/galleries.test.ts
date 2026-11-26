@@ -1,0 +1,234 @@
+import { NextRequest } from "next/server";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import type { GalleryListItem, Paginated } from "@/lib/types";
+
+const mocks = vi.hoisted(() => ({
+  getDb: vi.fn(),
+  getGalleries: vi.fn(),
+  resolveGalleryBoundary: vi.fn(),
+}));
+
+vi.mock("@/lib/db", () => ({
+  getDb: mocks.getDb,
+}));
+
+vi.mock("@/lib/api", async (importOriginal) => {
+  const original = await importOriginal<typeof import("@/lib/api")>();
+  return {
+    ...original,
+    getGalleries: mocks.getGalleries,
+  };
+});
+
+vi.mock("@/lib/start-offset", () => ({
+  resolveGalleryBoundary: mocks.resolveGalleryBoundary,
+}));
+
+import { GET } from "@/app/api/galleries/route";
+
+function makeRequest(queryString = ""): NextRequest {
+  const url = queryString
+    ? `http://localhost:3000/api/galleries?${queryString}`
+    : "http://localhost:3000/api/galleries";
+  return new NextRequest(url);
+}
+
+function makeDbRow(id: number, overrides: Record<string, unknown> = {}) {
+  return {
+    id,
+    title: `Gallery ${id}`,
+    series_number: null,
+    category: "Cosplay",
+    image_count: 40,
+    uploaded_images: 40,
+    status: "ready",
+    updated_at: "2026-10-05T00:00:00.000Z",
+    cover_image_id: id * 10,
+    cover_width: 800,
+    cover_height: 1200,
+    cover_orientation: "portrait",
+    cover_file_name: null,
+    total_count: 1,
+    ...overrides,
+  };
+}
+
+function makeUpstreamPage(
+  items: GalleryListItem[],
+  offset = 80000
+): Paginated<GalleryListItem> & { next_offset: number } {
+  return {
+    items,
+    total: 100000,
+    limit: 12,
+    offset,
+    has_prev: offset > 0,
+    has_next: true,
+    next_offset: offset + 12,
+  };
+}
+
+beforeEach(() => {
+  vi.clearAllMocks();
+});
+
+describe("GET /api/galleries", () => {
+  it("queries Neon index by default without touching upstream when configured", async () => {
+    const executed: Array<{ sql: string; params: unknown[] }> = [];
+    const query = vi.fn(async (sql: string, params: unknown[] = []) => {
+      executed.push({ sql, params });
+      return [
+        makeDbRow(1001, { category: "XiuRen秀人网", total_count: 25 }),
+        makeDbRow(1002, { category: "Cosplay", total_count: 25 }),
+      ];
+    });
+    mocks.getDb.mockReturnValue({ query });
+
+    const res = await GET(makeRequest("limit=12&offset=0"));
+
+    expect(res.status).toBe(200);
+    expect(res.headers.get("Cache-Control")).toBe(
+      "public, s-maxage=300, stale-while-revalidate=600"
+    );
+    const body = await res.json();
+    expect(body.items.map((i: GalleryListItem) => i.id)).toEqual([1001, 1002]);
+    expect(body.total).toBe(25);
+    expect(body.has_next).toBe(true);
+    expect(body.next_offset).toBe(2);
+    expect(mocks.resolveGalleryBoundary).not.toHaveBeenCalled();
+    expect(mocks.getGalleries).not.toHaveBeenCalled();
+    expect(executed.some((q) => /FROM\s+galleries/i.test(q.sql))).toBe(true);
+  });
+
+  it("filters Neon index by exact category and aggregates categories when requested", async () => {
+    const executed: Array<{ sql: string; params: unknown[] }> = [];
+    const query = vi.fn(async (sql: string, params: unknown[] = []) => {
+      executed.push({ sql, params });
+      if (/GROUP\s+BY\s+category/i.test(sql)) {
+        return [
+          { name: "XiuRen秀人网", gallery_count: 180 },
+          { name: "Cosplay", gallery_count: 64 },
+        ];
+      }
+      return [makeDbRow(2001, { category: "Cosplay", total_count: 64 })];
+    });
+    mocks.getDb.mockReturnValue({ query });
+
+    const res = await GET(
+      makeRequest("category=Cosplay&include_categories=1&limit=12&offset=0")
+    );
+
+    expect(res.status).toBe(200);
+    const body = await res.json();
+    expect(body.items).toHaveLength(1);
+    expect(body.items[0].category).toBe("Cosplay");
+    expect(body.categories).toEqual([
+      { name: "XiuRen秀人网", gallery_count: 180 },
+      { name: "Cosplay", gallery_count: 64 },
+    ]);
+
+    const listQuery = executed.find(
+      (q) => /FROM\s+galleries/i.test(q.sql) && !/GROUP\s+BY/i.test(q.sql)
+    );
+    expect(listQuery).toBeDefined();
+    expect(listQuery!.sql).toMatch(/category\s*=\s*\$/i);
+    expect(listQuery!.params).toContain("Cosplay");
+
+    const aggQuery = executed.find((q) => /GROUP\s+BY\s+category/i.test(q.sql));
+    expect(aggQuery).toBeDefined();
+    expect(aggQuery!.sql).toMatch(/uploaded_images\s*>\s*0/i);
+    expect(aggQuery!.sql).toMatch(/cover_image_id\s+IS\s+NOT\s+NULL/i);
+  });
+
+  it("falls back to upstream direct path for unfiltered requests when Neon is unconfigured", async () => {
+    mocks.getDb.mockReturnValue(null);
+    mocks.resolveGalleryBoundary.mockResolvedValue({
+      status: "ready",
+      offset: 80000,
+      total: 100000,
+      denseCount: 20000,
+      checkedAt: Date.now(),
+      source: "binary",
+    });
+    mocks.getGalleries.mockResolvedValue(
+      makeUpstreamPage([
+        {
+          id: 901,
+          title: "Upstream Gallery",
+          series_number: null,
+          category: "Cosplay",
+          image_count: 30,
+          uploaded_images: 30,
+          status: "ready",
+          updated_at: "2026-10-05T00:00:00.000Z",
+          cover: {
+            image_id: 9010,
+            width: 800,
+            height: 1200,
+            orientation: "portrait",
+          },
+        },
+      ])
+    );
+
+    const res = await GET(makeRequest("limit=12"));
+
+    expect(res.status).toBe(200);
+    const body = await res.json();
+    expect(body.items[0].id).toBe(901);
+    expect(mocks.resolveGalleryBoundary).toHaveBeenCalledTimes(1);
+    expect(mocks.getGalleries).toHaveBeenCalledWith(12, 80000);
+  });
+
+  it("falls back to upstream direct path for unfiltered requests when Neon query fails", async () => {
+    mocks.getDb.mockReturnValue({
+      query: vi.fn().mockRejectedValue(new Error("compute quota exceeded")),
+    });
+    mocks.resolveGalleryBoundary.mockResolvedValue({
+      status: "ready",
+      offset: 82000,
+      total: 100000,
+      denseCount: 18000,
+      checkedAt: Date.now(),
+      source: "local",
+    });
+    mocks.getGalleries.mockResolvedValue(makeUpstreamPage([], 82000));
+
+    const res = await GET(makeRequest("limit=12"));
+
+    expect(res.status).toBe(200);
+    expect(mocks.resolveGalleryBoundary).toHaveBeenCalledTimes(1);
+    expect(mocks.getGalleries).toHaveBeenCalledWith(12, 82000);
+  });
+
+  it("returns 503 with friendly degraded message when category is requested and Neon is unconfigured", async () => {
+    mocks.getDb.mockReturnValue(null);
+
+    const res = await GET(makeRequest("category=Cosplay"));
+
+    expect(res.status).toBe(503);
+    expect(res.headers.get("Cache-Control")).toBe("no-store");
+    const body = await res.json();
+    expect(body.error).toBe("CATEGORY_FILTER_UNAVAILABLE");
+    expect(typeof body.message).toBe("string");
+    expect(body.message.length).toBeGreaterThan(0);
+    expect(mocks.resolveGalleryBoundary).not.toHaveBeenCalled();
+    expect(mocks.getGalleries).not.toHaveBeenCalled();
+  });
+
+  it("returns 503 with friendly degraded message when category is requested and Neon query fails", async () => {
+    mocks.getDb.mockReturnValue({
+      query: vi.fn().mockRejectedValue(new Error("connection timeout")),
+    });
+
+    const res = await GET(makeRequest("category=Cosplay"));
+
+    expect(res.status).toBe(503);
+    expect(res.headers.get("Cache-Control")).toBe("no-store");
+    const body = await res.json();
+    expect(body.error).toBe("CATEGORY_FILTER_UNAVAILABLE");
+    expect(typeof body.message).toBe("string");
+    expect(mocks.resolveGalleryBoundary).not.toHaveBeenCalled();
+    expect(mocks.getGalleries).not.toHaveBeenCalled();
+  });
+});

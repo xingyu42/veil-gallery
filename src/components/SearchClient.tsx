@@ -4,7 +4,7 @@ import { type FormEvent, useCallback, useEffect, useRef, useState } from "react"
 import GalleryCard from "./GalleryCard";
 import TagPill from "./TagPill";
 import type { SearchGalleriesResult, SearchSort } from "@/lib/search-galleries";
-import type { GalleryListItem, TagItem } from "@/lib/types";
+import type { CategoryItem, GalleryListItem, TagItem } from "@/lib/types";
 
 const DEBOUNCE_MS = 300;
 const PAGE_SIZE = 12;
@@ -20,24 +20,32 @@ type SearchPageData = SearchGalleriesResult & { matched_tags?: TagItem[] };
 
 interface SearchClientProps {
   initialQuery: string;
+  initialCategory?: string;
   initialSort: SearchSort;
   initialData: SearchPageData | null;
+  categories?: CategoryItem[];
   initialError: string | null;
 }
 
 export default function SearchClient({
   initialQuery,
+  initialCategory = "",
   initialSort,
   initialData,
+  categories = [],
   initialError,
 }: SearchClientProps) {
   const [query, setQuery] = useState(initialQuery);
+  const [category, setCategory] = useState(initialCategory);
   const [sort, setSort] = useState<SearchSort>(initialSort);
   const [items, setItems] = useState<GalleryListItem[]>(
     initialData?.items ?? []
   );
   const [matchedTags, setMatchedTags] = useState<TagItem[]>(
     initialData?.matched_tags ?? []
+  );
+  const [matchedCategories, setMatchedCategories] = useState<CategoryItem[]>(
+    initialData?.matched_categories ?? []
   );
   const [total, setTotal] = useState(initialData?.total ?? 0);
   const [offset, setOffset] = useState(
@@ -53,46 +61,51 @@ export default function SearchClient({
   const abortRef = useRef<AbortController | null>(null);
   const debounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const lastFetchedKeyRef = useRef(
-    `${initialQuery}::${initialSort}`
+    `${initialQuery}::${initialCategory}::${initialSort}`
   );
 
   const buildApiUrl = useCallback(
-    (qVal: string, sortVal: SearchSort, off: number) => {
+    (qVal: string, categoryVal: string, sortVal: SearchSort, off: number) => {
       const params = new URLSearchParams({
         sort: sortVal,
         limit: String(PAGE_SIZE),
         offset: String(off),
       });
       if (qVal.trim()) params.set("q", qVal.trim());
+      if (categoryVal.trim()) params.set("category", categoryVal.trim());
       return `/api/search?${params.toString()}`;
     },
     []
   );
 
-  const syncBrowserUrl = useCallback((qVal: string, sortVal: SearchSort) => {
-    if (typeof window === "undefined") return;
-    const params = new URLSearchParams();
-    if (qVal.trim()) params.set("q", qVal.trim());
-    if (sortVal !== "relevance") params.set("sort", sortVal);
-    const qs = params.toString();
-    const nextUrl = qs ? `/search?${qs}` : "/search";
-    window.history.replaceState(null, "", nextUrl);
-  }, []);
+  const syncBrowserUrl = useCallback(
+    (qVal: string, categoryVal: string, sortVal: SearchSort) => {
+      if (typeof window === "undefined") return;
+      const params = new URLSearchParams();
+      if (qVal.trim()) params.set("q", qVal.trim());
+      if (categoryVal.trim()) params.set("category", categoryVal.trim());
+      if (sortVal !== "relevance") params.set("sort", sortVal);
+      const qs = params.toString();
+      const nextUrl = qs ? `/search?${qs}` : "/search";
+      window.history.replaceState(null, "", nextUrl);
+    },
+    []
+  );
 
   const runSearch = useCallback(
-    async (qVal: string, sortVal: SearchSort) => {
+    async (qVal: string, categoryVal: string, sortVal: SearchSort) => {
       abortRef.current?.abort();
       const controller = new AbortController();
       abortRef.current = controller;
 
       setLoading(true);
       setError(null);
-      syncBrowserUrl(qVal, sortVal);
-      lastFetchedKeyRef.current = `${qVal}::${sortVal}`;
+      syncBrowserUrl(qVal, categoryVal, sortVal);
+      lastFetchedKeyRef.current = `${qVal}::${categoryVal}::${sortVal}`;
 
       try {
         const timer = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
-        const res = await fetch(buildApiUrl(qVal, sortVal, 0), {
+        const res = await fetch(buildApiUrl(qVal, categoryVal, sortVal, 0), {
           signal: controller.signal,
         });
         clearTimeout(timer);
@@ -109,6 +122,7 @@ export default function SearchClient({
         const data = body as SearchPageData;
         setItems(data.items);
         setMatchedTags(qVal.trim() ? (data.matched_tags ?? []) : []);
+        setMatchedCategories(data.matched_categories ?? []);
         setTotal(data.total);
         setOffset(data.next_offset ?? data.items.length);
         setHasMore(Boolean(data.has_next));
@@ -116,6 +130,7 @@ export default function SearchClient({
         if (err instanceof Error && err.name === "AbortError") return;
         setItems([]);
         setMatchedTags([]);
+        setMatchedCategories([]);
         setTotal(0);
         setOffset(0);
         setHasMore(false);
@@ -139,7 +154,7 @@ export default function SearchClient({
     setLoadingMore(true);
 
     try {
-      const res = await fetch(buildApiUrl(query, sort, offset), {
+      const res = await fetch(buildApiUrl(query, category, sort, offset), {
         signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
       });
       const body = await res.json().catch(() => ({}));
@@ -165,35 +180,37 @@ export default function SearchClient({
       setLoadingMore(false);
       loadingMoreRef.current = false;
     }
-  }, [buildApiUrl, error, hasMore, loading, offset, query, sort]);
+  }, [buildApiUrl, category, error, hasMore, loading, offset, query, sort]);
 
-  // Sync props when user navigates via Header search form to a different ?q=
+  // Sync props when user navigates via Header search form or links to a different ?q= / ?category=
   useEffect(() => {
     setQuery(initialQuery);
+    setCategory(initialCategory);
     setSort(initialSort);
     setItems(initialData?.items ?? []);
     setMatchedTags(initialData?.matched_tags ?? []);
+    setMatchedCategories(initialData?.matched_categories ?? []);
     setTotal(initialData?.total ?? 0);
     setOffset(initialData?.next_offset ?? initialData?.items.length ?? 0);
     setHasMore(initialData?.has_next ?? false);
     setError(initialError);
-    lastFetchedKeyRef.current = `${initialQuery}::${initialSort}`;
-  }, [initialData, initialError, initialQuery, initialSort]);
+    lastFetchedKeyRef.current = `${initialQuery}::${initialCategory}::${initialSort}`;
+  }, [initialCategory, initialData, initialError, initialQuery, initialSort]);
 
   // 300ms debounced search on query changes
   useEffect(() => {
-    const key = `${query}::${sort}`;
+    const key = `${query}::${category}::${sort}`;
     if (key === lastFetchedKeyRef.current) return;
 
     if (debounceRef.current) clearTimeout(debounceRef.current);
     debounceRef.current = setTimeout(() => {
-      void runSearch(query, sort);
+      void runSearch(query, category, sort);
     }, DEBOUNCE_MS);
 
     return () => {
       if (debounceRef.current) clearTimeout(debounceRef.current);
     };
-  }, [query, sort, runSearch]);
+  }, [category, query, sort, runSearch]);
 
   useEffect(() => {
     return () => {
@@ -236,28 +253,48 @@ export default function SearchClient({
   const handleSubmit = (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault();
     if (debounceRef.current) clearTimeout(debounceRef.current);
-    void runSearch(query, sort);
+    void runSearch(query, category, sort);
   };
 
   const handleSortChange = (nextSort: SearchSort) => {
     if (nextSort === sort) return;
     if (debounceRef.current) clearTimeout(debounceRef.current);
     setSort(nextSort);
-    void runSearch(query, nextSort);
+    void runSearch(query, category, nextSort);
+  };
+
+  const handleCategoryChange = (nextCategory: string) => {
+    if (nextCategory === category) return;
+    if (debounceRef.current) clearTimeout(debounceRef.current);
+    setCategory(nextCategory);
+    void runSearch(query, nextCategory, sort);
   };
 
   const handleClear = () => {
     if (debounceRef.current) clearTimeout(debounceRef.current);
     setQuery("");
-    void runSearch("", sort);
+    void runSearch("", category, sort);
   };
+
+  const handleClearAll = () => {
+    if (debounceRef.current) clearTimeout(debounceRef.current);
+    setQuery("");
+    setCategory("");
+    void runSearch("", "", sort);
+  };
+
+  const hasFilters = Boolean(query.trim() || category.trim());
+  const categoryOptions =
+    category && !categories.some((item) => item.name === category)
+      ? [{ name: category, gallery_count: 0 }, ...categories]
+      : categories;
 
   return (
     <div>
       <form
         onSubmit={handleSubmit}
         role="search"
-        className="mb-6 flex flex-col gap-4 sm:flex-row sm:items-center"
+        className="mb-6 flex flex-col gap-3 sm:flex-row sm:items-center"
       >
         <div className="relative flex-1">
           <input
@@ -299,30 +336,61 @@ export default function SearchClient({
             </svg>
           </button>
         </div>
+
+        <div className="sm:w-56">
+          <select
+            value={category}
+            onChange={(e) => handleCategoryChange(e.target.value)}
+            aria-label="按分类筛选"
+            className="h-11 w-full rounded-xl border border-border bg-card px-3 text-sm text-foreground transition focus:border-accent/60 focus:outline-none"
+          >
+            <option value="">全部分类</option>
+            {categoryOptions.map((c) => (
+              <option key={c.name} value={c.name}>
+                {c.gallery_count > 0
+                  ? `${c.name} (${c.gallery_count})`
+                  : c.name}
+              </option>
+            ))}
+          </select>
+        </div>
       </form>
 
       <div className="mb-6 flex flex-wrap items-center justify-between gap-3">
-        <div className="flex items-center gap-2">
-          <span className="text-xs text-subtle">排序</span>
-          <div className="inline-flex rounded-lg border border-border bg-card p-1">
-            {SORT_OPTIONS.map((option) => {
-              const active = sort === option.value;
-              return (
-                <button
-                  key={option.value}
-                  type="button"
-                  onClick={() => handleSortChange(option.value)}
-                  className={`rounded-md px-3 py-1 text-xs font-medium transition ${
-                    active
-                      ? "bg-accent text-accent-foreground"
-                      : "text-muted hover:text-foreground"
-                  }`}
-                >
-                  {option.label}
-                </button>
-              );
-            })}
+        <div className="flex flex-wrap items-center gap-3">
+          <div className="flex items-center gap-2">
+            <span className="text-xs text-subtle">排序</span>
+            <div className="inline-flex rounded-lg border border-border bg-card p-1">
+              {SORT_OPTIONS.map((option) => {
+                const active = sort === option.value;
+                return (
+                  <button
+                    key={option.value}
+                    type="button"
+                    onClick={() => handleSortChange(option.value)}
+                    className={`rounded-md px-3 py-1 text-xs font-medium transition ${
+                      active
+                        ? "bg-accent text-accent-foreground"
+                        : "text-muted hover:text-foreground"
+                    }`}
+                  >
+                    {option.label}
+                  </button>
+                );
+              })}
+            </div>
           </div>
+
+          {category && (
+            <button
+              type="button"
+              onClick={() => handleCategoryChange("")}
+              className="inline-flex items-center gap-1.5 rounded-full bg-accent/10 px-3 py-1 text-xs text-accent ring-1 ring-accent/40 transition hover:bg-accent/20"
+            >
+              <span>分类: {category}</span>
+              <span aria-hidden="true">×</span>
+            </button>
+          )}
         </div>
 
         {!error && (
@@ -331,17 +399,45 @@ export default function SearchClient({
               ? "正在搜索..."
               : query.trim()
                 ? `找到 ${total} 个相关图集`
-                : `共 ${total} 个可展示图集`}
+                : category.trim()
+                  ? `分类“${category.trim()}”共 ${total} 个图集`
+                  : `共 ${total} 个可展示图集`}
           </p>
         )}
       </div>
+
+      {!error && query.trim() && matchedCategories.length > 0 && (
+        <div className="mb-6 flex flex-wrap items-center gap-2 rounded-xl border border-border bg-card/60 px-4 py-3">
+          <span className="text-xs text-subtle">命中分类</span>
+          {matchedCategories.slice(0, 6).map((cat) => {
+            const active = category === cat.name;
+            return (
+              <button
+                key={cat.name}
+                type="button"
+                onClick={() =>
+                  handleCategoryChange(active ? "" : cat.name)
+                }
+                className={`rounded-full px-3 py-1 text-xs transition ${
+                  active
+                    ? "bg-accent text-accent-foreground"
+                    : "border border-border bg-card text-muted hover:border-accent/50 hover:text-accent"
+                }`}
+              >
+                {cat.name}
+                <span className="ml-1.5 opacity-60">{cat.gallery_count}</span>
+              </button>
+            );
+          })}
+        </div>
+      )}
 
       {error && (
         <div className="mb-8 rounded-xl border border-amber-500/30 bg-amber-500/10 px-4 py-4 text-center text-sm text-status-warning">
           <p>{error}</p>
           <button
             type="button"
-            onClick={() => void runSearch(query, sort)}
+            onClick={() => void runSearch(query, category, sort)}
             className="mt-2 text-xs text-accent underline"
           >
             重试搜索
@@ -381,16 +477,18 @@ export default function SearchClient({
         <div className="rounded-xl border border-border bg-card px-6 py-16 text-center">
           <p className="text-sm text-muted">
             {query.trim()
-              ? `未找到与“${query.trim()}”匹配的图集`
-              : "索引中暂无可展示的图集"}
+              ? `未找到与“${query.trim()}”${category ? `（分类：${category}）` : ""}匹配的图集`
+              : category.trim()
+                ? `分类“${category.trim()}”下暂无可展示的图集`
+                : "索引中暂无可展示的图集"}
           </p>
-          {query.trim() && (
+          {hasFilters && (
             <button
               type="button"
-              onClick={handleClear}
+              onClick={handleClearAll}
               className="mt-4 inline-flex items-center rounded-full border border-border px-4 py-1.5 text-xs text-foreground transition hover:border-accent/50 hover:text-accent"
             >
-              清空关键词查看全部图集
+              清空筛选条件查看全部图集
             </button>
           )}
         </div>

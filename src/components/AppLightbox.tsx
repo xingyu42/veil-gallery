@@ -238,8 +238,13 @@ export default function AppLightbox({
                             {meta.gallery.title}
                           </Link>
                           {meta.gallery.category && (
-                            <p className="mt-1 text-xs text-muted">
-                              {meta.gallery.category}
+                            <p className="mt-1">
+                              <Link
+                                href={`/galleries?category=${encodeURIComponent(meta.gallery.category)}`}
+                                className="inline-block cursor-pointer text-xs text-muted underline-offset-2 transition hover:text-accent hover:underline"
+                              >
+                                {meta.gallery.category}
+                              </Link>
                             </p>
                           )}
                         </dd>
