@@ -46,6 +46,10 @@ function isCategoryAggSql(sql: string): boolean {
   return /GROUP\s+BY\s+category/i.test(sql);
 }
 
+function isAliasLookupSql(sql: string): boolean {
+  return /GROUP\s+BY\s+model_name/i.test(sql);
+}
+
 describe("GET /api/search", () => {
   it("returns 503 with Cache-Control: no-store when Neon is not configured", async () => {
     mocks.getDb.mockReturnValue(null);
@@ -178,7 +182,7 @@ describe("GET /api/search", () => {
     });
 
     const searchSql = executed.find(
-      (e) => /FROM\s+galleries/i.test(e.sql) && !isCategoryAggSql(e.sql)
+      (e) => /FROM\s+galleries/i.test(e.sql) && !isCategoryAggSql(e.sql) && !isAliasLookupSql(e.sql)
     );
     expect(searchSql).toBeDefined();
     expect(searchSql!.sql).toContain("###");
@@ -202,7 +206,7 @@ describe("GET /api/search", () => {
     const latestRes = await GET(makeRequest("sort=latest&limit=12&offset=0"));
     expect(latestRes.status).toBe(200);
     const latestSql = executed.find(
-      (e) => /FROM\s+galleries/i.test(e.sql) && !isCategoryAggSql(e.sql)
+      (e) => /FROM\s+galleries/i.test(e.sql) && !isCategoryAggSql(e.sql) && !isAliasLookupSql(e.sql)
     )!;
     expect(latestSql.sql).toMatch(/ORDER\s+BY\s+updated_at\s+DESC,\s*id\s+DESC/i);
 
@@ -212,7 +216,7 @@ describe("GET /api/search", () => {
     );
     expect(imagesRes.status).toBe(200);
     const imagesSql = executed.find(
-      (e) => /FROM\s+galleries/i.test(e.sql) && !isCategoryAggSql(e.sql)
+      (e) => /FROM\s+galleries/i.test(e.sql) && !isCategoryAggSql(e.sql) && !isAliasLookupSql(e.sql)
     )!;
     expect(imagesSql.sql).toMatch(/ORDER\s+BY\s+uploaded_images\s+DESC/i);
   });
@@ -251,7 +255,7 @@ describe("GET /api/search", () => {
     expect(categoryOnlyBody.category).toBe("Cosplay");
     expect(categoryOnlyBody.matched_categories).toBeUndefined();
     const categoryOnlySql = executed.find(
-      (e) => /FROM\s+galleries/i.test(e.sql) && !isCategoryAggSql(e.sql)
+      (e) => /FROM\s+galleries/i.test(e.sql) && !isCategoryAggSql(e.sql) && !isAliasLookupSql(e.sql)
     )!;
     expect(categoryOnlySql.sql).toMatch(/category\s*=\s*\$1/i);
     expect(categoryOnlySql.params).toEqual(["Cosplay", 12, 0]);
@@ -276,7 +280,7 @@ describe("GET /api/search", () => {
     ).toBe(false);
 
     const combinedSql = executed.find(
-      (e) => /FROM\s+galleries/i.test(e.sql) && !isCategoryAggSql(e.sql)
+      (e) => /FROM\s+galleries/i.test(e.sql) && !isCategoryAggSql(e.sql) && !isAliasLookupSql(e.sql)
     )!;
     expect(combinedSql.sql).toMatch(/AND\s+category\s*=\s*\$\d+/i);
     expect(combinedSql.params).toContain("Cosplay");
@@ -318,7 +322,7 @@ describe("GET /api/search", () => {
     expect(body.has_next).toBe(false);
 
     const galleryQueries = executed.filter(
-      (e) => /FROM\s+galleries/i.test(e.sql) && !isCategoryAggSql(e.sql)
+      (e) => /FROM\s+galleries/i.test(e.sql) && !isCategoryAggSql(e.sql) && !isAliasLookupSql(e.sql)
     );
     expect(galleryQueries).toHaveLength(2);
     expect(galleryQueries[1]!.sql).toMatch(/pdb\.fuzzy|similarity/i);
@@ -352,7 +356,7 @@ describe("GET /api/search", () => {
     expect(body.items.map((i: { id: number }) => i.id)).toEqual([601]);
 
     const galleryQueries = executed.filter(
-      (e) => /FROM\s+galleries/i.test(e.sql) && !isCategoryAggSql(e.sql)
+      (e) => /FROM\s+galleries/i.test(e.sql) && !isCategoryAggSql(e.sql) && !isAliasLookupSql(e.sql)
     );
     expect(galleryQueries.some((q) => q.sql.includes("###"))).toBe(false);
     expect(galleryQueries[0]!.sql).toMatch(/ILIKE|similarity/i);
@@ -438,7 +442,7 @@ describe("GET /api/search", () => {
     expect(body.matched_tags).toEqual([]);
 
     const gallerySql = executed.find(
-      (e) => /FROM\s+galleries/i.test(e.sql) && !isCategoryAggSql(e.sql)
+      (e) => /FROM\s+galleries/i.test(e.sql) && !isCategoryAggSql(e.sql) && !isAliasLookupSql(e.sql)
     )!;
     expect(gallerySql.sql).toMatch(/tags\s*@>\s*ARRAY\[\$\d+\]::text\[\]/i);
     expect(gallerySql.sql).toMatch(/search_title\s*###\s*\$\d+/i);
@@ -477,7 +481,7 @@ describe("GET /api/search", () => {
     expect(body.q).toBe("优香");
 
     const pgSearchSql = executed.find(
-      (e) => /FROM\s+galleries/i.test(e.sql) && !isCategoryAggSql(e.sql)
+      (e) => /FROM\s+galleries/i.test(e.sql) && !isCategoryAggSql(e.sql) && !isAliasLookupSql(e.sql)
     )!;
     const arrayMatches = pgSearchSql.sql.match(/tags\s*@>\s*ARRAY\[\$\d+\]::text\[\]/gi) ?? [];
     expect(arrayMatches).toHaveLength(2);
@@ -496,7 +500,7 @@ describe("GET /api/search", () => {
     );
     expect(fallbackRes.status).toBe(200);
     const fallbackSql = executed.find(
-      (e) => /FROM\s+galleries/i.test(e.sql) && !isCategoryAggSql(e.sql)
+      (e) => /FROM\s+galleries/i.test(e.sql) && !isCategoryAggSql(e.sql) && !isAliasLookupSql(e.sql)
     )!;
     expect(fallbackSql.sql).not.toContain("###");
     const fallbackArrayMatches =
@@ -526,7 +530,7 @@ describe("GET /api/search", () => {
     const res = await GET(makeRequest("q=hoshilily%20cosplay&limit=12&offset=0"));
     expect(res.status).toBe(200);
     const pgSql = executed.find(
-      (e) => /FROM\s+galleries/i.test(e.sql) && !isCategoryAggSql(e.sql)
+      (e) => /FROM\s+galleries/i.test(e.sql) && !isCategoryAggSql(e.sql) && !isAliasLookupSql(e.sql)
     )!.sql;
 
     const extractBoost = (pattern: RegExp): number => {
@@ -562,8 +566,52 @@ describe("GET /api/search", () => {
     );
     expect(fallbackRes.status).toBe(200);
     const fallbackSql = executed.find(
-      (e) => /FROM\s+galleries/i.test(e.sql) && !isCategoryAggSql(e.sql)
+      (e) => /FROM\s+galleries/i.test(e.sql) && !isCategoryAggSql(e.sql) && !isAliasLookupSql(e.sql)
     )!.sql;
     expect(fallbackSql).toMatch(/ORDER\s+BY[\s\S]*model_name_cn[\s\S]*search_title[\s\S]*search_tags[\s\S]*category/i);
+  });
+
+  it("expands Chinese model queries via Model Alias Expansion through GET /api/search with direct hits ranked before alias hits", async () => {
+    const query = vi.fn(async (sql: string) => {
+      if (/FROM\s+sync_state/i.test(sql)) {
+        return [{ value: { pg_search: true, pg_trgm: true } }];
+      }
+      if (isCategoryAggSql(sql)) return [];
+      if (/FROM\s+tags/i.test(sql)) return [];
+      if (isAliasLookupSql(sql)) {
+        return [{ model_name: "Li Li Sha", alias_count: 2 }];
+      }
+      if (/FROM\s+galleries/i.test(sql) && !/AND\s+NOT\s*\(/i.test(sql)) {
+        return [
+          makeDbRow(1101, {
+            title: "XingYan星颜社 Vol.447 Li Li Sha (77P)",
+            total_count: 1,
+          }),
+        ];
+      }
+      if (
+        /FROM\s+galleries/i.test(sql) &&
+        /AND\s+NOT\s*\(/i.test(sql) &&
+        !/pdb\.fuzzy/i.test(sql)
+      ) {
+        return [
+          makeDbRow(1102, {
+            title: "YiTuYu Li Li Sha Vol.10 (60P)",
+            category: "YiTuYu",
+            total_count: 4,
+          }),
+        ];
+      }
+      return [];
+    });
+    mocks.getDb.mockReturnValue({ query });
+
+    const res = await GET(
+      makeRequest(`q=${encodeURIComponent("李丽莎")}&limit=12&offset=0`)
+    );
+    expect(res.status).toBe(200);
+    const body = await res.json();
+    expect(body.items.map((item: { id: number }) => item.id)).toEqual([1101, 1102]);
+    expect(body.total).toBe(5);
   });
 });
