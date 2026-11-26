@@ -99,6 +99,9 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
+      - name: Run database migration
+        run: npm run db:migrate
+
       - name: Run full tag sync
         run: npm run sync:tags
 
@@ -127,6 +130,9 @@ jobs:
 
       - name: Install dependencies
         run: npm ci
+
+      - name: Run database migration
+        run: npm run db:migrate
 
       - name: Run slow gallery enrichment backfill
         run: npm run sync:enrichment

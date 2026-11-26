@@ -1,5 +1,6 @@
 "use client";
 
+import { useRouter } from "next/navigation";
 import {
   type FormEvent,
   type KeyboardEvent,
@@ -50,6 +51,23 @@ function buildSearchKey(
   return [qVal, categoryVal, tagsVal.join("\u0000"), sortVal].join("\u0001");
 }
 
+function buildSearchPageUrl(
+  qVal: string,
+  categoryVal: string,
+  tagsVal: readonly string[],
+  sortVal: SearchSort
+): string {
+  const params = new URLSearchParams();
+  if (qVal.trim()) params.set("q", qVal.trim());
+  if (categoryVal.trim()) params.set("category", categoryVal.trim());
+  for (const tag of tagsVal) {
+    if (tag.trim()) params.append("tag", tag.trim());
+  }
+  if (sortVal !== "relevance") params.set("sort", sortVal);
+  const qs = params.toString();
+  return qs ? `/search?${qs}` : "/search";
+}
+
 export default function SearchClient({
   initialQuery,
   initialCategory = "",
@@ -59,12 +77,11 @@ export default function SearchClient({
   categories = EMPTY_CATEGORIES,
   initialError,
 }: SearchClientProps) {
+  const router = useRouter();
   const [query, setQuery] = useState(initialQuery);
   const [category, setCategory] = useState(initialCategory);
   const [tags, setTags] = useState<string[]>(initialTags);
   const [tagInput, setTagInput] = useState("");
-  const [tagSuggestions, setTagSuggestions] = useState<TagItem[]>([]);
-  const [tagMenuOpen, setTagMenuOpen] = useState(false);
   const [sort, setSort] = useState<SearchSort>(initialSort);
   const [items, setItems] = useState<GalleryListItem[]>(
     initialData?.items ?? []
@@ -88,14 +105,13 @@ export default function SearchClient({
   const loadingMoreRef = useRef(false);
   const abortRef = useRef<AbortController | null>(null);
   const debounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const tagSuggestAbortRef = useRef<AbortController | null>(null);
-  const tagSuggestDebounceRef = useRef<ReturnType<typeof setTimeout> | null>(
-    null
-  );
-  const tagPickerRef = useRef<HTMLDivElement>(null);
   const lastFetchedKeyRef = useRef(
     buildSearchKey(initialQuery, initialCategory, initialTags, initialSort)
   );
+  const lastSyncedUrlRef = useRef(
+    buildSearchPageUrl(initialQuery, initialCategory, initialTags, initialSort)
+  );
+  const pendingReplacesRef = useRef<string[]>([]);
 
   const buildApiUrl = useCallback(
     (
@@ -127,19 +143,13 @@ export default function SearchClient({
       tagsVal: readonly string[],
       sortVal: SearchSort
     ) => {
-      if (typeof window === "undefined") return;
-      const params = new URLSearchParams();
-      if (qVal.trim()) params.set("q", qVal.trim());
-      if (categoryVal.trim()) params.set("category", categoryVal.trim());
-      for (const tag of tagsVal) {
-        if (tag.trim()) params.append("tag", tag.trim());
-      }
-      if (sortVal !== "relevance") params.set("sort", sortVal);
-      const qs = params.toString();
-      const nextUrl = qs ? `/search?${qs}` : "/search";
-      window.history.replaceState(null, "", nextUrl);
+      const nextUrl = buildSearchPageUrl(qVal, categoryVal, tagsVal, sortVal);
+      if (nextUrl === lastSyncedUrlRef.current) return;
+      lastSyncedUrlRef.current = nextUrl;
+      pendingReplacesRef.current.push(nextUrl);
+      router.replace(nextUrl, { scroll: false });
     },
-    []
+    [router]
   );
 
   const runSearch = useCallback(
@@ -250,6 +260,20 @@ export default function SearchClient({
 
   // Sync props when user navigates via Header search form or links to a different ?q= / ?category= / ?tag=
   useEffect(() => {
+    const incomingUrl = buildSearchPageUrl(
+      initialQuery,
+      initialCategory,
+      initialTags,
+      initialSort
+    );
+    const matchIndex = pendingReplacesRef.current.indexOf(incomingUrl);
+    if (matchIndex !== -1) {
+      pendingReplacesRef.current.splice(0, matchIndex + 1);
+      return;
+    }
+    pendingReplacesRef.current = [];
+    lastSyncedUrlRef.current = incomingUrl;
+
     setQuery(initialQuery);
     setCategory(initialCategory);
     setTags(initialTags);
@@ -291,68 +315,10 @@ export default function SearchClient({
     };
   }, [category, query, sort, tags, runSearch]);
 
-  // 300ms debounced tag suggestions from /api/tags for adding extra tag filters
-  useEffect(() => {
-    const trimmed = tagInput.trim();
-    if (!trimmed) {
-      tagSuggestAbortRef.current?.abort();
-      setTagSuggestions([]);
-      return;
-    }
-
-    if (tagSuggestDebounceRef.current) {
-      clearTimeout(tagSuggestDebounceRef.current);
-    }
-    tagSuggestDebounceRef.current = setTimeout(async () => {
-      tagSuggestAbortRef.current?.abort();
-      const controller = new AbortController();
-      tagSuggestAbortRef.current = controller;
-      try {
-        const res = await fetch(
-          `/api/tags?q=${encodeURIComponent(trimmed)}&limit=8&offset=0`,
-          { signal: controller.signal }
-        );
-        if (!res.ok) return;
-        const body = (await res.json().catch(() => ({}))) as {
-          items?: TagItem[];
-        };
-        if (Array.isArray(body.items)) {
-          setTagSuggestions(body.items);
-          setTagMenuOpen(true);
-        }
-      } catch {
-        // Ignore abort / suggestion lookup errors; user can still submit typed tag directly
-      }
-    }, DEBOUNCE_MS);
-
-    return () => {
-      if (tagSuggestDebounceRef.current) {
-        clearTimeout(tagSuggestDebounceRef.current);
-      }
-    };
-  }, [tagInput]);
-
-  useEffect(() => {
-    const onPointerDown = (event: MouseEvent) => {
-      if (
-        tagPickerRef.current &&
-        !tagPickerRef.current.contains(event.target as Node)
-      ) {
-        setTagMenuOpen(false);
-      }
-    };
-    document.addEventListener("mousedown", onPointerDown);
-    return () => document.removeEventListener("mousedown", onPointerDown);
-  }, []);
-
   useEffect(() => {
     return () => {
       abortRef.current?.abort();
-      tagSuggestAbortRef.current?.abort();
       if (debounceRef.current) clearTimeout(debounceRef.current);
-      if (tagSuggestDebounceRef.current) {
-        clearTimeout(tagSuggestDebounceRef.current);
-      }
     };
   }, []);
 
@@ -410,8 +376,6 @@ export default function SearchClient({
   const handleAddTag = (rawTag: string) => {
     const nextTags = dedupeTags([...tags, rawTag]);
     setTagInput("");
-    setTagSuggestions([]);
-    setTagMenuOpen(false);
     if (nextTags.length === tags.length) return;
     if (debounceRef.current) clearTimeout(debounceRef.current);
     setTags(nextTags);
@@ -443,8 +407,6 @@ export default function SearchClient({
       if (tagInput.trim()) {
         handleAddTag(tagInput);
       }
-    } else if (event.key === "Escape") {
-      setTagMenuOpen(false);
     }
   };
 
@@ -460,15 +422,10 @@ export default function SearchClient({
     setCategory("");
     setTags([]);
     setTagInput("");
-    setTagSuggestions([]);
-    setTagMenuOpen(false);
     void runSearch("", "", [], sort);
   };
 
   const selectedTagKeys = new Set(tags.map(normalizeTagKey));
-  const visibleTagSuggestions = tagSuggestions.filter(
-    (item) => !selectedTagKeys.has(normalizeTagKey(item.name))
-  );
   const hasFilters = Boolean(
     query.trim() || category.trim() || tags.length > 0
   );
@@ -623,14 +580,11 @@ export default function SearchClient({
             </button>
           ))}
 
-          <div ref={tagPickerRef} className="relative flex items-center">
+          <div className="relative flex items-center">
             <input
               type="text"
               value={tagInput}
               onChange={(e) => setTagInput(e.target.value)}
-              onFocus={() => {
-                if (visibleTagSuggestions.length > 0) setTagMenuOpen(true);
-              }}
               onKeyDown={handleTagInputKeyDown}
               placeholder="+ 添加标签筛选..."
               aria-label="添加标签筛选"
@@ -645,29 +599,6 @@ export default function SearchClient({
               >
                 +
               </button>
-            )}
-
-            {tagMenuOpen && visibleTagSuggestions.length > 0 && (
-              <ul
-                role="listbox"
-                aria-label="推荐标签"
-                className="absolute left-0 top-full z-20 mt-1.5 max-h-60 w-56 overflow-y-auto rounded-xl border border-border bg-card p-1 shadow-lg"
-              >
-                {visibleTagSuggestions.map((suggestion) => (
-                  <li key={suggestion.id}>
-                    <button
-                      type="button"
-                      onClick={() => handleAddTag(suggestion.name)}
-                      className="flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-left text-xs text-foreground transition hover:bg-accent/10 hover:text-accent"
-                    >
-                      <span className="truncate">#{suggestion.name}</span>
-                      <span className="ml-2 shrink-0 text-[11px] text-subtle">
-                        {suggestion.gallery_count}
-                      </span>
-                    </button>
-                  </li>
-                ))}
-              </ul>
             )}
           </div>
         </div>

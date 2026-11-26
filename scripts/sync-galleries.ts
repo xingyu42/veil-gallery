@@ -1,27 +1,12 @@
-import { getDb } from "../src/lib/db";
 import { syncGalleries } from "../src/lib/search-sync";
-import { loadLocalEnv } from "./load-env";
-
-function parseIntArg(args: string[], prefix: string): number | undefined {
-  const match = args.find((arg) => arg.startsWith(prefix));
-  if (!match) return undefined;
-  const parsed = Number.parseInt(match.slice(prefix.length), 10);
-  return Number.isFinite(parsed) && parsed >= 0 ? parsed : undefined;
-}
+import { parseIntArg, requireDb } from "./cli-helpers";
 
 async function main(): Promise<void> {
-  loadLocalEnv();
-  const db = getDb();
-  if (!db) {
-    console.error(
-      "[sync:galleries] Missing DATABASE_URL (or POSTGRES_URL) environment variable."
-    );
-    process.exit(1);
-  }
+  const db = requireDb("sync:galleries");
 
   const args = process.argv.slice(2);
   const full = args.includes("--full");
-  const startOffsetOverride = parseIntArg(args, "--offset=");
+  const startOffsetOverride = parseIntArg(args, "--offset=", 0);
   const batchSize = parseIntArg(args, "--batch-size=");
 
   const result = await syncGalleries(db, {
@@ -36,6 +21,14 @@ async function main(): Promise<void> {
       }
     },
   });
+
+  if (result.stoppedEarly) {
+    console.log(
+      `[sync:galleries] Paused (${result.stoppedReason}) with checkpoint saved:`,
+      JSON.stringify(result)
+    );
+    return;
+  }
 
   console.log("[sync:galleries] Complete:", JSON.stringify(result));
 }

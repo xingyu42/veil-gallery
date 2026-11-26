@@ -155,7 +155,7 @@ describe("syncTags", () => {
     );
   });
 
-  it("aborts cleanly on upstream rate limit without overwriting tags_cursor", async () => {
+  it("stops gracefully on upstream 429 at page 0 without overwriting tags_cursor", async () => {
     const initialCursor = {
       total: 159_277,
       pagesFetched: 8,
@@ -168,14 +168,143 @@ describe("syncTags", () => {
       throw new Error("RATE_LIMIT");
     });
 
+    const result = await syncTags(db, {
+      minDelayMs: 0,
+      fetchJson,
+    });
+
+    expect(result).toEqual({
+      total: 0,
+      pagesFetched: 0,
+      upsertedCount: 0,
+      nextOffset: 0,
+      stoppedEarly: true,
+      stoppedReason: "rate_limit",
+    });
+    expect(cursorStore.get("tags_cursor")).toEqual(initialCursor);
+  });
+
+  it("persists mid-run checkpoint on 429/403/timeout/network failure and resumes from saved offset", async () => {
+    const totalTags = 500;
+    const batchSize = 200;
+    const initialCursor = {
+      total: 400,
+      pagesFetched: 2,
+      upsertedCount: 400,
+      lastFullSyncAt: "2026-10-01T00:00:00.000Z",
+    };
+    const { db, cursorStore } = createFakeSyncDb(initialCursor);
+
+    const makePage = (offset: number) => {
+      const count = Math.max(0, Math.min(batchSize, totalTags - offset));
+      return {
+        items: Array.from({ length: count }, (_, i) => makeTag(offset + i + 1)),
+        total: totalTags,
+        offset,
+        limit: batchSize,
+      };
+    };
+
+    // Run 1: page 0 (offset=0) succeeds, page 1 (offset=200) hits 403 UPSTREAM_FORBIDDEN
+    const run1Offsets: number[] = [];
+    const run1 = await syncTags(db, {
+      batchSize,
+      minDelayMs: 0,
+      fetchJson: vi.fn(async (path: string) => {
+        const offset = Number(new URL(path, "https://veil.ortlinde.com").searchParams.get("offset") ?? "0");
+        run1Offsets.push(offset);
+        if (offset === 200) {
+          throw new Error("UPSTREAM_FORBIDDEN");
+        }
+        return makePage(offset);
+      }),
+    });
+
+    expect(run1).toEqual({
+      total: 500,
+      pagesFetched: 1,
+      upsertedCount: 200,
+      nextOffset: 200,
+      stoppedEarly: true,
+      stoppedReason: "forbidden",
+    });
+    expect(run1Offsets).toEqual([0, 200]);
+
+    const cursorAfterRun1 = cursorStore.get("tags_cursor") as Record<string, unknown>;
+    expect(cursorAfterRun1.lastFullSyncAt).toBe("2026-10-01T00:00:00.000Z");
+    expect(cursorAfterRun1.checkpoint).toEqual(
+      expect.objectContaining({
+        nextOffset: 200,
+        total: 500,
+        pagesFetched: 1,
+        upsertedCount: 200,
+        stoppedReason: "forbidden",
+      })
+    );
+
+    // Run 2: resumes at offset=200, succeeds on 200, hits network_error at 400
+    const run2Offsets: number[] = [];
+    const run2 = await syncTags(db, {
+      batchSize,
+      minDelayMs: 0,
+      fetchJson: vi.fn(async (path: string) => {
+        const offset = Number(new URL(path, "https://veil.ortlinde.com").searchParams.get("offset") ?? "0");
+        run2Offsets.push(offset);
+        if (offset === 400) {
+          throw new TypeError("fetch failed");
+        }
+        return makePage(offset);
+      }),
+    });
+
+    expect(run2).toEqual({
+      total: 500,
+      pagesFetched: 1,
+      upsertedCount: 200,
+      nextOffset: 400,
+      stoppedEarly: true,
+      stoppedReason: "network_error",
+    });
+    expect(run2Offsets).toEqual([200, 400]);
+
+    // Run 3: resumes at offset=400, completes remaining 100 tags, clears checkpoint
+    const run3Offsets: number[] = [];
+    const run3 = await syncTags(db, {
+      batchSize,
+      minDelayMs: 0,
+      fetchJson: vi.fn(async (path: string) => {
+        const offset = Number(new URL(path, "https://veil.ortlinde.com").searchParams.get("offset") ?? "0");
+        run3Offsets.push(offset);
+        return makePage(offset);
+      }),
+    });
+
+    expect(run3).toEqual({
+      total: 500,
+      pagesFetched: 1,
+      upsertedCount: 100,
+      nextOffset: 500,
+      stoppedEarly: false,
+      stoppedReason: null,
+    });
+    expect(run3Offsets).toEqual([400]);
+
+    const finalCursor = cursorStore.get("tags_cursor") as Record<string, unknown>;
+    expect(finalCursor.checkpoint).toBeNull();
+    expect(finalCursor.total).toBe(500);
+    expect(finalCursor.pagesFetched).toBe(3);
+    expect(finalCursor.upsertedCount).toBe(500);
+    expect(finalCursor.lastFullSyncAt).not.toBe("2026-10-01T00:00:00.000Z");
+  });
+
+  it("rethrows non-recoverable errors such as invalid tag page payload", async () => {
+    const { db } = createFakeSyncDb();
     await expect(
       syncTags(db, {
         minDelayMs: 0,
-        fetchJson,
+        fetchJson: vi.fn(async () => ({ invalid: true })),
       })
-    ).rejects.toThrow("RATE_LIMIT");
-
-    expect(cursorStore.get("tags_cursor")).toEqual(initialCursor);
+    ).rejects.toThrow("INVALID_UPSTREAM_TAG_PAGE");
   });
 });
 
@@ -234,5 +363,54 @@ describe("searchTags", () => {
     const tagQuery = executed.find((e) => /FROM\s+tags/i.test(e.sql))!;
     expect(tagQuery.sql).toMatch(/CASE\s+WHEN/i);
     expect(tagQuery.sql).toMatch(/ORDER\s+BY[\s\S]*gallery_count\s+DESC/i);
+  });
+
+  it("falls back on missing pg_search index/extension/operator errors without masking unrelated SQL syntax errors", async () => {
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+
+    const missingIdxDb: DbClient = {
+      async query(sql: string): Promise<DbRow[]> {
+        if (/FROM\s+sync_state/i.test(sql)) {
+          return [{ value: { pg_search: true, pg_trgm: true } }];
+        }
+        if (/###/.test(sql)) {
+          throw new Error('index "tags_bm25_idx" does not exist');
+        }
+        if (/FROM\s+tags/i.test(sql)) {
+          return [
+            {
+              id: 21,
+              name: "丝袜",
+              normalized_name: "丝袜",
+              gallery_count: 100,
+              total_count: 1,
+            },
+          ];
+        }
+        return [];
+      },
+    };
+
+    const fallbackResult = await searchTags(missingIdxDb, { q: "丝袜" });
+    expect(fallbackResult.items.map((t) => t.id)).toEqual([21]);
+    expect(warnSpy).toHaveBeenCalled();
+
+    const syntaxErrDb: DbClient = {
+      async query(sql: string): Promise<DbRow[]> {
+        if (/FROM\s+sync_state/i.test(sql)) {
+          return [{ value: { pg_search: true, pg_trgm: true } }];
+        }
+        if (/###/.test(sql)) {
+          throw new Error('syntax error at or near "pdb.fuzzy"');
+        }
+        return [];
+      },
+    };
+
+    await expect(searchTags(syntaxErrDb, { q: "丝袜" })).rejects.toThrow(
+      'syntax error at or near "pdb.fuzzy"'
+    );
+
+    warnSpy.mockRestore();
   });
 });

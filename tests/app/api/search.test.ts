@@ -495,7 +495,7 @@ describe("GET /api/search", () => {
     pgSearchEnabled = false;
     const fallbackRes = await GET(
       makeRequest(
-        `tag=${encodeURIComponent("丝袜")}&tag=${encodeURIComponent("Cosplay")}`
+        `tag=${encodeURIComponent("开裆丝袜")}&tag=${encodeURIComponent("Cosplay")}`
       )
     );
     expect(fallbackRes.status).toBe(200);
@@ -506,8 +506,14 @@ describe("GET /api/search", () => {
     const fallbackArrayMatches =
       fallbackSql.sql.match(/tags\s*@>\s*ARRAY\[\$\d+\]::text\[\]/gi) ?? [];
     expect(fallbackArrayMatches).toHaveLength(2);
-    expect(fallbackSql.sql).toMatch(/search_title.*ILIKE/i);
-    expect(fallbackSql.params).toContain("% 丝袜 %");
+    // CJK tag uses unpadded ILIKE so contiguous CJK titles (e.g. 开裆丝袜ol) match;
+    // pure ASCII/Latin tag uses space-padded ILIKE to respect word boundaries.
+    expect(fallbackSql.sql).toMatch(/\bsearch_title\s+ILIKE\s+\$\d+\s+ESCAPE/i);
+    expect(fallbackSql.sql).toMatch(
+      /\(' '\s*\|\|\s*search_title\s*\|\|\s*' '\)\s+ILIKE\s+\$\d+\s+ESCAPE/i
+    );
+    expect(fallbackSql.params).toContain("%开裆丝袜%");
+    expect(fallbackSql.params).not.toContain("% 开裆丝袜 %");
     expect(fallbackSql.params).toContain("% cosplay %");
   });
 
@@ -539,15 +545,16 @@ describe("GET /api/search", () => {
       return Number(m![1]);
     };
 
-    const modelCnPhrase = extractBoost(/model_name_cn\s+###\s+\$1\)::pdb\.boost\(([\d.]+)\)/);
-    const modelCnAnd = extractBoost(/model_name_cn\s+&&&\s+\$1\)::pdb\.boost\(([\d.]+)\)/);
-    const modelPhrase = extractBoost(/model_name\s+###\s+\$1\)::pdb\.boost\(([\d.]+)\)/);
-    const modelAnd = extractBoost(/model_name\s+&&&\s+\$1\)::pdb\.boost\(([\d.]+)\)/);
-    const titlePhrase = extractBoost(/search_title\s+###\s+\$1\)::pdb\.boost\(([\d.]+)\)/);
-    const titleAnd = extractBoost(/search_title\s+&&&\s+\$1\)::pdb\.boost\(([\d.]+)\)/);
-    const tagsPhrase = extractBoost(/search_tags\s+###\s+\$1\)::pdb\.boost\(([\d.]+)\)/);
-    const tagsAnd = extractBoost(/search_tags\s+&&&\s+\$1\)::pdb\.boost\(([\d.]+)\)/);
-    const catPhrase = extractBoost(/category\s+###\s+\$1\)::pdb\.boost\(([\d.]+)\)/);
+    const modelCnPhrase = extractBoost(/model_name_cn\s+###\s+\$1::pdb\.boost\(([\d.]+)\)/);
+    const modelCnAnd = extractBoost(/model_name_cn\s+&&&\s+\$1::pdb\.boost\(([\d.]+)\)/);
+    const modelPhrase = extractBoost(/model_name\s+###\s+\$1::pdb\.boost\(([\d.]+)\)/);
+    const modelAnd = extractBoost(/model_name\s+&&&\s+\$1::pdb\.boost\(([\d.]+)\)/);
+    const titlePhrase = extractBoost(/search_title\s+###\s+\$1::pdb\.boost\(([\d.]+)\)/);
+    const titleAnd = extractBoost(/search_title\s+&&&\s+\$1::pdb\.boost\(([\d.]+)\)/);
+    const tagsPhrase = extractBoost(/search_tags\s+###\s+\$1::pdb\.boost\(([\d.]+)\)/);
+    const tagsAnd = extractBoost(/search_tags\s+&&&\s+\$1::pdb\.boost\(([\d.]+)\)/);
+    const catPhrase = extractBoost(/category\s+###\s+\$1::pdb\.boost\(([\d.]+)\)/);
+    expect(pgSql).not.toMatch(/\)::pdb\.boost\(/);
 
     expect(modelCnPhrase).toBeGreaterThan(titlePhrase);
     expect(modelCnAnd).toBeGreaterThan(titlePhrase);
@@ -613,5 +620,52 @@ describe("GET /api/search", () => {
     const body = await res.json();
     expect(body.items.map((item: { id: number }) => item.id)).toEqual([1101, 1102]);
     expect(body.total).toBe(5);
+  });
+
+  it("does not mask unrelated SQL syntax errors in pg_search mode, while falling back on missing pg_search schema/extension/index", async () => {
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+
+    // Unrelated SQL syntax error (even if error message echoes "pdb.boost") must NOT trigger fallback
+    const syntaxErrQuery = vi.fn(async (sql: string) => {
+      if (/FROM\s+sync_state/i.test(sql)) {
+        return [{ value: { pg_search: true, pg_trgm: true } }];
+      }
+      if (isCategoryAggSql(sql)) return [];
+      if (/###/.test(sql)) {
+        throw new Error('syntax error at or near "::pdb.boost"');
+      }
+      return [makeDbRow(1201, { total_count: 1 })];
+    });
+    mocks.getDb.mockReturnValue({ query: syntaxErrQuery });
+
+    const syntaxRes = await GET(makeRequest("q=hoshilily&limit=12&offset=0"));
+    expect(syntaxRes.status).toBe(503);
+    expect(warnSpy).not.toHaveBeenCalled();
+
+    // Missing pdb schema error SHOULD trigger fallback cleanly
+    const schemaErrQuery = vi.fn(async (sql: string) => {
+      if (/FROM\s+sync_state/i.test(sql)) {
+        return [{ value: { pg_search: true, pg_trgm: true } }];
+      }
+      if (isCategoryAggSql(sql)) return [];
+      if (/###/.test(sql)) {
+        throw new Error('schema "pdb" does not exist');
+      }
+      if (/FROM\s+galleries/i.test(sql)) {
+        return [makeDbRow(1202, { total_count: 6 })];
+      }
+      return [];
+    });
+    mocks.getDb.mockReturnValue({ query: schemaErrQuery });
+
+    const fallbackRes = await GET(makeRequest("q=hoshilily&limit=12&offset=0"));
+    expect(fallbackRes.status).toBe(200);
+    const fallbackBody = await fallbackRes.json();
+    expect(fallbackBody.items.map((i: { id: number }) => i.id)).toEqual([1202]);
+    expect(warnSpy).toHaveBeenCalled();
+
+    errorSpy.mockRestore();
+    warnSpy.mockRestore();
   });
 });

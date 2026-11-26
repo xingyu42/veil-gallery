@@ -8,6 +8,7 @@ import {
   type SearchSort,
 } from "@/lib/search-galleries";
 import { dedupeTags } from "@/lib/search-normalize";
+import { validatePagingParams } from "@/lib/search-sql";
 import { searchMatchedTags } from "@/lib/search-tags";
 
 export const dynamic = "force-dynamic";
@@ -15,12 +16,6 @@ export const dynamic = "force-dynamic";
 const VALID_SORTS = new Set<SearchSort>(["relevance", "latest", "images"]);
 const MAX_LIMIT = 48;
 const DEFAULT_LIMIT = 12;
-
-function parseStrictInt(raw: string | null): number | null {
-  if (raw === null || raw.trim() === "") return null;
-  if (!/^-?\d+$/.test(raw.trim())) return Number.NaN;
-  return Number.parseInt(raw.trim(), 10);
-}
 
 function badRequest(message: string) {
   return NextResponse.json(
@@ -45,23 +40,11 @@ export async function GET(req: NextRequest) {
     sort = rawSort as SearchSort;
   }
 
-  const parsedLimit = parseStrictInt(searchParams.get("limit"));
-  let limit = DEFAULT_LIMIT;
-  if (parsedLimit !== null) {
-    if (!Number.isInteger(parsedLimit) || parsedLimit < 1) {
-      return badRequest("Invalid limit parameter");
-    }
-    limit = Math.min(MAX_LIMIT, parsedLimit);
+  const paging = validatePagingParams(searchParams, DEFAULT_LIMIT, MAX_LIMIT);
+  if (!paging.ok) {
+    return badRequest(paging.message);
   }
-
-  const parsedOffset = parseStrictInt(searchParams.get("offset"));
-  let offset = 0;
-  if (parsedOffset !== null) {
-    if (!Number.isInteger(parsedOffset) || parsedOffset < 0) {
-      return badRequest("Invalid offset parameter");
-    }
-    offset = parsedOffset;
-  }
+  const { limit, offset } = paging;
 
   const db = getDb();
   if (!db) {

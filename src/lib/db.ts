@@ -39,7 +39,3 @@ export function getDb(): DbClient | null {
   cachedClient = neon(url) as unknown as DbClient;
   return cachedClient;
 }
-
-export function isDbConfigured(): boolean {
-  return getDbUrl() !== null;
-}

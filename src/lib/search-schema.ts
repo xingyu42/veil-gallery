@@ -1,4 +1,6 @@
 import type { DbClient } from "./db";
+import { DISPLAYABLE_GALLERY_SQL } from "./search-sql";
+import { readSyncState, upsertSyncState } from "./search-sync-helpers";
 
 export const SEARCH_CAPABILITIES_KEY = "search_capabilities";
 
@@ -54,11 +56,11 @@ CREATE TABLE IF NOT EXISTS tags (
 `;
 
 const CREATE_BASE_INDEXES_SQL = [
-  `CREATE INDEX IF NOT EXISTS galleries_updated_id_idx ON galleries (updated_at DESC, id DESC) WHERE uploaded_images > 0 AND cover_image_id IS NOT NULL`,
-  `CREATE INDEX IF NOT EXISTS galleries_images_id_idx ON galleries (uploaded_images DESC, id DESC) WHERE uploaded_images > 0 AND cover_image_id IS NOT NULL`,
-  `CREATE INDEX IF NOT EXISTS galleries_category_id_idx ON galleries (category, id DESC) WHERE uploaded_images > 0 AND cover_image_id IS NOT NULL`,
+  `CREATE INDEX IF NOT EXISTS galleries_updated_id_idx ON galleries (updated_at DESC, id DESC) WHERE ${DISPLAYABLE_GALLERY_SQL}`,
+  `CREATE INDEX IF NOT EXISTS galleries_images_id_idx ON galleries (uploaded_images DESC, id DESC) WHERE ${DISPLAYABLE_GALLERY_SQL}`,
+  `CREATE INDEX IF NOT EXISTS galleries_category_id_idx ON galleries (category, id DESC) WHERE ${DISPLAYABLE_GALLERY_SQL}`,
   `CREATE INDEX IF NOT EXISTS galleries_tags_gin_idx ON galleries USING GIN (tags)`,
-  `CREATE INDEX IF NOT EXISTS galleries_unenriched_id_idx ON galleries (id DESC) WHERE enriched_at IS NULL AND uploaded_images > 0 AND cover_image_id IS NOT NULL`,
+  `CREATE INDEX IF NOT EXISTS galleries_unenriched_id_idx ON galleries (id DESC) WHERE enriched_at IS NULL AND ${DISPLAYABLE_GALLERY_SQL}`,
   `CREATE INDEX IF NOT EXISTS tags_gallery_count_idx ON tags (gallery_count DESC, id ASC)`,
   `CREATE INDEX IF NOT EXISTS tags_name_idx ON tags (LOWER(name) ASC, name ASC, id ASC)`,
 ];
@@ -143,14 +145,7 @@ export async function ensureSearchSchema(
     checked_at: new Date().toISOString(),
   };
 
-  await db.query(
-    `INSERT INTO sync_state (key, value, updated_at)
-     VALUES ($1, $2::jsonb, NOW())
-     ON CONFLICT (key) DO UPDATE SET
-       value = EXCLUDED.value,
-       updated_at = NOW()`,
-    [SEARCH_CAPABILITIES_KEY, JSON.stringify(capabilities)]
-  );
+  await upsertSyncState(db, SEARCH_CAPABILITIES_KEY, capabilities);
 
   return capabilities;
 }
@@ -164,29 +159,23 @@ export async function getSearchCapabilities(
   db: DbClient
 ): Promise<SearchCapabilities> {
   try {
-    const rows = await db.query(
-      "SELECT value FROM sync_state WHERE key = $1 LIMIT 1",
-      [SEARCH_CAPABILITIES_KEY]
+    const parsed = await readSyncState<Partial<SearchCapabilities>>(
+      db,
+      SEARCH_CAPABILITIES_KEY
     );
-    if (rows.length > 0 && rows[0]?.value) {
-      const raw = rows[0].value;
-      const parsed =
-        typeof raw === "string"
-          ? (JSON.parse(raw) as Partial<SearchCapabilities>)
-          : (raw as Partial<SearchCapabilities>);
-      if (
-        typeof parsed.pg_search === "boolean" &&
-        typeof parsed.pg_trgm === "boolean"
-      ) {
-        return {
-          pg_search: parsed.pg_search,
-          pg_trgm: parsed.pg_trgm,
-          checked_at:
-            typeof parsed.checked_at === "string"
-              ? parsed.checked_at
-              : new Date().toISOString(),
-        };
-      }
+    if (
+      parsed &&
+      typeof parsed.pg_search === "boolean" &&
+      typeof parsed.pg_trgm === "boolean"
+    ) {
+      return {
+        pg_search: parsed.pg_search,
+        pg_trgm: parsed.pg_trgm,
+        checked_at:
+          typeof parsed.checked_at === "string"
+            ? parsed.checked_at
+            : new Date().toISOString(),
+      };
     }
   } catch {
     // Fall through to catalog probe

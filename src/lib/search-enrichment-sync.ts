@@ -1,21 +1,20 @@
 import type { DbClient } from "./db";
 import { upsertGalleryEnrichmentFromDetail } from "./search-enrichment";
-import type { GalleryDetail } from "./types";
-import { USER_AGENT, upstreamUrl } from "./upstream";
+import { DISPLAYABLE_GALLERY_SQL } from "./search-sql";
 import {
-  UPSTREAM_FORBIDDEN,
-  getUpstreamError,
-  isUpstreamRateLimitError,
-} from "./upstream-error";
+  UpstreamNotFoundError,
+  type UpstreamStopReason,
+  classifyUpstreamStopReason,
+  createUpstreamPacer,
+  fetchUpstreamJson,
+} from "./search-sync-helpers";
+import type { GalleryDetail } from "./types";
 
 export const DEFAULT_ENRICHMENT_SYNC_DELAY_MS = 3500;
 export const MAX_ENRICHMENT_BATCH_LIMIT = 80;
 
-export type EnrichmentStopReason =
-  | "rate_limit"
-  | "forbidden"
-  | "timeout"
-  | "network_error";
+export type EnrichmentStopReason = UpstreamStopReason;
+export { UpstreamNotFoundError };
 
 export interface SyncGalleryEnrichmentOptions {
   limit?: number;
@@ -47,15 +46,6 @@ export function clampEnrichmentBatchLimit(limit?: number): number {
   return Math.max(1, Math.min(MAX_ENRICHMENT_BATCH_LIMIT, Math.floor(limit)));
 }
 
-export class UpstreamNotFoundError extends Error {
-  readonly status = 404;
-
-  constructor(path: string) {
-    super(`API 404: ${path}`);
-    this.name = "UpstreamNotFoundError";
-  }
-}
-
 function isNotFoundError(error: unknown): boolean {
   if (error instanceof UpstreamNotFoundError) return true;
   if (
@@ -67,66 +57,6 @@ function isNotFoundError(error: unknown): boolean {
     return true;
   }
   return error instanceof Error && /^API\s+404\b/i.test(error.message);
-}
-
-function classifyStopReason(error: unknown): EnrichmentStopReason | null {
-  if (isUpstreamRateLimitError(error)) return "rate_limit";
-  if (error instanceof Error && error.message === UPSTREAM_FORBIDDEN) {
-    return "forbidden";
-  }
-
-  const name =
-    error instanceof Error || error instanceof DOMException ? error.name : "";
-  const message = error instanceof Error ? error.message : String(error ?? "");
-  const code =
-    typeof error === "object" && error !== null && "code" in error
-      ? String((error as { code?: unknown }).code ?? "")
-      : "";
-
-  if (
-    name === "TimeoutError" ||
-    name === "AbortError" ||
-    code === "ETIMEDOUT" ||
-    code === "UND_ERR_CONNECT_TIMEOUT" ||
-    code === "UND_ERR_HEADERS_TIMEOUT" ||
-    /timeout|timed out|aborted/i.test(message)
-  ) {
-    return "timeout";
-  }
-
-  if (
-    error instanceof TypeError ||
-    code === "ECONNRESET" ||
-    code === "ECONNREFUSED" ||
-    code === "ENOTFOUND" ||
-    /fetch failed|network/i.test(message)
-  ) {
-    return "network_error";
-  }
-
-  return null;
-}
-
-function defaultSleep(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
-}
-
-async function defaultFetchJson(path: string): Promise<unknown> {
-  const res = await fetch(upstreamUrl(path), {
-    headers: {
-      Accept: "application/json",
-      "User-Agent": USER_AGENT,
-    },
-    cache: "no-store",
-    signal: AbortSignal.timeout(20_000),
-  });
-  if (!res.ok) {
-    if (res.status === 404) throw new UpstreamNotFoundError(path);
-    const upstreamError = getUpstreamError(res.status);
-    if (upstreamError) throw upstreamError;
-    throw new Error(`API ${res.status}: ${path}`);
-  }
-  return res.json();
 }
 
 async function markEnrichedOnNotFound(
@@ -161,16 +91,21 @@ export async function syncGalleryEnrichment(
     0,
     options.minDelayMs ?? DEFAULT_ENRICHMENT_SYNC_DELAY_MS
   );
-  const fetchJson = options.fetchJson ?? defaultFetchJson;
-  const sleep = options.sleep ?? defaultSleep;
-  const now = options.now ?? Date.now;
+  const fetchJson =
+    options.fetchJson ??
+    ((path: string) =>
+      fetchUpstreamJson(path, { timeoutMs: 20_000, throwOn404: true }));
+  const waitTurn = createUpstreamPacer({
+    minDelayMs,
+    sleep: options.sleep,
+    now: options.now,
+  });
 
   const rows = await db.query(
     `SELECT id
      FROM galleries
      WHERE enriched_at IS NULL
-       AND uploaded_images > 0
-       AND cover_image_id IS NOT NULL
+       AND ${DISPLAYABLE_GALLERY_SQL}
      ORDER BY id DESC
      LIMIT $1`,
     [limit]
@@ -185,17 +120,10 @@ export async function syncGalleryEnrichment(
   let skippedCount = 0;
   let stoppedEarly = false;
   let stopReason: EnrichmentStopReason | null = null;
-  let lastRequestAt: number | null = null;
 
   for (let i = 0; i < ids.length; i += 1) {
     const id = ids[i]!;
-    if (lastRequestAt !== null && minDelayMs > 0) {
-      const elapsed = now() - lastRequestAt;
-      if (elapsed < minDelayMs) {
-        await sleep(minDelayMs - elapsed);
-      }
-    }
-    lastRequestAt = now();
+    await waitTurn();
 
     let detail: GalleryDetail;
     try {
@@ -212,7 +140,7 @@ export async function syncGalleryEnrichment(
         });
         continue;
       }
-      const reason = classifyStopReason(error);
+      const reason = classifyUpstreamStopReason(error);
       if (reason) {
         stoppedEarly = true;
         stopReason = reason;
