@@ -582,5 +582,38 @@ describe("syncGalleryEnrichment", () => {
       )
     ).rejects.toThrow("API 500");
     expect(err500Store.has("enrichment_stale_backoff")).toBe(true);
+
+    // P2: When batch finishes normally, DB write failure on enrichment_stale_backoff must propagate (not be swallowed)
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+    await expect(
+      syncGalleryEnrichment(
+        {
+          async query(sql: string): Promise<DbRow[]> {
+            if (/SELECT\s+value\s+FROM\s+sync_state/i.test(sql)) return [];
+            if (/INSERT\s+INTO\s+sync_state/i.test(sql)) {
+              throw new Error("sync_state write failed");
+            }
+            if (/SELECT\s+id[\s\S]*FROM\s+galleries/i.test(sql)) {
+              return [{ id: 931, updated_at_text: "2026-10-10T12:00:00.000Z" }];
+            }
+            if (/UPDATE\s+galleries\b/i.test(sql)) return [];
+            return [];
+          },
+        },
+        {
+          limit: 1,
+          minDelayMs: 0,
+          fetchJson: vi.fn(async () =>
+            makeGalleryDetail(931, {
+              updated_at: "2026-10-01T00:00:00.000Z",
+              uploaded_images: undefined,
+              cover: null,
+              cover_image_id: undefined,
+            })
+          ),
+        }
+      )
+    ).rejects.toThrow("sync_state write failed");
+    warnSpy.mockRestore();
   });
 });

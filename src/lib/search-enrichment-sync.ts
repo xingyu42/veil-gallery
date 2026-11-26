@@ -1,4 +1,5 @@
 import type { DbClient } from "./db";
+import { sanitizeDbErrorMessage } from "./db-error";
 import {
   updateExistingEnrichmentFromDetail,
   upsertGalleryEnrichmentFromDetail,
@@ -172,6 +173,7 @@ export async function syncGalleryEnrichment(
   let stoppedEarly = false;
   let stopReason: EnrichmentStopReason | null = null;
 
+  let loopThrew = false;
   try {
     for (let i = 0; i < candidates.length; i += 1) {
       const { id, updatedAt } = candidates[i]!;
@@ -257,11 +259,23 @@ export async function syncGalleryEnrichment(
         enrichedCount,
       });
     }
+  } catch (error) {
+    loopThrew = true;
+    throw error;
   } finally {
     if (backoffDirty) {
-      await upsertSyncState(db, ENRICHMENT_BACKOFF_KEY, { deferred }).catch(
-        () => {}
-      );
+      if (loopThrew) {
+        try {
+          await upsertSyncState(db, ENRICHMENT_BACKOFF_KEY, { deferred });
+        } catch (persistError) {
+          console.warn(
+            "[sync:enrichment] Failed to persist stale backoff state:",
+            sanitizeDbErrorMessage(persistError)
+          );
+        }
+      } else {
+        await upsertSyncState(db, ENRICHMENT_BACKOFF_KEY, { deferred });
+      }
     }
   }
 

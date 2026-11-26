@@ -609,8 +609,8 @@ export async function syncGalleries(
           }))
         : [];
       const prevTopId = activeCheckpoint.headScanTopId ?? null;
-      if (rawHeadOffset === 0) {
-        // Paused before advancing past offset 0: scan straight from 0 down to previousHeadId.
+      if (rawHeadOffset === 0 || savedOffset === 0) {
+        // Paused before advancing past offset 0 (or shifted back to 0): scan straight from 0 down to previousHeadId.
         headScanQueue.push(
           {
             offset: 0,
@@ -1221,11 +1221,37 @@ export async function syncGalleries(
               true
             );
           }
-        } else if (headDelta < 0 && headScanOffset > 0 && headScanRewinds < 10) {
-          headScanRewinds += 1;
-          headScanOffset = Math.max(0, headScanOffset + headDelta);
-          seg.offset = headScanOffset;
-          continue;
+        } else if (headDelta < 0 && headScanOffset > 0) {
+          const safeOffset = Math.max(0, headScanOffset + headDelta);
+          if (headScanRewinds < 10) {
+            headScanRewinds += 1;
+            headScanOffset = safeOffset;
+            seg.offset = headScanOffset;
+            continue;
+          }
+          await flushHeadSegReconcile();
+          await persistCheckpoint("incomplete", {
+            offset: safeOffset,
+            previousHeadId: segStopId,
+            catchup: segCatchup,
+            topId: observedHeadMaxId ?? seg.topId,
+            pendingSegments: headScanQueue.slice(1),
+          });
+          console.warn(
+            `[sync:galleries] Stopping early during incremental head scan at offset ${safeOffset} (rewind limit reached).`
+          );
+          return {
+            mode: effectiveMode,
+            total,
+            startOffset,
+            pagesFetched,
+            upsertedCount,
+            skippedCount,
+            maxSyncedId,
+            nextOffset: safeOffset,
+            stoppedEarly: true,
+            stoppedReason: "incomplete",
+          };
         }
         if (headPage.items.length === 0) {
           if (

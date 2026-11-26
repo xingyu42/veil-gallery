@@ -2591,6 +2591,7 @@ describe("syncGalleries", () => {
       },
     });
     const origRzQuery = rzBaseDb.query.bind(rzBaseDb);
+    const rzBatchOffsets: number[] = [];
     const rzRes = await syncGalleries(
       {
         async query(sql: string, params: unknown[] = []) {
@@ -2602,12 +2603,15 @@ describe("syncGalleries", () => {
       },
       {
         mode: "incremental",
-        batchSize: 4,
+        batchSize: 2,
         minDelayMs: 0,
         fetchJson: vi.fn(async (path: string) => {
           const url = new URL(path, "https://veil.ortlinde.com");
-          const limit = Number(url.searchParams.get("limit") ?? "4");
+          const limit = Number(url.searchParams.get("limit") ?? "2");
           const offset = Number(url.searchParams.get("offset") ?? "0");
+          if (limit === 2) {
+            rzBatchOffsets.push(offset);
+          }
           return {
             items: rawZeroDataset.slice(offset, offset + limit),
             total: rawZeroDataset.length,
@@ -2619,17 +2623,86 @@ describe("syncGalleries", () => {
     );
     expect(rzRes.stoppedEarly).toBe(false);
     expect(rzSynced).toEqual(expect.arrayContaining([22, 21, 20, 19]));
+    // Single contiguous head pass [0, 2, 4] without re-scanning offset 0/2 twice!
+    expect(rzBatchOffsets.slice(0, 3)).toEqual([0, 2, 4]);
+    expect(rzBatchOffsets.filter((o) => o === 0)).toHaveLength(1);
     expect((rzCursor.get("galleries_cursor") as { headMaxId?: number }).headMaxId).toBe(22);
 
-    // - P2 #3 (batchSize=1 full sync with streamShifted still confirms adjacency & reconciles deleted 22)
-    const b1Dataset: GalleryListItem[] = [
-      makeGallery(25),
-      makeGallery(24, { uploaded_images: 0, cover: null }),
-      makeGallery(23, { uploaded_images: 0, cover: null }),
+    // - P2 #2: savedOffset === 0 (rawHeadOffset=2 with net -2 shrinkage & +2 head prepends) coalesces into one offset=0 scan
+    const szDataset: GalleryListItem[] = [
+      makeGallery(24),
+      makeGallery(23),
+      makeGallery(22),
       makeGallery(21),
       makeGallery(20),
+      makeGallery(19),
+      ...Array.from({ length: 4 }, (_, idx) =>
+        makeGallery(18 - idx, { uploaded_images: 0, cover: null })
+      ),
+      makeGallery(14),
+      makeGallery(13),
+    ]; // was total=12, deleted 4 tail/old (-4) + added 24,23 (+2) -> total=10 (resumeDelta=-2, savedOffset=0)
+    szDataset.splice(-2, 2); // total=10 -> savedOffset = max(0, 2 + (-2)) = 0
+    const szOffsets: number[] = [];
+    const { db: szDb } = createFakeDb({
+      total: 12,
+      denseCount: 4,
+      startOffset: 8,
+      maxSyncedId: 14,
+      denseBoundaryId: 14,
+      headMaxId: 18,
+      checkpoint: {
+        mode: "incremental",
+        phase: "head",
+        nextOffset: 8,
+        startOffset: 8,
+        total: 12,
+        pagesFetched: 1,
+        upsertedCount: 2,
+        skippedCount: 0,
+        maxSyncedId: 22,
+        denseBoundaryId: 14,
+        headScanOffset: 2,
+        headScanPreviousHeadId: 18,
+        headScanTopId: 22,
+        previousMaxSyncedId: 14,
+        stoppedReason: "rate_limit",
+        stoppedAt: "2026-10-05T00:00:00.000Z",
+      },
+    });
+    await syncGalleries(szDb, {
+      mode: "incremental",
+      batchSize: 2,
+      minDelayMs: 0,
+      fetchJson: vi.fn(async (path: string) => {
+        const url = new URL(path, "https://veil.ortlinde.com");
+        const limit = Number(url.searchParams.get("limit") ?? "2");
+        const offset = Number(url.searchParams.get("offset") ?? "0");
+        if (limit === 2) szOffsets.push(offset);
+        return {
+          items: szDataset.slice(offset, offset + limit),
+          total: szDataset.length,
+          offset,
+          limit,
+        };
+      }),
+    });
+    expect(szOffsets.filter((o) => o === 0)).toHaveLength(1);
+
+    // - P2 #3 (batchSize=1 full sync with >4 holes & streamShifted still fetches limit>=2 on boundaryCheck and reconciles 18)
+    const b1Dataset: GalleryListItem[] = [
+      makeGallery(26),
+      makeGallery(25),
+      ...Array.from({ length: 4 }, (_, idx) =>
+        makeGallery(24 - idx, { uploaded_images: 0, cover: null })
+      ),
+      makeGallery(20, { uploaded_images: 0, cover: null }),
+      makeGallery(19, { uploaded_images: 0, cover: null }),
+      // 18 missing between 19 and 17
+      ...Array.from({ length: 4 }, (_, idx) => makeGallery(17 - idx)),
     ];
     let b1Prepended = false;
+    const b1Requests: Array<{ offset: number; limit: number }> = [];
     const b1Synced: number[] = [];
     const b1Reconciled: Array<{ min: number; max: number; seen: number[] }> = [];
     const { db: b1BaseDb } = createFakeDb();
@@ -2658,9 +2731,10 @@ describe("syncGalleries", () => {
           const url = new URL(path, "https://veil.ortlinde.com");
           const limit = Number(url.searchParams.get("limit") ?? "1");
           const offset = Number(url.searchParams.get("offset") ?? "0");
-          if (!b1Prepended && offset === 1 && limit === 1 && b1Synced.includes(21)) {
+          b1Requests.push({ offset, limit });
+          if (!b1Prepended && offset === 2 && limit === 1 && b1Synced.includes(17)) {
             b1Prepended = true;
-            b1Dataset.unshift(makeGallery(26));
+            b1Dataset.unshift(makeGallery(27));
           }
           return {
             items: b1Dataset.slice(offset, offset + limit),
@@ -2671,6 +2745,85 @@ describe("syncGalleries", () => {
         }),
       }
     );
-    expect(b1Reconciled.some((r) => r.min <= 21 && r.max >= 23 && !r.seen.includes(22))).toBe(true);
+    expect(b1Prepended).toBe(true);
+    expect(b1Requests.some((r) => r.limit >= 2 && r.offset > 0)).toBe(true);
+    expect(
+      b1Reconciled.some((r) => r.min <= 17 && r.max >= 19 && !r.seen.includes(18))
+    ).toBe(true);
+
+    // - P1 #1 (rewind limit >= 10 during head scan flushes only prior verified segment and stops safely without deleting live 188)
+    const rwDataset: GalleryListItem[] = Array.from({ length: 30 }, (_, idx) =>
+      makeGallery(200 - idx)
+    ); // 200..171
+    let rwFetchCount = 0;
+    const rwReconciled: Array<{ min: number; max: number; seen: number[] }> = [];
+    const { db: rwBaseDb } = createFakeDb({
+      total: 30,
+      denseCount: 4,
+      startOffset: 26,
+      maxSyncedId: 174,
+      denseBoundaryId: 174,
+      headMaxId: 180,
+      checkpoint: {
+        mode: "incremental",
+        phase: "head",
+        nextOffset: 26,
+        startOffset: 26,
+        total: 30,
+        pagesFetched: 0,
+        upsertedCount: 0,
+        skippedCount: 0,
+        maxSyncedId: 174,
+        denseBoundaryId: 174,
+        headScanOffset: 0,
+        headScanPreviousHeadId: 180,
+        headScanTopId: 200,
+        previousMaxSyncedId: 174,
+        stoppedReason: "rate_limit",
+        stoppedAt: "2026-10-05T00:00:00.000Z",
+      },
+    });
+    const origRwQuery = rwBaseDb.query.bind(rwBaseDb);
+    const rwRes = await syncGalleries(
+      {
+        async query(sql: string, params: unknown[] = []) {
+          if (/UPDATE\s+galleries\s+AS\s+g[\s\S]*status\s*=\s*'deleted'/i.test(sql)) {
+            rwReconciled.push({
+              min: Number(params[0]),
+              max: Number(params[1]),
+              seen: (params[2] as number[]) ?? [],
+            });
+          }
+          return origRwQuery(sql, params);
+        },
+      },
+      {
+        mode: "incremental",
+        batchSize: 2,
+        minDelayMs: 0,
+        fetchJson: vi.fn(async (path: string) => {
+          const url = new URL(path, "https://veil.ortlinde.com");
+          const limit = Number(url.searchParams.get("limit") ?? "2");
+          const offset = Number(url.searchParams.get("offset") ?? "0");
+          rwFetchCount += 1;
+          // After head probe (1) + page 0 ([200, 199]) + page 1 ([198, 197]), delete 1 head item before each next 11 fetches!
+          if (rwFetchCount >= 3 && rwDataset.length > 10) {
+            rwDataset.shift();
+          }
+          return {
+            items: rwDataset.slice(offset, offset + limit),
+            total: rwDataset.length,
+            offset,
+            limit,
+          };
+        }),
+      }
+    );
+    expect(rwRes.stoppedEarly).toBe(true);
+    expect(rwRes.stoppedReason).toBe("incomplete");
+    // Live skipped item 188 in the unverified gap MUST NEVER be reconciled as deleted!
+    expect(
+      rwReconciled.some((r) => r.min <= 188 && r.max >= 188 && !r.seen.includes(188))
+    ).toBe(false);
   });
 });
