@@ -305,7 +305,7 @@ describe("search-enrichment", () => {
       /model_name\s*=\s*CASE\s+WHEN\s+EXCLUDED\.updated_at\s*>=\s*galleries\.updated_at\s+THEN\s+EXCLUDED\.model_name/i
     );
     expect(detailSql).toMatch(
-      /WHEN\s+\(galleries\.uploaded_images\s*>\s*0\s+AND\s+galleries\.cover_image_id\s+IS\s+NOT\s+NULL\)\s+AND\s+EXCLUDED\.updated_at\s*>=\s*galleries\.updated_at\s+THEN\s+GREATEST\(\s*galleries\.uploaded_images,\s*EXCLUDED\.uploaded_images\s*\)/i
+      /uploaded_images\s*=\s*CASE[\s\S]*THEN\s+GREATEST\(\s*galleries\.uploaded_images,\s*EXCLUDED\.uploaded_images\s*\)/i
     );
 
     await upsertGalleryEnrichmentFromImageMeta(
@@ -331,5 +331,56 @@ describe("search-enrichment", () => {
     expect(metaSql).toMatch(
       /cover_image_id\s*=\s*CASE\s+WHEN\s+\(galleries\.uploaded_images\s*>\s*0\s+AND\s+galleries\.cover_image_id\s+IS\s+NOT\s+NULL\)/i
     );
+
+    // ImageMeta without explicit counts & with model fields protects enriched rows and known image_count
+    queries.length = 0;
+    await upsertGalleryEnrichmentFromImageMeta(
+      {
+        id: 9201,
+        width: 800,
+        height: 1200,
+        orientation: "portrait",
+        gallery: {
+          id: 90,
+          title: "Timestamped Meta Without Counts",
+          updated_at: "2026-11-01T00:00:00.000Z",
+        },
+        model_name: "Stale Model",
+        model_name_cn: "旧模特",
+        release_time: "2026-10-01T00:00:00.000Z",
+      },
+      db
+    );
+    expect(queries).toHaveLength(1);
+    const metaGuardSql = queries[0]!.sql;
+    expect(metaGuardSql).not.toMatch(/WHEN\s+EXCLUDED\.updated_at\s*>\s*galleries\.updated_at[\s\S]*THEN\s+EXCLUDED\.image_count/i);
+    expect(metaGuardSql).toMatch(/model_name\s*=\s*CASE\s+WHEN\s+galleries\.enriched_at\s+IS\s+NOT\s+NULL\s+THEN\s+galleries\.model_name/i);
+    expect(metaGuardSql).toMatch(/model_name_cn\s*=\s*CASE\s+WHEN\s+galleries\.enriched_at\s+IS\s+NOT\s+NULL\s+THEN\s+galleries\.model_name_cn/i);
+    expect(metaGuardSql).toMatch(/release_time\s*=\s*CASE\s+WHEN\s+galleries\.enriched_at\s+IS\s+NOT\s+NULL\s+THEN\s+galleries\.release_time/i);
+
+    // Non-authoritative Detail (omitted uploaded_images/image_count) never shrinks higher known counts
+    queries.length = 0;
+    await upsertGalleryEnrichmentFromDetail(
+      makeDetail({
+        id: 91,
+        uploaded_images: undefined,
+        image_count: undefined,
+        images: [
+          {
+            id: 9301,
+            sort_order: 1,
+            width: 800,
+            height: 1200,
+            orientation: "portrait",
+            status: "active",
+            uploaded: true,
+          },
+        ],
+      }),
+      db
+    );
+    expect(queries).toHaveLength(1);
+    expect(queries[0]!.sql).toMatch(/uploaded_images\s*=\s*CASE[\s\S]*THEN\s+GREATEST\(galleries\.uploaded_images,\s*EXCLUDED\.uploaded_images\)/i);
+    expect(queries[0]!.sql).toMatch(/image_count\s*=\s*CASE[\s\S]*THEN\s+GREATEST\(galleries\.image_count,\s*EXCLUDED\.image_count\)/i);
   });
 });

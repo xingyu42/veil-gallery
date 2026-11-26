@@ -40,6 +40,7 @@ export interface TagsSyncCursor {
   pagesFetched: number;
   upsertedCount: number;
   lastFullSyncAt?: string;
+  staleCandidateIds?: number[];
   checkpoint?: TagsSyncCheckpoint | null;
 }
 
@@ -202,6 +203,11 @@ export async function syncTags(
   let offset = activeCheckpoint ? activeCheckpoint.nextOffset : 0;
   let total = activeCheckpoint ? activeCheckpoint.total : 0;
   const startedFromZero = offset === 0;
+  const prevStaleCandidates = Array.isArray(existingCursor?.staleCandidateIds)
+    ? existingCursor.staleCandidateIds.filter(
+        (id) => Number.isInteger(id) && id > 0
+      )
+    : [];
   const seenIdSet = new Set<number>();
   let initialTotal: number | null = null;
   let totalChangedDuringRun = false;
@@ -213,6 +219,9 @@ export async function syncTags(
         pagesFetched: existingCursor?.pagesFetched ?? 0,
         upsertedCount: existingCursor?.upsertedCount ?? 0,
         lastFullSyncAt: existingCursor?.lastFullSyncAt,
+        staleCandidateIds: prevStaleCandidates.filter(
+          (id) => !seenIdSet.has(id)
+        ),
         checkpoint: {
           nextOffset: offset,
           total,
@@ -301,6 +310,10 @@ export async function syncTags(
     if (offset >= total) break;
   }
 
+  let nextStaleCandidateIds = prevStaleCandidates.filter(
+    (id) => !seenIdSet.has(id)
+  );
+
   if (startedFromZero && total > 0) {
     if (totalChangedDuringRun || seenIdSet.size !== total) {
       // Clear stale offset-at-end checkpoint so next run restarts cleanly from offset 0
@@ -311,6 +324,7 @@ export async function syncTags(
           pagesFetched: existingCursor?.pagesFetched ?? 0,
           upsertedCount: existingCursor?.upsertedCount ?? 0,
           lastFullSyncAt: existingCursor?.lastFullSyncAt,
+          staleCandidateIds: nextStaleCandidateIds,
           checkpoint: null,
         } satisfies TagsSyncCursor);
       }
@@ -327,13 +341,46 @@ export async function syncTags(
       };
     }
 
-    await db.query(
-      `DELETE FROM tags AS t
-       WHERE NOT EXISTS (
-         SELECT 1 FROM UNNEST($1::int[]) AS s(id) WHERE s.id = t.id
-       )`,
-      [Array.from(seenIdSet)]
-    );
+    const seenIdsArray = Array.from(seenIdSet);
+    if (pagesFetched === 1) {
+      // Single-page snapshot has no inter-page offset drift, so unseen DB tags can be removed directly.
+      await db.query(
+        `DELETE FROM tags AS t
+         WHERE NOT EXISTS (
+           SELECT 1 FROM UNNEST($1::int[]) AS s(id) WHERE s.id = t.id
+         )`,
+        [seenIdsArray]
+      );
+      nextStaleCandidateIds = [];
+    } else {
+      // Multi-page offset pagination can skip a live tag while keeping total unchanged;
+      // require two consecutive completed scans to confirm before deleting.
+      const missingRows = await db.query(
+        `SELECT t.id
+         FROM tags AS t
+         WHERE NOT EXISTS (
+           SELECT 1 FROM UNNEST($1::int[]) AS s(id) WHERE s.id = t.id
+         )`,
+        [seenIdsArray]
+      );
+      const missingIds = missingRows
+        .map((row) => Number(row.id))
+        .filter((id) => Number.isInteger(id) && id > 0);
+      const prevCandidateSet = new Set(prevStaleCandidates);
+      const confirmedDeleteIds = missingIds.filter((id) =>
+        prevCandidateSet.has(id)
+      );
+      nextStaleCandidateIds = missingIds.filter(
+        (id) => !prevCandidateSet.has(id)
+      );
+
+      if (confirmedDeleteIds.length > 0) {
+        await db.query(
+          `DELETE FROM tags WHERE id = ANY($1::int[])`,
+          [confirmedDeleteIds]
+        );
+      }
+    }
   }
 
   await upsertSyncState(db, TAGS_CURSOR_KEY, {
@@ -341,6 +388,7 @@ export async function syncTags(
     pagesFetched: (activeCheckpoint?.pagesFetched ?? 0) + pagesFetched,
     upsertedCount: (activeCheckpoint?.upsertedCount ?? 0) + upsertedCount,
     lastFullSyncAt: new Date().toISOString(),
+    staleCandidateIds: nextStaleCandidateIds,
     checkpoint: null,
   } satisfies TagsSyncCursor);
 

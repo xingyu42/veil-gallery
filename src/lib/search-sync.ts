@@ -166,6 +166,47 @@ function subtractRanges(
   return missing;
 }
 
+function shrinkCheckedRanges(
+  ranges: Array<[number, number]>,
+  delta: number,
+  total: number
+): void {
+  if (delta === 0 || ranges.length === 0) return;
+  const adjusted: Array<[number, number]> = [];
+  for (const [s, e] of ranges) {
+    const nextStart =
+      delta > 0 ? Math.min(total, s + delta) : Math.max(0, Math.min(total, s));
+    const nextEnd =
+      delta < 0 ? Math.max(0, Math.min(total, e + delta)) : Math.min(total, e);
+    if (nextEnd > nextStart) {
+      adjusted.push([nextStart, nextEnd]);
+    }
+  }
+  ranges.splice(0, ranges.length, ...adjusted);
+}
+
+function widenPendingRanges(
+  ranges: ReadonlyArray<readonly [number, number]>,
+  delta: number,
+  total: number,
+  includeNewHead = false
+): Array<[number, number]> {
+  const expanded: Array<[number, number]> = [];
+  if (includeNewHead && delta > 0) {
+    expanded.push([0, Math.min(total, delta)]);
+  }
+  for (const [s, e] of ranges) {
+    const nextStart =
+      delta < 0 ? Math.max(0, Math.min(total, s + delta)) : Math.max(0, Math.min(total, s));
+    const nextEnd =
+      delta > 0 ? Math.max(0, Math.min(total, e + delta)) : Math.max(0, Math.min(total, e));
+    if (nextEnd > nextStart) {
+      expanded.push([nextStart, nextEnd]);
+    }
+  }
+  return mergeRanges(expanded);
+}
+
 async function reconcileDeletedInRange(
   db: DbClient,
   minId: number,
@@ -359,6 +400,12 @@ async function upsertGalleryBatch(
          ELSE galleries.cover_file_name
        END,
        updated_at = GREATEST(galleries.updated_at, EXCLUDED.updated_at),
+       enriched_at = CASE
+         WHEN galleries.updated_at IS NOT NULL
+           AND EXCLUDED.updated_at > galleries.updated_at
+         THEN NULL
+         ELSE galleries.enriched_at
+       END,
        synced_at = NOW()`,
     [
       ids,
@@ -522,12 +569,26 @@ export async function syncGalleries(
       Math.min(total, activeCheckpoint.nextOffset + resumeDelta)
     );
     if (Array.isArray(activeCheckpoint.pendingPrefixRanges)) {
-      pendingPrefixRanges = activeCheckpoint.pendingPrefixRanges
-        .map(([s, e]) => [
-          Math.max(0, Math.min(total, s + resumeDelta)),
-          Math.max(0, Math.min(total, e + resumeDelta)),
-        ] as [number, number])
-        .filter(([s, e]) => e > s);
+      const headAlreadyCheckedHole =
+        head.items.length > 0 && !isDisplayableGallery(head.items[0]!);
+      pendingPrefixRanges = widenPendingRanges(
+        activeCheckpoint.pendingPrefixRanges,
+        resumeDelta,
+        total,
+        resumeDelta > (headAlreadyCheckedHole ? 1 : 0)
+      );
+      if (
+        headAlreadyCheckedHole &&
+        pendingPrefixRanges.length > 0 &&
+        pendingPrefixRanges[0]![0] === 0
+      ) {
+        const [, firstEnd] = pendingPrefixRanges[0]!;
+        if (firstEnd <= 1) {
+          pendingPrefixRanges.shift();
+        } else {
+          pendingPrefixRanges[0] = [1, firstEnd];
+        }
+      }
     }
   } else if (
     typeof options.startOffsetOverride === "number" &&
@@ -569,7 +630,9 @@ export async function syncGalleries(
         );
         recordProbedHoles(probe.items);
         if (probe.total !== total) {
+          const probeDelta = probe.total - total;
           total = probe.total;
+          shrinkCheckedRanges(checkedRanges, probeDelta, total);
           high = Math.min(high, total);
         }
         if (probe.items.length === 0) {
@@ -602,11 +665,17 @@ export async function syncGalleries(
         addCheckedRange(checkedRanges, offset, offset + page.items.length);
         recordProbedHoles(page.items);
         if (page.total !== total) {
+          const pageDelta = page.total - total;
           total = page.total;
+          shrinkCheckedRanges(checkedRanges, pageDelta, total);
           high = Math.min(high, total);
           low = Math.min(low, high);
-          if (bestStartOffset !== null && bestStartOffset > total) {
-            bestStartOffset = null;
+          if (bestStartOffset !== null) {
+            if (pageDelta > 0) {
+              bestStartOffset = Math.min(total, bestStartOffset + pageDelta);
+            } else if (bestStartOffset > total) {
+              bestStartOffset = null;
+            }
           }
         }
         if (page.items.length === 0) {
@@ -654,7 +723,14 @@ export async function syncGalleries(
           );
           recordProbedHoles(backPage.items);
           if (backPage.total !== total) {
+            const backDelta = backPage.total - total;
             total = backPage.total;
+            shrinkCheckedRanges(checkedRanges, backDelta, total);
+            if (backDelta > 0) {
+              startOffset = Math.min(total, startOffset + backDelta);
+            } else {
+              startOffset = Math.min(total, startOffset);
+            }
           }
           const idx = firstDisplayableIndex(backPage);
           if (idx >= 0) {
@@ -725,8 +801,11 @@ export async function syncGalleries(
           )
         )
       : null;
-  let minScannedId: number | null = null;
-  let maxScannedId: number | null = null;
+  const segmentSeenIds = new Set<number>();
+  let segmentMinId: number | null = null;
+  let segmentMaxId: number | null = null;
+  let lastReconciledMinId: number | null =
+    activeCheckpoint?.lastProcessedId ?? null;
   let prefixLastMinId: number | null =
     activeCheckpoint?.prefixLastProcessedId ?? null;
   let prefixLastEndOffset: number | null =
@@ -736,20 +815,26 @@ export async function syncGalleries(
   let maxSyncedId =
     activeCheckpoint?.maxSyncedId ?? existingCursor?.maxSyncedId ?? null;
 
-  async function persistCheckpoint(reason: UpstreamStopReason | null): Promise<void> {
+  async function reconcileCurrentSegment(): Promise<void> {
     if (
-      effectiveMode === "full" &&
-      minScannedId !== null &&
-      maxScannedId !== null &&
-      seenIds.size > 0
+      segmentMinId !== null &&
+      segmentMaxId !== null &&
+      segmentSeenIds.size > 0
     ) {
       const upper =
-        activeCheckpoint?.lastProcessedId != null &&
-        activeCheckpoint.lastProcessedId - 1 > maxScannedId
-          ? activeCheckpoint.lastProcessedId - 1
-          : maxScannedId;
-      await reconcileDeletedInRange(db, minScannedId, upper, seenIds);
+        lastReconciledMinId !== null && lastReconciledMinId - 1 > segmentMaxId
+          ? lastReconciledMinId - 1
+          : segmentMaxId;
+      await reconcileDeletedInRange(db, segmentMinId, upper, segmentSeenIds);
+      lastReconciledMinId = segmentMinId;
+      segmentMinId = null;
+      segmentMaxId = null;
+      segmentSeenIds.clear();
     }
+  }
+
+  async function persistCheckpoint(reason: UpstreamStopReason | null): Promise<void> {
+    await reconcileCurrentSegment();
     await upsertSyncState(db, CURSOR_KEY, {
       total: existingCursor?.total ?? 0,
       denseCount: existingCursor?.denseCount ?? 0,
@@ -771,7 +856,8 @@ export async function syncGalleries(
         denseStartOffset,
         holeStreak,
         pendingPrefixRanges,
-        lastProcessedId: lastMinId ?? activeCheckpoint?.lastProcessedId ?? null,
+        lastProcessedId:
+          lastReconciledMinId ?? lastMinId ?? activeCheckpoint?.lastProcessedId ?? null,
         prefixLastProcessedId: prefixLastMinId,
         prefixLastEndOffset,
         previousMaxSyncedId,
@@ -834,6 +920,22 @@ export async function syncGalleries(
     total = page.total;
     if (totalDelta > 0 && startOffset > 0) {
       startOffset = Math.min(total, startOffset + totalDelta);
+    }
+    if (totalDelta !== 0) {
+      if (effectiveMode === "full" && pendingPrefixRanges.length > 0) {
+        pendingPrefixRanges = widenPendingRanges(
+          pendingPrefixRanges,
+          totalDelta,
+          total,
+          totalDelta > 0 && cursorOffset > 0
+        );
+      }
+      if (prefixLastEndOffset !== null) {
+        prefixLastEndOffset = Math.max(
+          0,
+          Math.min(total, prefixLastEndOffset + totalDelta)
+        );
+      }
     }
 
     if (page.items.length === 0) {
@@ -915,11 +1017,12 @@ export async function syncGalleries(
 
     for (let idx = 0; idx < page.items.length; idx += 1) {
       const item = page.items[idx]!;
-      if (minScannedId === null || item.id < minScannedId) {
-        minScannedId = item.id;
+      segmentSeenIds.add(item.id);
+      if (segmentMinId === null || item.id < segmentMinId) {
+        segmentMinId = item.id;
       }
-      if (maxScannedId === null || item.id > maxScannedId) {
-        maxScannedId = item.id;
+      if (segmentMaxId === null || item.id > segmentMaxId) {
+        segmentMaxId = item.id;
       }
       if (seenIds.has(item.id)) continue;
       seenIds.add(item.id);
@@ -1049,19 +1152,18 @@ export async function syncGalleries(
       prefixPrevTotal = prefixPage.total;
       total = prefixPage.total;
       if (prefixTotalDelta !== 0 && pendingPrefixRanges.length > 1) {
-        const shiftedTail = pendingPrefixRanges
-          .slice(1)
-          .map(
-            ([s, e]) =>
-              [
-                Math.max(0, Math.min(total, s + prefixTotalDelta)),
-                Math.max(0, Math.min(total, e + prefixTotalDelta)),
-              ] as [number, number]
-          )
-          .filter(([s, e]) => e > s);
+        const shiftedTail = widenPendingRanges(
+          pendingPrefixRanges.slice(1),
+          prefixTotalDelta,
+          total,
+          false
+        );
         pendingPrefixRanges.splice(1, pendingPrefixRanges.length - 1, ...shiftedTail);
       }
-      const shiftedEnd = Math.min(total, Math.max(0, rEnd + prefixTotalDelta));
+      const shiftedEnd =
+        prefixTotalDelta > 0
+          ? Math.min(total, rEnd + prefixTotalDelta)
+          : Math.min(total, rEnd);
 
       if (prefixPage.items.length === 0) {
         if (rStart < prefixPage.total) {
@@ -1164,22 +1266,9 @@ export async function syncGalleries(
     }
   }
 
-  // Reconcile galleries deleted upstream within the full-baseline ID coverage
-  // (including checkpoint-resumed baselines) without touching orphan rows outside it.
-  if (
-    effectiveMode === "full" &&
-    cursorOffset >= total &&
-    minScannedId !== null &&
-    maxScannedId !== null &&
-    seenIds.size > 0
-  ) {
-    const upper =
-      activeCheckpoint?.lastProcessedId != null &&
-      activeCheckpoint.lastProcessedId - 1 > maxScannedId
-        ? activeCheckpoint.lastProcessedId - 1
-        : maxScannedId;
-    await reconcileDeletedInRange(db, minScannedId, upper, seenIds);
-  }
+  // Reconcile galleries deleted upstream within the scanned ID segment
+  // (in both full baseline and incremental modes) without touching orphan rows outside it.
+  await reconcileCurrentSegment();
 
   const resolvedDenseStart = denseStartOffset ?? startOffset;
   const resolvedDenseBoundaryId =

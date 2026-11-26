@@ -103,8 +103,7 @@ async function executeEnrichmentUpsert(
          ELSE galleries.uploaded_images
        END`
     : `CASE
-         WHEN ${isStrictNewer} THEN EXCLUDED.uploaded_images
-         WHEN ${isExistingDisplayable} AND ${isDetailFresherOrEqual}
+         WHEN ${canUpdateDisplayState}
            THEN GREATEST(galleries.uploaded_images, EXCLUDED.uploaded_images)
          ELSE galleries.uploaded_images
        END`;
@@ -114,8 +113,7 @@ async function executeEnrichmentUpsert(
          ELSE galleries.image_count
        END`
     : `CASE
-         WHEN ${isStrictNewer} THEN EXCLUDED.image_count
-         WHEN ${isExistingDisplayable} AND ${isDetailFresherOrEqual}
+         WHEN ${canUpdateDisplayState}
            THEN GREATEST(galleries.image_count, EXCLUDED.image_count)
          ELSE galleries.image_count
        END`;
@@ -209,16 +207,23 @@ async function executeEnrichmentUpsert(
        series_number = COALESCE(galleries.series_number, EXCLUDED.series_number),
        category = COALESCE(NULLIF(BTRIM(galleries.category), ''), EXCLUDED.category),
        image_count = ${
-         payload.authoritativeTimestamp
+         payload.authoritativeImageCount && payload.authoritativeTimestamp
            ? `CASE
                 WHEN ${isStrictNewer} AND ${isExistingDisplayable} THEN EXCLUDED.image_count
                 WHEN ${isExistingDisplayable} AND galleries.image_count <= 0 THEN EXCLUDED.image_count
                 ELSE galleries.image_count
               END`
-           : `CASE
-                WHEN ${isExistingDisplayable} AND galleries.image_count <= 0 THEN EXCLUDED.image_count
-                ELSE galleries.image_count
-              END`
+           : payload.authoritativeUploadedImages && payload.authoritativeTimestamp
+             ? `CASE
+                  WHEN ${isStrictNewer} AND ${isExistingDisplayable}
+                    THEN GREATEST(galleries.image_count, EXCLUDED.image_count)
+                  WHEN ${isExistingDisplayable} AND galleries.image_count <= 0 THEN EXCLUDED.image_count
+                  ELSE galleries.image_count
+                END`
+             : `CASE
+                  WHEN ${isExistingDisplayable} AND galleries.image_count <= 0 THEN EXCLUDED.image_count
+                  ELSE galleries.image_count
+                END`
        },
        uploaded_images = ${
          payload.authoritativeUploadedImages && payload.authoritativeTimestamp
@@ -253,8 +258,14 @@ async function executeEnrichmentUpsert(
            ? "GREATEST(galleries.updated_at, EXCLUDED.updated_at)"
            : "galleries.updated_at"
        },
-       model_name = COALESCE(galleries.model_name, EXCLUDED.model_name),
-       model_name_cn = COALESCE(galleries.model_name_cn, EXCLUDED.model_name_cn),
+       model_name = CASE
+         WHEN galleries.enriched_at IS NOT NULL THEN galleries.model_name
+         ELSE COALESCE(galleries.model_name, EXCLUDED.model_name)
+       END,
+       model_name_cn = CASE
+         WHEN galleries.enriched_at IS NOT NULL THEN galleries.model_name_cn
+         ELSE COALESCE(galleries.model_name_cn, EXCLUDED.model_name_cn)
+       END,
        tags = CASE
          WHEN galleries.enriched_at IS NOT NULL THEN galleries.tags
          WHEN cardinality(EXCLUDED.tags) = 0 THEN galleries.tags
@@ -268,7 +279,10 @@ async function executeEnrichmentUpsert(
            ORDER BY ord
          )
        END,
-       release_time = COALESCE(galleries.release_time, EXCLUDED.release_time),
+       release_time = CASE
+         WHEN galleries.enriched_at IS NOT NULL THEN galleries.release_time
+         ELSE COALESCE(galleries.release_time, EXCLUDED.release_time)
+       END,
        enriched_at = ${enrichedAtConflictExpr}`;
 
   try {
@@ -457,7 +471,10 @@ export async function upsertGalleryEnrichmentFromImageMeta(
     releaseTime,
     authoritativeSummary: false,
     authoritativeUploadedImages: hasExplicitUploaded,
-    authoritativeImageCount: false,
+    authoritativeImageCount:
+      typeof gallery.image_count === "number" &&
+      Number.isFinite(gallery.image_count) &&
+      gallery.image_count > 0,
     authoritativeTimestamp: Boolean(gallery.updated_at?.trim()),
     explicitModelName: false,
     explicitModelNameCn: false,

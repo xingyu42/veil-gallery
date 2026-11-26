@@ -406,5 +406,39 @@ describe("syncGalleryEnrichment", () => {
     });
     expect(run2.selectedCount).toBe(0);
     expect(run2Fetch).not.toHaveBeenCalled();
+
+    // Non-authoritative detail (uploaded_images omitted, un-uploaded page-1 images, no cover)
+    // must NOT delist an existing displayable gallery!
+    const {
+      db: partialDb,
+      queries: partialQueries,
+      nonDisplayableIds: partialDelisted,
+    } = createFakeEnrichmentDb([901]);
+    const partialRes = await syncGalleryEnrichment(partialDb, {
+      minDelayMs: 0,
+      fetchJson: vi.fn(async () =>
+        makeGalleryDetail(901, {
+          uploaded_images: undefined,
+          cover: null,
+          cover_image_id: undefined,
+          images: [
+            {
+              id: 90101,
+              sort_order: 1,
+              width: 800,
+              height: 1200,
+              orientation: "portrait",
+              status: "active",
+              uploaded: false,
+            },
+          ],
+        })
+      ),
+    });
+    expect(partialRes.skippedCount).toBe(1);
+    expect([...partialDelisted]).toEqual([]);
+    expect(
+      partialQueries.some((q) => /UPDATE\s+galleries[\s\S]*uploaded_images\s*=/i.test(q.sql))
+    ).toBe(false);
   });
 });

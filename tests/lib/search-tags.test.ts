@@ -127,16 +127,16 @@ describe("syncTags", () => {
       expect(ms).toBeGreaterThanOrEqual(3500);
     }
 
-    // Never wipe/truncate tags table; targeted cleanup only after full un-interrupted traversal
+    // Never wipe/truncate tags table; multi-page runs verify missing candidates before deleting
     expect(queries.some((q) => /\bTRUNCATE\b/i.test(q.sql))).toBe(false);
     expect(
       queries.some((q) => /DELETE\s+FROM\s+tags\s*;?$/i.test(q.sql.trim()))
     ).toBe(false);
-    const cleanupDeletes = queries.filter((q) =>
-      /DELETE\s+FROM\s+tags\s+AS\s+t\s+WHERE\s+NOT\s+EXISTS/i.test(q.sql)
+    const missingProbes = queries.filter((q) =>
+      /SELECT\s+t\.id\s+FROM\s+tags\s+AS\s+t\s+WHERE\s+NOT\s+EXISTS/i.test(q.sql)
     );
-    expect(cleanupDeletes).toHaveLength(1);
-    expect((cleanupDeletes[0]!.params[0] as number[]).length).toBe(totalTags);
+    expect(missingProbes).toHaveLength(1);
+    expect((missingProbes[0]!.params[0] as number[]).length).toBe(totalTags);
     const tagUpserts = queries.filter((q) =>
       /INSERT\s+INTO\s+tags/i.test(q.sql)
     );
@@ -387,6 +387,113 @@ describe("syncTags", () => {
     expect(shiftRes.nextOffset).toBe(0);
     expect(shiftQueries.some((q) => /\bDELETE\b/i.test(q.sql))).toBe(false);
     expect(shiftCursor.get("tags_cursor")).toBeUndefined();
+  });
+
+  it("never deletes live skipped tags when upstream deletes and appends keep total equal across multi-page offset pagination", async () => {
+    const liveIds = new Set([1, 2, 3, 4]);
+    const deletedLog: number[] = [];
+    const cursorStore = new Map<string, unknown>();
+    const db: DbClient = {
+      async query(sql: string, params: unknown[] = []): Promise<DbRow[]> {
+        if (/SELECT\s+value\s+FROM\s+sync_state/i.test(sql)) {
+          const val = cursorStore.get(String(params[0] ?? ""));
+          return val !== undefined ? [{ value: val }] : [];
+        }
+        if (/INSERT\s+INTO\s+sync_state/i.test(sql)) {
+          const raw = params[1];
+          cursorStore.set(
+            String(params[0] ?? ""),
+            typeof raw === "string" ? JSON.parse(raw) : raw
+          );
+          return [];
+        }
+        if (/INSERT\s+INTO\s+tags/i.test(sql)) {
+          for (const id of (params[0] as number[]) ?? []) {
+            liveIds.add(id);
+          }
+          return [];
+        }
+        if (/SELECT\s+t\.id\s+FROM\s+tags\s+AS\s+t/i.test(sql)) {
+          const seen = new Set<number>((params[0] as number[]) ?? []);
+          return [...liveIds]
+            .filter((id) => !seen.has(id))
+            .map((id) => ({ id }));
+        }
+        if (/DELETE\s+FROM\s+tags\s+WHERE\s+id\s*=\s*ANY/i.test(sql)) {
+          for (const id of (params[0] as number[]) ?? []) {
+            deletedLog.push(id);
+            liveIds.delete(id);
+          }
+          return [];
+        }
+        return [];
+      },
+    };
+
+    // Run 1: page 0 reads [1, 2] (total=4), then upstream deletes 1 & appends 5 so page 1 reads [4, 5] (total=4).
+    // Valid tag 3 was skipped by offset drift while seenIdSet.size === total === 4!
+    await syncTags(db, {
+      batchSize: 2,
+      minDelayMs: 0,
+      fetchJson: vi.fn(async (path: string) => {
+        const offset = Number(
+          new URL(path, "https://veil.ortlinde.com").searchParams.get("offset") ?? "0"
+        );
+        if (offset === 0) {
+          return { items: [makeTag(1), makeTag(2)], total: 4, offset: 0, limit: 2 };
+        }
+        return { items: [makeTag(4), makeTag(5)], total: 4, offset: 2, limit: 2 };
+      }),
+    });
+    expect(deletedLog).toEqual([]);
+    expect(liveIds.has(3)).toBe(true);
+    expect(
+      (cursorStore.get("tags_cursor") as { staleCandidateIds?: number[] })
+        .staleCandidateIds
+    ).toEqual([3]);
+
+    // Run 2: steady catalog [2, 3, 4, 5] -> tag 3 recovers, tag 1 becomes first-time candidate
+    const steadyFetch = vi.fn(async (path: string) => {
+      const offset = Number(
+        new URL(path, "https://veil.ortlinde.com").searchParams.get("offset") ?? "0"
+      );
+      const list = [makeTag(2), makeTag(3), makeTag(4), makeTag(5)];
+      return {
+        items: list.slice(offset, offset + 2),
+        total: 4,
+        offset,
+        limit: 2,
+      };
+    });
+    await syncTags(db, { batchSize: 2, minDelayMs: 0, fetchJson: steadyFetch });
+    expect(liveIds.has(3)).toBe(true);
+    expect(deletedLog).toEqual([]);
+    expect(
+      (cursorStore.get("tags_cursor") as { staleCandidateIds?: number[] })
+        .staleCandidateIds
+    ).toEqual([1]);
+
+    // Run 3: tag 1 missing twice in a row -> confirmed deleted, tag 3 untouched
+    await syncTags(db, { batchSize: 2, minDelayMs: 0, fetchJson: steadyFetch });
+    expect(deletedLog).toEqual([1]);
+    expect(liveIds.has(3)).toBe(true);
+
+    // Single-page atomic snapshot deletes stale tags immediately without multi-page drift
+    liveIds.add(99);
+    await syncTags(db, {
+      batchSize: 100,
+      minDelayMs: 0,
+      fetchJson: vi.fn(async () => ({
+        items: [makeTag(2), makeTag(3), makeTag(4), makeTag(5)],
+        total: 4,
+        offset: 0,
+        limit: 100,
+      })),
+    });
+    // Uses direct NOT EXISTS DELETE query in single-page mode
+    expect(cursorStore.get("tags_cursor")).toEqual(
+      expect.objectContaining({ staleCandidateIds: [] })
+    );
   });
 });
 

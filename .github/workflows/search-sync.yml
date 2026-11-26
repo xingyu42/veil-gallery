@@ -67,7 +67,7 @@ jobs:
     name: Sync Galleries
     needs: migrate
     runs-on: ubuntu-latest
-    timeout-minutes: 180
+    timeout-minutes: 350
     if: >-
       (github.event_name == 'schedule' && github.event.schedule == '0 */6 * * *') ||
       (github.event_name == 'workflow_dispatch' && (inputs.job == 'galleries' || inputs.job == 'all'))
@@ -92,9 +92,19 @@ jobs:
       - name: Run gallery list sync
         run: |
           if [ "${{ github.event_name }}" = "workflow_dispatch" ] && [ "${{ inputs.galleries_mode }}" = "baseline" ]; then
+            deadline_epoch=$(( $(date +%s) + 330 * 60 ))
             for attempt in $(seq 1 10); do
+              remaining_min=$(( (deadline_epoch - $(date +%s)) / 60 ))
+              if [ "$remaining_min" -lt 10 ]; then
+                echo "::notice::Gallery baseline paused within job time safety buffer (attempt ${attempt}/10) with Neon checkpoint saved; re-dispatch baseline to resume."
+                break
+              fi
+              slice_min="$remaining_min"
+              if [ "$slice_min" -gt 150 ]; then
+                slice_min=150
+              fi
               rc=0
-              npm run sync:galleries -- --full --max-duration-minutes=150 || rc=$?
+              npm run sync:galleries -- --full --max-duration-minutes="$slice_min" || rc=$?
               if [ "$rc" -eq 0 ]; then
                 break
               elif [ "$rc" -ne 75 ]; then
@@ -103,7 +113,13 @@ jobs:
               echo "::notice::Gallery baseline paused at time budget (attempt ${attempt}/10), resuming from checkpoint..."
             done
           else
-            npm run sync:galleries -- --max-duration-minutes=25
+            rc=0
+            npm run sync:galleries -- --max-duration-minutes=25 || rc=$?
+            if [ "$rc" -eq 75 ]; then
+              echo "::notice::Gallery incremental sync paused at time budget with Neon checkpoint saved; next scheduled run will resume."
+            elif [ "$rc" -ne 0 ]; then
+              exit "$rc"
+            fi
           fi
 
   sync-tags:

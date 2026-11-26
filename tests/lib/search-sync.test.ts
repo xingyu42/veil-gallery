@@ -1135,5 +1135,135 @@ describe("syncGalleries", () => {
         (b) => b.min <= 898 && b.max >= 900 && !b.seen.includes(899)
       )
     ).toBe(true);
+
+    // 12. P1: Dense-tail prepend shifts pendingPrefixRanges (47 -> 48 into checked [48..51]),
+    // P2: upsertGalleryBatch clears enriched_at on newer updated_at, incremental reconciles deleted IDs,
+    // and checkpoints only reconcile newly scanned segments (no O(N^2) cumulative resends).
+    const driftDataset: GalleryListItem[] = Array.from({ length: 100 }, (_, idx) => {
+      const id = 2000 - idx;
+      if (idx === 47 || idx >= 80) {
+        return makeGallery(id);
+      }
+      return makeGallery(id, { uploaded_images: 0, cover: null });
+    });
+    const driftSyncedIds: number[] = [];
+    const driftUpsertSqls: string[] = [];
+    let driftPrependDone = false;
+    const { db: driftBaseDb } = createFakeDb();
+    const origDriftQuery = driftBaseDb.query.bind(driftBaseDb);
+    const driftDb: DbClient = {
+      async query(sql: string, params: unknown[] = []) {
+        if (/INSERT\s+INTO\s+galleries/i.test(sql)) {
+          driftUpsertSqls.push(sql);
+          driftSyncedIds.push(...((params[0] as number[]) ?? []));
+        }
+        return origDriftQuery(sql, params);
+      },
+    };
+
+    const driftRes = await syncGalleries(driftDb, {
+      mode: "full",
+      batchSize: 4,
+      minDelayMs: 0,
+      fetchJson: vi.fn(async (path: string) => {
+        const url = new URL(path, "https://veil.ortlinde.com");
+        const limit = Number(url.searchParams.get("limit") ?? "4");
+        const offset = Number(url.searchParams.get("offset") ?? "0");
+        // After the first dense-tail page (80..83) is scanned, prepend a displayable item at head
+        // so the isolated gallery at offset 47 shifts to offset 48 (previously probed hole boundary).
+        if (!driftPrependDone && offset === 84 && limit === 4) {
+          driftPrependDone = true;
+          driftDataset.unshift(makeGallery(2001));
+        }
+        return {
+          items: driftDataset.slice(offset, offset + limit),
+          total: driftDataset.length,
+          offset,
+          limit,
+        };
+      }),
+    });
+    expect(driftRes.stoppedEarly).toBe(false);
+    expect(driftSyncedIds).toContain(2000 - 47); // isolated gallery at old offset 47 -> 48 MUST NOT be missed!
+    expect(driftSyncedIds.length).toBeGreaterThanOrEqual(21);
+    expect(
+      driftUpsertSqls.some((sql) =>
+        /enriched_at\s*=\s*CASE\s+WHEN\s+galleries\.updated_at\s+IS\s+NOT\s+NULL\s+AND\s+EXCLUDED\.updated_at\s*>\s*galleries\.updated_at\s+THEN\s+NULL\s+ELSE\s+galleries\.enriched_at\s+END/i.test(
+          sql
+        )
+      )
+    ).toBe(true);
+
+    // Segmented checkpoint reconciliation + incremental deletion reconciliation
+    const segReconcileSeenSizes: number[] = [];
+    const segDataset: GalleryListItem[] = Array.from({ length: 12 }, (_, idx) =>
+      makeGallery(100 - idx)
+    );
+    const { db: segBaseDb } = createFakeDb({
+      total: 10,
+      denseCount: 10,
+      startOffset: 0,
+      maxSyncedId: 90,
+      denseBoundaryId: 90,
+    });
+    const origSegQuery = segBaseDb.query.bind(segBaseDb);
+    const segDeletedCalls: Array<{ min: number; max: number; seen: number[] }> = [];
+    const segDb: DbClient = {
+      async query(sql: string, params: unknown[] = []) {
+        if (/UPDATE\s+galleries\s+AS\s+g[\s\S]*status\s*=\s*'deleted'/i.test(sql)) {
+          const seen = (params[2] as number[]) ?? [];
+          segReconcileSeenSizes.push(seen.length);
+          segDeletedCalls.push({ min: Number(params[0]), max: Number(params[1]), seen });
+        }
+        return origSegQuery(sql, params);
+      },
+    };
+    await syncGalleries(segDb, {
+      mode: "full",
+      batchSize: 2,
+      checkpointEveryPages: 1,
+      minDelayMs: 0,
+      fetchJson: vi.fn(async (path: string) => {
+        const url = new URL(path, "https://veil.ortlinde.com");
+        const limit = Number(url.searchParams.get("limit") ?? "2");
+        const offset = Number(url.searchParams.get("offset") ?? "0");
+        return {
+          items: segDataset.slice(offset, offset + limit),
+          total: segDataset.length,
+          offset,
+          limit,
+        };
+      }),
+    });
+    // Each checkpoint reconciles only its newly scanned 2-item segment (never cumulative 4, 6, 8, ...)
+    expect(segReconcileSeenSizes.length).toBeGreaterThanOrEqual(3);
+    for (const sz of segReconcileSeenSizes) {
+      expect(sz).toBeLessThanOrEqual(2);
+    }
+
+    // Incremental mode also reconciles missing ID 99 when upstream returns [100, 98, 97, ...]
+    segDeletedCalls.length = 0;
+    const incDelDataset = [makeGallery(100), makeGallery(98), makeGallery(97), makeGallery(90)];
+    await syncGalleries(segDb, {
+      mode: "incremental",
+      batchSize: 4,
+      minDelayMs: 0,
+      fetchJson: vi.fn(async (path: string) => {
+        const url = new URL(path, "https://veil.ortlinde.com");
+        const limit = Number(url.searchParams.get("limit") ?? "4");
+        const offset = Number(url.searchParams.get("offset") ?? "0");
+        return {
+          items: incDelDataset.slice(offset, offset + limit),
+          total: incDelDataset.length,
+          offset,
+          limit,
+        };
+      }),
+    });
+    expect(
+      segDeletedCalls.some(
+        (c) => c.min <= 98 && c.max >= 100 && !c.seen.includes(99)
+      )
+    ).toBe(true);
   });
 });

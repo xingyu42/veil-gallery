@@ -513,7 +513,7 @@ describe("GET /api/search", () => {
       /\(' '\s*\|\|\s*search_title\s*\|\|\s*' '\)\s+ILIKE\s+\$\d+\s+ESCAPE/i
     );
     expect(fallbackSql.sql).toMatch(
-      /REGEXP_REPLACE\(NORMALIZE\(LOWER\(COALESCE\(category,\s*''\)\),\s*NFKC\),\s*'\[\^\[:alnum:\]\]\+',\s*' ',\s*'g'\)/i
+      /REGEXP_REPLACE\([\s\S]*NORMALIZE\(LOWER\(COALESCE\(category,\s*''\)\),\s*NFKC\)/i
     );
     expect(fallbackSql.params).toContain("%开裆丝袜%");
     expect(fallbackSql.params).not.toContain("% 开裆丝袜 %");
@@ -526,6 +526,17 @@ describe("GET /api/search", () => {
       (e) => /FROM\s+galleries/i.test(e.sql) && !isCategoryAggSql(e.sql) && !isAliasLookupSql(e.sql)
     )!;
     expect(playFallbackSql.params).toContain("% play %");
+
+    executed.length = 0;
+    const mixedBrandFallbackRes = await GET(
+      makeRequest(`tag=${encodeURIComponent("XingYan星颜社")}`)
+    );
+    expect(mixedBrandFallbackRes.status).toBe(200);
+    const mixedBrandSql = executed.find(
+      (e) => /FROM\s+galleries/i.test(e.sql) && !isCategoryAggSql(e.sql) && !isAliasLookupSql(e.sql)
+    )!;
+    expect(mixedBrandSql.sql).toMatch(/\\u3040-\\u30ff/i);
+    expect(mixedBrandSql.params).toContain("%xingyan 星颜社%");
   });
 
   it("applies full tiered field boost weights: model_name_cn / model_name > title phrase > title tokens > tags > category", async () => {
@@ -748,5 +759,63 @@ describe("GET /api/search", () => {
     expect(logged).not.toContain("s3cr3tPass");
     expect(logged).toContain("postgresql://***@ep-test.neon.tech/neondb");
     errorSpy.mockRestore();
+  });
+
+  it("keeps numeric series numbers exact in low-hit fuzzy fallback for pure numeric and mixed queries", async () => {
+    const executed: Array<{ sql: string; params: unknown[] }> = [];
+    let pgSearchEnabled = true;
+    const query = vi.fn(async (sql: string, params: unknown[] = []) => {
+      executed.push({ sql, params });
+      if (/FROM\s+sync_state/i.test(sql)) {
+        return [{ value: { pg_search: pgSearchEnabled, pg_trgm: true } }];
+      }
+      if (isCategoryAggSql(sql)) return [];
+      if (/FROM\s+tags/i.test(sql)) return [];
+      if (/FROM\s+galleries/i.test(sql)) {
+        return [makeDbRow(1401, { total_count: 1 })];
+      }
+      return [];
+    });
+    mocks.getDb.mockReturnValue({ query });
+
+    const galleryQueries = () =>
+      executed.filter(
+        (e) =>
+          /FROM\s+galleries/i.test(e.sql) &&
+          !isCategoryAggSql(e.sql) &&
+          !isAliasLookupSql(e.sql)
+      );
+
+    // 1. Pure numeric query `447` (< 5 hits) must NOT issue pdb.fuzzy(1) / pg_trgm fuzzy queries
+    await GET(makeRequest("q=447&sort=latest&limit=12&offset=0"));
+    expect(galleryQueries().some((e) => /pdb\.fuzzy|%/.test(e.sql))).toBe(false);
+
+    executed.length = 0;
+    await GET(makeRequest("q=447&sort=relevance&limit=12&offset=0"));
+    expect(galleryQueries().some((e) => /pdb\.fuzzy|%/.test(e.sql))).toBe(false);
+
+    // 2. Mixed query `Vol.447` (< 5 hits) widens only `vol` to fuzzy while requiring exact `447`
+    executed.length = 0;
+    await GET(makeRequest("q=Vol.447&sort=latest&limit=12&offset=0"));
+    const pgLatestFuzzy = galleryQueries().find((e) => /pdb\.fuzzy\(1\)/i.test(e.sql));
+    expect(pgLatestFuzzy).toBeDefined();
+    expect(pgLatestFuzzy!.params).toContain("vol");
+    expect(pgLatestFuzzy!.params).toContain("447");
+    expect(pgLatestFuzzy!.sql).toMatch(
+      /\(\s*search_title\s+&&&\s+\$\d+\s+OR\s+search_tags\s+&&&\s+\$\d+\s*\)/i
+    );
+
+    // 3. Fallback pg_trgm mode also skips fuzzy for `447` and constrains `Vol.447` to exact `% 447 %`
+    pgSearchEnabled = false;
+    executed.length = 0;
+    await GET(makeRequest("q=447&sort=latest&limit=12&offset=0"));
+    expect(galleryQueries().some((e) => /word_similarity|search_title\s+%/i.test(e.sql))).toBe(false);
+
+    executed.length = 0;
+    await GET(makeRequest("q=Vol.447&sort=relevance&limit=12&offset=0"));
+    const trgmFuzzy = galleryQueries().find((e) => /word_similarity/i.test(e.sql));
+    expect(trgmFuzzy).toBeDefined();
+    expect(trgmFuzzy!.params).toContain("vol");
+    expect(trgmFuzzy!.params).toContain("% 447 %");
   });
 });

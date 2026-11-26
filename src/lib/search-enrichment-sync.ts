@@ -190,7 +190,13 @@ export async function syncGalleryEnrichment(
     if (saved) {
       enrichedCount += 1;
     } else {
-      await markNonDisplayableDetail(db, id, detail);
+      const hasAuthoritativeZeroUploads =
+        typeof detail.uploaded_images === "number" &&
+        Number.isFinite(detail.uploaded_images) &&
+        detail.uploaded_images <= 0;
+      if (hasAuthoritativeZeroUploads) {
+        await markNonDisplayableDetail(db, id, detail);
+      }
       skippedCount += 1;
     }
 
