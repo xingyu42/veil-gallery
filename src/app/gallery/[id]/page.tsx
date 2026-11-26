@@ -3,6 +3,13 @@ import { notFound } from "next/navigation";
 import { getGallery } from "@/lib/api";
 import GalleryImages from "@/components/GalleryImages";
 import GalleryViewTracker from "@/components/GalleryViewTracker";
+import TagPill from "@/components/TagPill";
+import {
+  cleanGalleryTags,
+  scheduleGalleryEnrichment,
+  upsertGalleryEnrichmentFromDetail,
+} from "@/lib/search-enrichment";
+import type { GalleryDetail } from "@/lib/types";
 import type { Metadata } from "next";
 import { describeUpstreamError, getErrorMessage } from "@/lib/upstream-error";
 
@@ -10,6 +17,20 @@ export const revalidate = 3600;
 
 interface Props {
   params: Promise<{ id: string }>;
+}
+
+function getUniqueModels(gallery: GalleryDetail): string[] {
+  const seen = new Set<string>();
+  const models: string[] = [];
+  for (const raw of [gallery.model_name_cn, gallery.model_name]) {
+    const trimmed = raw?.trim();
+    if (!trimmed) continue;
+    const key = trimmed.normalize("NFKC").toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    models.push(trimmed);
+  }
+  return models;
 }
 
 export async function generateMetadata({ params }: Props): Promise<Metadata> {
@@ -39,6 +60,18 @@ export default async function GalleryPage({ params }: Props) {
   }
 
   if (!gallery && !error) notFound();
+
+  if (gallery) {
+    const loadedGallery = gallery;
+    scheduleGalleryEnrichment(() =>
+      upsertGalleryEnrichmentFromDetail(loadedGallery)
+    );
+  }
+
+  const models = gallery ? getUniqueModels(gallery) : [];
+  const displayTags = gallery
+    ? cleanGalleryTags(gallery.tags, gallery.title)
+    : [];
 
   return (
     <div className="mx-auto max-w-7xl px-4 py-8 sm:px-6 sm:py-12">
@@ -70,11 +103,32 @@ export default async function GalleryPage({ params }: Props) {
             <h1 className="font-serif text-2xl tracking-wide text-foreground sm:text-3xl">
               {gallery.title}
             </h1>
-            {gallery.category && (
+            {(gallery.category || models.length > 0) && (
               <div className="mt-3 flex flex-wrap items-center gap-3 text-sm text-muted">
-                <span className="rounded-full bg-card px-3 py-1">
-                  {gallery.category}
-                </span>
+                {gallery.category && (
+                  <Link
+                    href={`/galleries?category=${encodeURIComponent(gallery.category)}`}
+                    className="rounded-full border border-border bg-card px-3 py-1 transition hover:border-accent/60 hover:bg-accent/10 hover:text-accent"
+                  >
+                    {gallery.category}
+                  </Link>
+                )}
+                {models.map((model) => (
+                  <Link
+                    key={model}
+                    href={`/search?q=${encodeURIComponent(model)}`}
+                    className="rounded-full border border-border bg-card px-3 py-1 text-foreground transition hover:border-accent/60 hover:bg-accent/10 hover:text-accent"
+                  >
+                    模特：{model}
+                  </Link>
+                ))}
+              </div>
+            )}
+            {displayTags.length > 0 && (
+              <div className="mt-3 flex flex-wrap items-center gap-2">
+                {displayTags.map((tag) => (
+                  <TagPill key={tag} name={tag} />
+                ))}
               </div>
             )}
           </div>

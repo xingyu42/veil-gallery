@@ -506,4 +506,64 @@ describe("GET /api/search", () => {
     expect(fallbackSql.params).toContain("% 丝袜 %");
     expect(fallbackSql.params).toContain("% cosplay %");
   });
+
+  it("applies full tiered field boost weights: model_name_cn / model_name > title phrase > title tokens > tags > category", async () => {
+    const executed: Array<{ sql: string; params: unknown[] }> = [];
+    let pgSearchEnabled = true;
+    const query = vi.fn(async (sql: string, params: unknown[] = []) => {
+      executed.push({ sql, params });
+      if (/FROM\s+sync_state/i.test(sql)) {
+        return [{ value: { pg_search: pgSearchEnabled, pg_trgm: true } }];
+      }
+      if (isCategoryAggSql(sql)) return [];
+      if (/FROM\s+galleries/i.test(sql)) {
+        return [makeDbRow(1001, { total_count: 6 })];
+      }
+      return [];
+    });
+    mocks.getDb.mockReturnValue({ query });
+
+    const res = await GET(makeRequest("q=hoshilily%20cosplay&limit=12&offset=0"));
+    expect(res.status).toBe(200);
+    const pgSql = executed.find(
+      (e) => /FROM\s+galleries/i.test(e.sql) && !isCategoryAggSql(e.sql)
+    )!.sql;
+
+    const extractBoost = (pattern: RegExp): number => {
+      const m = pgSql.match(pattern);
+      expect(m).not.toBeNull();
+      return Number(m![1]);
+    };
+
+    const modelCnPhrase = extractBoost(/model_name_cn\s+###\s+\$1\)::pdb\.boost\(([\d.]+)\)/);
+    const modelCnAnd = extractBoost(/model_name_cn\s+&&&\s+\$1\)::pdb\.boost\(([\d.]+)\)/);
+    const modelPhrase = extractBoost(/model_name\s+###\s+\$1\)::pdb\.boost\(([\d.]+)\)/);
+    const modelAnd = extractBoost(/model_name\s+&&&\s+\$1\)::pdb\.boost\(([\d.]+)\)/);
+    const titlePhrase = extractBoost(/search_title\s+###\s+\$1\)::pdb\.boost\(([\d.]+)\)/);
+    const titleAnd = extractBoost(/search_title\s+&&&\s+\$1\)::pdb\.boost\(([\d.]+)\)/);
+    const tagsPhrase = extractBoost(/search_tags\s+###\s+\$1\)::pdb\.boost\(([\d.]+)\)/);
+    const tagsAnd = extractBoost(/search_tags\s+&&&\s+\$1\)::pdb\.boost\(([\d.]+)\)/);
+    const catPhrase = extractBoost(/category\s+###\s+\$1\)::pdb\.boost\(([\d.]+)\)/);
+
+    expect(modelCnPhrase).toBeGreaterThan(titlePhrase);
+    expect(modelCnAnd).toBeGreaterThan(titlePhrase);
+    expect(modelPhrase).toBeGreaterThan(titlePhrase);
+    expect(modelAnd).toBeGreaterThan(titlePhrase);
+    expect(titlePhrase).toBeGreaterThan(titleAnd);
+    expect(titleAnd).toBeGreaterThan(tagsPhrase);
+    expect(tagsPhrase).toBeGreaterThanOrEqual(tagsAnd);
+    expect(tagsAnd).toBeGreaterThan(catPhrase);
+
+    // Fallback mode also ranks model_name_cn / model_name > search_title > search_tags > category
+    executed.length = 0;
+    pgSearchEnabled = false;
+    const fallbackRes = await GET(
+      makeRequest("q=hoshilily%20cosplay&limit=12&offset=0")
+    );
+    expect(fallbackRes.status).toBe(200);
+    const fallbackSql = executed.find(
+      (e) => /FROM\s+galleries/i.test(e.sql) && !isCategoryAggSql(e.sql)
+    )!.sql;
+    expect(fallbackSql).toMatch(/ORDER\s+BY[\s\S]*model_name_cn[\s\S]*search_title[\s\S]*search_tags[\s\S]*category/i);
+  });
 });

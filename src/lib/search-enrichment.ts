@@ -1,0 +1,278 @@
+import { after } from "next/server";
+import { getDb, type DbClient } from "./db";
+import {
+  dedupeTags,
+  normalizeSearchTags,
+  normalizeSearchText,
+  normalizeSearchTitle,
+} from "./search-normalize";
+import type { GalleryDetail, ImageMeta } from "./types";
+
+function cleanOptionalText(value: string | null | undefined): string | null {
+  const trimmed = value?.trim();
+  return trimmed ? trimmed : null;
+}
+
+/**
+ * Deduplicate raw tags and drop redundant tags that merely repeat the gallery title
+ * (either with or without trailing count markers such as `(70P)`).
+ */
+export function cleanGalleryTags(
+  tags: readonly string[] | null | undefined,
+  title?: string | null
+): string[] {
+  if (!tags || tags.length === 0) return [];
+  const rawTitleNorm = title ? normalizeSearchText(title) : "";
+  const strippedTitleNorm = title ? normalizeSearchTitle(title) : "";
+
+  const deduped = dedupeTags(tags);
+  if (!rawTitleNorm && !strippedTitleNorm) return deduped;
+
+  return deduped.filter((tag) => {
+    const rawTagNorm = normalizeSearchText(tag);
+    if (!rawTagNorm) return false;
+    if (rawTitleNorm && rawTagNorm === rawTitleNorm) return false;
+    if (strippedTitleNorm && rawTagNorm === strippedTitleNorm) return false;
+    return true;
+  });
+}
+
+interface EnrichmentPayload {
+  id: number;
+  title: string;
+  seriesNumber: string | null;
+  category: string | null;
+  imageCount: number;
+  uploadedImages: number;
+  status: string;
+  coverImageId: number;
+  coverWidth: number | null;
+  coverHeight: number | null;
+  coverOrientation: string | null;
+  coverFileName: string | null;
+  updatedAt: string;
+  modelName: string | null;
+  modelNameCn: string | null;
+  tags: string[];
+  releaseTime: string | null;
+  authoritativeSummary: boolean;
+}
+
+async function executeEnrichmentUpsert(
+  db: DbClient,
+  payload: EnrichmentPayload
+): Promise<boolean> {
+  const searchTitle = normalizeSearchTitle(payload.title);
+  const cleanedTags = cleanGalleryTags(payload.tags, payload.title);
+  const searchTags = normalizeSearchTags(cleanedTags, searchTitle);
+
+  const onConflictSet = payload.authoritativeSummary
+    ? `title = EXCLUDED.title,
+       search_title = EXCLUDED.search_title,
+       search_tags = EXCLUDED.search_tags,
+       series_number = COALESCE(EXCLUDED.series_number, galleries.series_number),
+       category = COALESCE(EXCLUDED.category, galleries.category),
+       image_count = GREATEST(galleries.image_count, EXCLUDED.image_count),
+       uploaded_images = GREATEST(galleries.uploaded_images, EXCLUDED.uploaded_images),
+       status = EXCLUDED.status,
+       cover_image_id = COALESCE(EXCLUDED.cover_image_id, galleries.cover_image_id),
+       cover_width = COALESCE(EXCLUDED.cover_width, galleries.cover_width),
+       cover_height = COALESCE(EXCLUDED.cover_height, galleries.cover_height),
+       cover_orientation = COALESCE(EXCLUDED.cover_orientation, galleries.cover_orientation),
+       cover_file_name = COALESCE(EXCLUDED.cover_file_name, galleries.cover_file_name),
+       updated_at = EXCLUDED.updated_at,
+       model_name = COALESCE(EXCLUDED.model_name, galleries.model_name),
+       model_name_cn = COALESCE(EXCLUDED.model_name_cn, galleries.model_name_cn),
+       tags = EXCLUDED.tags,
+       release_time = COALESCE(EXCLUDED.release_time, galleries.release_time),
+       enriched_at = NOW()`
+    : `title = COALESCE(NULLIF(EXCLUDED.title, ''), galleries.title),
+       search_title = CASE WHEN NULLIF(EXCLUDED.title, '') IS NOT NULL THEN EXCLUDED.search_title ELSE galleries.search_title END,
+       search_tags = CASE WHEN cardinality(EXCLUDED.tags) > 0 THEN EXCLUDED.search_tags ELSE galleries.search_tags END,
+       series_number = COALESCE(galleries.series_number, EXCLUDED.series_number),
+       category = COALESCE(EXCLUDED.category, galleries.category),
+       image_count = GREATEST(galleries.image_count, EXCLUDED.image_count),
+       uploaded_images = GREATEST(galleries.uploaded_images, EXCLUDED.uploaded_images),
+       cover_image_id = COALESCE(galleries.cover_image_id, EXCLUDED.cover_image_id),
+       cover_width = COALESCE(galleries.cover_width, EXCLUDED.cover_width),
+       cover_height = COALESCE(galleries.cover_height, EXCLUDED.cover_height),
+       cover_orientation = COALESCE(galleries.cover_orientation, EXCLUDED.cover_orientation),
+       cover_file_name = COALESCE(galleries.cover_file_name, EXCLUDED.cover_file_name),
+       model_name = COALESCE(EXCLUDED.model_name, galleries.model_name),
+       model_name_cn = COALESCE(EXCLUDED.model_name_cn, galleries.model_name_cn),
+       tags = CASE WHEN cardinality(EXCLUDED.tags) > 0 THEN EXCLUDED.tags ELSE galleries.tags END,
+       release_time = COALESCE(EXCLUDED.release_time, galleries.release_time),
+       enriched_at = NOW()`;
+
+  try {
+    await db.query(
+      `INSERT INTO galleries (
+         id, title, search_title, search_tags, series_number, category,
+         image_count, uploaded_images, status,
+         cover_image_id, cover_width, cover_height, cover_orientation, cover_file_name,
+         updated_at, model_name, model_name_cn, tags, release_time,
+         synced_at, enriched_at
+       )
+       VALUES (
+         $1, $2, $3, $4, $5, $6,
+         $7, $8, $9,
+         $10, $11, $12, $13, $14,
+         $15::timestamptz, $16, $17, $18::text[], $19::timestamptz,
+         NOW(), NOW()
+       )
+       ON CONFLICT (id) DO UPDATE SET
+         ${onConflictSet}`,
+      [
+        payload.id,
+        payload.title,
+        searchTitle,
+        searchTags,
+        payload.seriesNumber,
+        payload.category,
+        payload.imageCount,
+        payload.uploadedImages,
+        payload.status,
+        payload.coverImageId,
+        payload.coverWidth,
+        payload.coverHeight,
+        payload.coverOrientation,
+        payload.coverFileName,
+        payload.updatedAt,
+        payload.modelName,
+        payload.modelNameCn,
+        cleanedTags,
+        payload.releaseTime,
+      ]
+    );
+    return true;
+  } catch (error) {
+    console.warn(
+      `[search-enrichment] Failed to upsert enrichment for gallery ${payload.id}:`,
+      error
+    );
+    return false;
+  }
+}
+
+/**
+ * Read-through write of Gallery Enrichment (and Displayable Gallery summary)
+ * from a single-gallery detail response. Strictly fail-open.
+ */
+export async function upsertGalleryEnrichmentFromDetail(
+  gallery: GalleryDetail,
+  dbClient?: DbClient | null
+): Promise<boolean> {
+  const db = dbClient === undefined ? getDb() : dbClient;
+  if (!db) return false;
+
+  const uploadedImages =
+    gallery.uploaded_images ??
+    (Array.isArray(gallery.images) ? gallery.images.length : 0);
+  const coverImageId =
+    gallery.cover?.image_id ??
+    gallery.cover_image_id ??
+    gallery.images?.[0]?.id ??
+    null;
+
+  if (uploadedImages <= 0 || coverImageId === null) {
+    return false;
+  }
+
+  return executeEnrichmentUpsert(db, {
+    id: gallery.id,
+    title: gallery.title,
+    seriesNumber: gallery.series_number ?? null,
+    category: cleanOptionalText(gallery.category),
+    imageCount: gallery.image_count ?? uploadedImages,
+    uploadedImages,
+    status: gallery.status ?? "ready",
+    coverImageId,
+    coverWidth: gallery.cover?.width ?? null,
+    coverHeight: gallery.cover?.height ?? null,
+    coverOrientation: gallery.cover?.orientation ?? null,
+    coverFileName: gallery.cover?.file_name ?? null,
+    updatedAt: gallery.updated_at || new Date().toISOString(),
+    modelName: cleanOptionalText(gallery.model_name),
+    modelNameCn: cleanOptionalText(gallery.model_name_cn),
+    tags: Array.isArray(gallery.tags) ? gallery.tags : [],
+    releaseTime: cleanOptionalText(gallery.release_time),
+    authoritativeSummary: true,
+  });
+}
+
+/**
+ * Read-through write of Gallery Enrichment from an Image Metadata response.
+ * Idempotently inserts orphan Displayable Galleries while preserving existing
+ * Gallery Summary fields on conflict. Strictly fail-open.
+ */
+export async function upsertGalleryEnrichmentFromImageMeta(
+  meta: ImageMeta,
+  dbClient?: DbClient | null
+): Promise<boolean> {
+  const db = dbClient === undefined ? getDb() : dbClient;
+  if (!db) return false;
+
+  const gallery = meta.gallery;
+  if (!gallery || !gallery.id || !gallery.title?.trim()) {
+    return false;
+  }
+  if (gallery.uploaded_images !== undefined && gallery.uploaded_images <= 0) {
+    return false;
+  }
+
+  const explicitCoverId = gallery.cover?.image_id ?? gallery.cover_image_id ?? null;
+  const coverImageId = explicitCoverId ?? meta.id;
+  if (!coverImageId || coverImageId <= 0) {
+    return false;
+  }
+
+  const usedMetaImageAsCover = explicitCoverId === null;
+  const uploadedImages = Math.max(
+    1,
+    gallery.uploaded_images ?? gallery.image_count ?? 1
+  );
+
+  return executeEnrichmentUpsert(db, {
+    id: gallery.id,
+    title: gallery.title.trim(),
+    seriesNumber: cleanOptionalText(gallery.series_number),
+    category: cleanOptionalText(gallery.category),
+    imageCount: Math.max(uploadedImages, gallery.image_count ?? uploadedImages),
+    uploadedImages,
+    status: gallery.status ?? "ready",
+    coverImageId,
+    coverWidth:
+      gallery.cover?.width ?? (usedMetaImageAsCover ? (meta.width ?? null) : null),
+    coverHeight:
+      gallery.cover?.height ??
+      (usedMetaImageAsCover ? (meta.height ?? null) : null),
+    coverOrientation:
+      gallery.cover?.orientation ??
+      (usedMetaImageAsCover ? (meta.orientation ?? null) : null),
+    coverFileName: gallery.cover?.file_name ?? null,
+    updatedAt: gallery.updated_at || new Date().toISOString(),
+    modelName: cleanOptionalText(meta.model_name ?? gallery.model_name),
+    modelNameCn: cleanOptionalText(meta.model_name_cn ?? gallery.model_name_cn),
+    tags: Array.isArray(meta.tags) ? meta.tags : [],
+    releaseTime: cleanOptionalText(meta.release_time ?? gallery.release_time),
+    authoritativeSummary: false,
+  });
+}
+
+/**
+ * Schedule an async Gallery Enrichment write via Next.js `after()`.
+ * Strictly fail-open: never throws even if called outside a request scope.
+ */
+export function scheduleGalleryEnrichment(task: () => Promise<unknown>): void {
+  try {
+    after(async () => {
+      try {
+        await task();
+      } catch (error) {
+        console.warn("[search-enrichment] Async enrichment task failed:", error);
+      }
+    });
+  } catch (error) {
+    console.warn("[search-enrichment] Failed to schedule after() task:", error);
+  }
+}

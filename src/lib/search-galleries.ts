@@ -189,15 +189,16 @@ async function searchWithPgSearch(
   hasPgTrgm: boolean
 ): Promise<SearchGalleriesResult> {
   const primaryMatch = `(
-    (search_title ### $1)::pdb.boost(4)
+    (model_name_cn ### $1)::pdb.boost(10)
+    OR (model_name_cn &&& $1)::pdb.boost(6)
+    OR (model_name ### $1)::pdb.boost(9)
+    OR (model_name &&& $1)::pdb.boost(5.5)
+    OR (search_title ### $1)::pdb.boost(4)
     OR (search_title &&& $1)::pdb.boost(2)
-    OR (model_name_cn ### $1)::pdb.boost(5)
-    OR (model_name_cn &&& $1)::pdb.boost(3)
-    OR (model_name ### $1)::pdb.boost(5)
-    OR (model_name &&& $1)::pdb.boost(3)
     OR (search_tags ### $1)::pdb.boost(1.5)
     OR (search_tags &&& $1)::pdb.boost(1)
     OR (category ### $1)::pdb.boost(0.8)
+    OR (category &&& $1)::pdb.boost(0.4)
   )`;
 
   const primaryParams: unknown[] = [normalizedQuery];
@@ -301,6 +302,29 @@ async function searchWithPgSearch(
   };
 }
 
+function buildTrgmPrimaryRelevance(
+  tokenCount: number,
+  hasPgTrgm: boolean
+): string {
+  const tokenRefs = Array.from({ length: tokenCount }, (_, i) => `$${i + 3}`);
+  const joinAnd = (expr: string) =>
+    tokenRefs.map((ref) => `${expr} ILIKE ${ref}`).join(" AND ");
+
+  const tierScore = `(CASE
+    WHEN COALESCE(model_name_cn, '') ILIKE $2 OR COALESCE(model_name, '') ILIKE $2 THEN 10
+    WHEN (${joinAnd("COALESCE(model_name_cn, '')")}) OR (${joinAnd("COALESCE(model_name, '')")}) THEN 6
+    WHEN search_title ILIKE $2 THEN 4
+    WHEN (${joinAnd("search_title")}) THEN 2
+    WHEN search_tags ILIKE $2 OR (${joinAnd("search_tags")}) THEN 1.5
+    WHEN COALESCE(category, '') ILIKE $2 THEN 0.8
+    ELSE 0
+  END) DESC`;
+
+  return hasPgTrgm
+    ? `${tierScore}, COALESCE(similarity(search_title, $1), 0) DESC`
+    : tierScore;
+}
+
 async function searchWithTrgmFallback(
   db: DbClient,
   normalizedQuery: string,
@@ -324,9 +348,7 @@ async function searchWithTrgmFallback(
 
   const primaryMatch = tokenClauses.join(" AND ");
   const primaryWhere = `${DISPLAYABLE_FILTER}${categoryClause}${tagClause} AND (${primaryMatch})`;
-  const primaryRelevance = hasPgTrgm
-    ? "(CASE WHEN search_title ILIKE $2 THEN 1 ELSE 0 END) DESC, COALESCE(similarity(search_title, $1), 0) DESC"
-    : "(CASE WHEN search_title ILIKE $2 THEN 1 ELSE 0 END) DESC";
+  const primaryRelevance = buildTrgmPrimaryRelevance(tokens.length, hasPgTrgm);
   const primaryOrder = buildOrderBy(sort, primaryRelevance);
 
   const primary = await queryPagedRows(
