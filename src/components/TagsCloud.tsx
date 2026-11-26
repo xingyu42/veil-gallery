@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import {
   type FormEvent,
   useCallback,
@@ -285,9 +286,9 @@ export default function TagsCloud({
           }`}
         >
           {items.map((tag) => (
-            <a
+            <Link
               key={tag.id}
-              href={`/tag/${encodeURIComponent(tag.name)}`}
+              href={`/search?tag=${encodeURIComponent(tag.name)}`}
               title={`${tag.name} · ${tag.gallery_count.toLocaleString()} 个图集`}
               className="inline-block rounded px-2 py-0.5 text-foreground transition hover:bg-[color:var(--card)] hover:text-accent"
               style={{
@@ -298,7 +299,7 @@ export default function TagsCloud({
               <span className="ml-1 text-[0.72em] text-[color:var(--muted)]">
                 {tag.gallery_count.toLocaleString()}
               </span>
-            </a>
+            </Link>
           ))}
         </div>
       )}

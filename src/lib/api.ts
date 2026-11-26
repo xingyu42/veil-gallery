@@ -10,17 +10,13 @@ import type {
   FeaturedTag,
   ImageMeta,
 } from "./types";
-import {
-  consumeTagPreviewRateLimit,
-  consumeUpstreamRateLimit,
-} from "./rate-limit";
+import { consumeUpstreamRateLimit } from "./rate-limit";
 import { USER_AGENT, upstreamUrl } from "./upstream";
 import { getUpstreamError } from "./upstream-error";
 
 /**
  * JSON upstream fetch. Consumes one shared per-region quota unit before fetch
- * (same bucket as image MISS / random / calibrate). Tag-preview uses a stricter
- * dedicated bucket in addition — see getTagPreview / /api/tag-preview.
+ * (same bucket as image MISS / random / calibrate).
  *
  * Note: Next data-cache may still satisfy the subsequent fetch without a network
  * hop; we intentionally charge first (conservative). Prefer route/CDN cache so
@@ -274,17 +270,6 @@ export async function getImageMeta(
   id: number | string
 ): Promise<ImageMeta> {
   return apiFetch(`/v1/image/${id}/meta`, 86400);
-}
-
-/**
- * Tag preview — upstream is stricter (60 / 300s / IP). Charge the dedicated
- * bucket first, then the shared IP bucket via apiFetch.
- */
-export async function getTagPreview(
-  name: string
-): Promise<{ image_ids: number[] }> {
-  await consumeTagPreviewRateLimit();
-  return apiFetch(`/v1/tag/${encodeURIComponent(name)}/preview`, 1800);
 }
 
 export function imageUrl(id: number | string): string {

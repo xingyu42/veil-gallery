@@ -8,6 +8,7 @@ import {
   type SearchGalleriesResult,
   type SearchSort,
 } from "@/lib/search-galleries";
+import { dedupeTags } from "@/lib/search-normalize";
 import { searchMatchedTags } from "@/lib/search-tags";
 import type { CategoryItem, TagItem } from "@/lib/types";
 
@@ -16,19 +17,30 @@ export const dynamic = "force-dynamic";
 export const metadata: Metadata = {
   title: "搜索",
   description:
-    "搜索 Veil Gallery 全站可展示图集，支持中英日关键词、简繁互搜、全部分类筛选、期号检索与多种排序。",
+    "搜索 Veil Gallery 全站可展示图集，支持中英日关键词、简繁互搜、全部分类与多标签筛选、期号检索与多种排序。",
 };
 
 const VALID_SORTS = new Set<SearchSort>(["relevance", "latest", "images"]);
 
 interface Props {
-  searchParams: Promise<{ q?: string; category?: string; sort?: string }>;
+  searchParams: Promise<{
+    q?: string;
+    category?: string;
+    tag?: string | string[];
+    sort?: string;
+  }>;
 }
 
 export default async function SearchPage({ searchParams }: Props) {
   const params = await searchParams;
   const q = params.q?.trim() ?? "";
   const category = params.category?.trim() ?? "";
+  const rawTags = Array.isArray(params.tag)
+    ? params.tag
+    : params.tag
+      ? [params.tag]
+      : [];
+  const tags = dedupeTags(rawTags);
   const rawSort = params.sort?.trim();
   const sort: SearchSort =
     rawSort && VALID_SORTS.has(rawSort as SearchSort)
@@ -49,6 +61,7 @@ export default async function SearchPage({ searchParams }: Props) {
         searchGalleries(db, {
           q,
           category: category || undefined,
+          tags,
           sort,
           limit: 12,
           offset: 0,
@@ -71,12 +84,13 @@ export default async function SearchPage({ searchParams }: Props) {
           搜索图集
         </h1>
         <p className="mt-2 text-sm text-subtle">
-          支持中英日混排词、简繁互搜、全部分类筛选、期号（如 Vol.447）与模糊容错检索
+          支持中英日混排词、简繁互搜、全部分类与多标签筛选、期号（如 Vol.447）与模糊容错检索
         </p>
       </div>
       <SearchClient
         initialQuery={q}
         initialCategory={category}
+        initialTags={tags}
         initialSort={sort}
         initialData={initialData}
         categories={categories}

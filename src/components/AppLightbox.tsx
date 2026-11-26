@@ -257,7 +257,7 @@ export default function AppLightbox({
                           {meta.tags.map((tag) => (
                             <Link
                               key={tag}
-                              href={`/tag/${encodeURIComponent(tag)}`}
+                              href={`/search?tag=${encodeURIComponent(tag)}`}
                               className="cursor-pointer rounded-full border border-border bg-card px-2.5 py-1 text-xs text-muted transition hover:border-accent/50 hover:text-accent hover:underline"
                             >
                               #{tag}

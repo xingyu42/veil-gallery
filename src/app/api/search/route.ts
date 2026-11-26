@@ -7,6 +7,7 @@ import {
   searchGalleries,
   type SearchSort,
 } from "@/lib/search-galleries";
+import { dedupeTags } from "@/lib/search-normalize";
 import { searchMatchedTags } from "@/lib/search-tags";
 
 export const dynamic = "force-dynamic";
@@ -32,6 +33,7 @@ export async function GET(req: NextRequest) {
   const { searchParams } = req.nextUrl;
   const q = searchParams.get("q") ?? "";
   const category = searchParams.get("category")?.trim() || undefined;
+  const tags = dedupeTags(searchParams.getAll("tag"));
   const includeCategories = searchParams.get("include_categories") === "1";
 
   const rawSort = searchParams.get("sort")?.trim();
@@ -72,7 +74,7 @@ export async function GET(req: NextRequest) {
   try {
     const trimmedQ = q.trim();
     const [data, matchedTags, categories] = await Promise.all([
-      searchGalleries(db, { q, category, sort, limit, offset }),
+      searchGalleries(db, { q, category, tags, sort, limit, offset }),
       trimmedQ ? searchMatchedTags(db, trimmedQ, 12) : Promise.resolve([]),
       includeCategories ? getSearchCategories(db) : Promise.resolve(null),
     ]);
