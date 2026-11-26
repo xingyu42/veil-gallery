@@ -42,12 +42,25 @@ CREATE TABLE IF NOT EXISTS sync_state (
 );
 `;
 
+const CREATE_TAGS_TABLE_SQL = `
+CREATE TABLE IF NOT EXISTS tags (
+  id INTEGER PRIMARY KEY,
+  name TEXT NOT NULL,
+  normalized_name TEXT NOT NULL,
+  search_name TEXT NOT NULL DEFAULT '',
+  gallery_count INTEGER NOT NULL DEFAULT 0,
+  synced_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+`;
+
 const CREATE_BASE_INDEXES_SQL = [
   `CREATE INDEX IF NOT EXISTS galleries_updated_id_idx ON galleries (updated_at DESC, id DESC) WHERE uploaded_images > 0 AND cover_image_id IS NOT NULL`,
   `CREATE INDEX IF NOT EXISTS galleries_images_id_idx ON galleries (uploaded_images DESC, id DESC) WHERE uploaded_images > 0 AND cover_image_id IS NOT NULL`,
   `CREATE INDEX IF NOT EXISTS galleries_category_id_idx ON galleries (category, id DESC) WHERE uploaded_images > 0 AND cover_image_id IS NOT NULL`,
   `CREATE INDEX IF NOT EXISTS galleries_tags_gin_idx ON galleries USING GIN (tags)`,
   `CREATE INDEX IF NOT EXISTS galleries_unenriched_id_idx ON galleries (id DESC) WHERE enriched_at IS NULL AND uploaded_images > 0 AND cover_image_id IS NOT NULL`,
+  `CREATE INDEX IF NOT EXISTS tags_gallery_count_idx ON tags (gallery_count DESC, id ASC)`,
+  `CREATE INDEX IF NOT EXISTS tags_name_idx ON tags (LOWER(name) ASC, name ASC, id ASC)`,
 ];
 
 const CREATE_TRGM_INDEXES_SQL = [
@@ -55,6 +68,9 @@ const CREATE_TRGM_INDEXES_SQL = [
   `CREATE INDEX IF NOT EXISTS galleries_search_tags_trgm_idx ON galleries USING GIN (search_tags gin_trgm_ops)`,
   `CREATE INDEX IF NOT EXISTS galleries_model_name_trgm_idx ON galleries USING GIN (model_name gin_trgm_ops)`,
   `CREATE INDEX IF NOT EXISTS galleries_model_name_cn_trgm_idx ON galleries USING GIN (model_name_cn gin_trgm_ops)`,
+  `CREATE INDEX IF NOT EXISTS tags_name_trgm_idx ON tags USING GIN (name gin_trgm_ops)`,
+  `CREATE INDEX IF NOT EXISTS tags_normalized_name_trgm_idx ON tags USING GIN (normalized_name gin_trgm_ops)`,
+  `CREATE INDEX IF NOT EXISTS tags_search_name_trgm_idx ON tags USING GIN (search_name gin_trgm_ops)`,
 ];
 
 const CREATE_BM25_INDEX_SQL = `
@@ -70,6 +86,17 @@ USING paradedb (
 );
 `;
 
+const CREATE_TAGS_BM25_INDEX_SQL = `
+CREATE INDEX IF NOT EXISTS tags_bm25_idx
+ON tags
+USING paradedb (
+  id,
+  (name::pdb.chinese_compatible('chinese_convert=t2s')),
+  (normalized_name::pdb.chinese_compatible('chinese_convert=t2s')),
+  (search_name::pdb.chinese_compatible('chinese_convert=t2s'))
+);
+`;
+
 /**
  * Initialize or migrate the self-hosted search schema on Neon Postgres.
  * Resiliently enables pg_trgm and pg_search (falling back to pg_trgm if
@@ -79,6 +106,7 @@ export async function ensureSearchSchema(
   db: DbClient
 ): Promise<SearchCapabilities> {
   await db.query(CREATE_GALLERIES_TABLE_SQL);
+  await db.query(CREATE_TAGS_TABLE_SQL);
   await db.query(CREATE_SYNC_STATE_TABLE_SQL);
 
   for (const sql of CREATE_BASE_INDEXES_SQL) {
@@ -100,6 +128,7 @@ export async function ensureSearchSchema(
   try {
     await db.query(`CREATE EXTENSION IF NOT EXISTS pg_search`);
     await db.query(CREATE_BM25_INDEX_SQL);
+    await db.query(CREATE_TAGS_BM25_INDEX_SQL);
     hasPgSearch = true;
   } catch (error) {
     console.warn(

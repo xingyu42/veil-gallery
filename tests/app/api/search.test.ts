@@ -161,6 +161,7 @@ describe("GET /api/search", () => {
       next_offset: 2,
       sort: "relevance",
       q: "XingYan星颜社",
+      matched_tags: [],
     });
 
     const searchSql = executed.find((e) => /FROM\s+galleries/i.test(e.sql));
@@ -260,5 +261,51 @@ describe("GET /api/search", () => {
     const galleryQueries = executed.filter((e) => /FROM\s+galleries/i.test(e.sql));
     expect(galleryQueries.some((q) => q.sql.includes("###"))).toBe(false);
     expect(galleryQueries[0]!.sql).toMatch(/ILIKE|similarity/i);
+  });
+
+  it("returns up to 12 matched_tags when q is non-empty and skips tag query when q is empty", async () => {
+    const executed: Array<{ sql: string; params: unknown[] }> = [];
+    const query = vi.fn(async (sql: string, params: unknown[] = []) => {
+      executed.push({ sql, params });
+      if (/FROM\s+sync_state/i.test(sql)) {
+        return [{ value: { pg_search: true, pg_trgm: true } }];
+      }
+      if (/FROM\s+galleries/i.test(sql)) {
+        return [makeDbRow(701, { total_count: 1 })];
+      }
+      if (/FROM\s+tags/i.test(sql)) {
+        return Array.from({ length: 12 }, (_, idx) => ({
+          id: idx + 1,
+          name: `丝袜-${idx + 1}`,
+          normalized_name: `丝袜-${idx + 1}`,
+          gallery_count: 100 - idx,
+          total_count: 30,
+        }));
+      }
+      return [];
+    });
+    mocks.getDb.mockReturnValue({ query });
+
+    const withQueryRes = await GET(
+      makeRequest(`q=${encodeURIComponent("丝袜")}&limit=12&offset=0`)
+    );
+    expect(withQueryRes.status).toBe(200);
+    const withQueryBody = await withQueryRes.json();
+    expect(withQueryBody.matched_tags).toHaveLength(12);
+    expect(withQueryBody.matched_tags[0]).toEqual({
+      id: 1,
+      name: "丝袜-1",
+      normalized_name: "丝袜-1",
+      gallery_count: 100,
+    });
+    const tagSql = executed.find((e) => /FROM\s+tags/i.test(e.sql))!;
+    expect(tagSql.params).toContain(12);
+
+    executed.length = 0;
+    const emptyQueryRes = await GET(makeRequest("limit=12&offset=0"));
+    expect(emptyQueryRes.status).toBe(200);
+    const emptyQueryBody = await emptyQueryRes.json();
+    expect(emptyQueryBody.matched_tags).toEqual([]);
+    expect(executed.some((e) => /FROM\s+tags/i.test(e.sql))).toBe(false);
   });
 });

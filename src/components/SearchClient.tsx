@@ -2,8 +2,9 @@
 
 import { type FormEvent, useCallback, useEffect, useRef, useState } from "react";
 import GalleryCard from "./GalleryCard";
+import TagPill from "./TagPill";
 import type { SearchGalleriesResult, SearchSort } from "@/lib/search-galleries";
-import type { GalleryListItem } from "@/lib/types";
+import type { GalleryListItem, TagItem } from "@/lib/types";
 
 const DEBOUNCE_MS = 300;
 const PAGE_SIZE = 12;
@@ -15,10 +16,12 @@ const SORT_OPTIONS: Array<{ value: SearchSort; label: string }> = [
   { value: "images", label: "图片最多" },
 ];
 
+type SearchPageData = SearchGalleriesResult & { matched_tags?: TagItem[] };
+
 interface SearchClientProps {
   initialQuery: string;
   initialSort: SearchSort;
-  initialData: SearchGalleriesResult | null;
+  initialData: SearchPageData | null;
   initialError: string | null;
 }
 
@@ -32,6 +35,9 @@ export default function SearchClient({
   const [sort, setSort] = useState<SearchSort>(initialSort);
   const [items, setItems] = useState<GalleryListItem[]>(
     initialData?.items ?? []
+  );
+  const [matchedTags, setMatchedTags] = useState<TagItem[]>(
+    initialData?.matched_tags ?? []
   );
   const [total, setTotal] = useState(initialData?.total ?? 0);
   const [offset, setOffset] = useState(
@@ -100,14 +106,16 @@ export default function SearchClient({
           );
         }
 
-        const data = body as SearchGalleriesResult;
+        const data = body as SearchPageData;
         setItems(data.items);
+        setMatchedTags(qVal.trim() ? (data.matched_tags ?? []) : []);
         setTotal(data.total);
         setOffset(data.next_offset ?? data.items.length);
         setHasMore(Boolean(data.has_next));
       } catch (err) {
         if (err instanceof Error && err.name === "AbortError") return;
         setItems([]);
+        setMatchedTags([]);
         setTotal(0);
         setOffset(0);
         setHasMore(false);
@@ -164,6 +172,7 @@ export default function SearchClient({
     setQuery(initialQuery);
     setSort(initialSort);
     setItems(initialData?.items ?? []);
+    setMatchedTags(initialData?.matched_tags ?? []);
     setTotal(initialData?.total ?? 0);
     setOffset(initialData?.next_offset ?? initialData?.items.length ?? 0);
     setHasMore(initialData?.has_next ?? false);
@@ -338,6 +347,26 @@ export default function SearchClient({
             重试搜索
           </button>
         </div>
+      )}
+
+      {!error && query.trim() && matchedTags.length > 0 && (
+        <section
+          aria-label="相关标签"
+          className="mb-6 rounded-xl border border-border bg-card/60 px-4 py-3"
+        >
+          <div className="mb-2 flex items-center justify-between">
+            <h2 className="text-xs font-medium text-subtle">相关标签</h2>
+          </div>
+          <div className="flex flex-wrap gap-2">
+            {matchedTags.slice(0, 12).map((tag) => (
+              <TagPill
+                key={tag.id}
+                name={tag.name}
+                count={tag.gallery_count}
+              />
+            ))}
+          </div>
+        </section>
       )}
 
       {!error && items.length > 0 && (

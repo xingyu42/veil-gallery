@@ -6,6 +6,7 @@ import {
   searchGalleries,
   type SearchSort,
 } from "@/lib/search-galleries";
+import { searchMatchedTags } from "@/lib/search-tags";
 
 export const dynamic = "force-dynamic";
 
@@ -66,12 +67,19 @@ export async function GET(req: NextRequest) {
   }
 
   try {
-    const data = await searchGalleries(db, { q, sort, limit, offset });
-    return NextResponse.json(data, {
-      headers: {
-        "Cache-Control": "public, s-maxage=300, stale-while-revalidate=1800",
-      },
-    });
+    const trimmedQ = q.trim();
+    const [data, matchedTags] = await Promise.all([
+      searchGalleries(db, { q, sort, limit, offset }),
+      trimmedQ ? searchMatchedTags(db, trimmedQ, 12) : Promise.resolve([]),
+    ]);
+    return NextResponse.json(
+      { ...data, matched_tags: matchedTags },
+      {
+        headers: {
+          "Cache-Control": "public, s-maxage=300, stale-while-revalidate=1800",
+        },
+      }
+    );
   } catch (error) {
     console.error("[api/search] Query failed:", error);
     return NextResponse.json(
