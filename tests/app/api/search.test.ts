@@ -1,0 +1,264 @@
+import { NextRequest } from "next/server";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+
+const mocks = vi.hoisted(() => ({
+  getDb: vi.fn(),
+}));
+
+vi.mock("@/lib/db", () => ({
+  getDb: mocks.getDb,
+}));
+
+import { GET } from "@/app/api/search/route";
+
+function makeRequest(queryString = ""): NextRequest {
+  const url = queryString
+    ? `http://localhost:3000/api/search?${queryString}`
+    : "http://localhost:3000/api/search";
+  return new NextRequest(url);
+}
+
+beforeEach(() => {
+  vi.clearAllMocks();
+});
+
+function makeDbRow(id: number, overrides: Record<string, unknown> = {}) {
+  return {
+    id,
+    title: `Gallery ${id}`,
+    series_number: null,
+    category: "Cosplay",
+    image_count: 60,
+    uploaded_images: 60,
+    status: "ready",
+    updated_at: "2026-10-05T00:00:00.000Z",
+    cover_image_id: id * 10,
+    cover_width: 800,
+    cover_height: 1200,
+    cover_orientation: "portrait",
+    cover_file_name: null,
+    total_count: 1,
+    ...overrides,
+  };
+}
+
+describe("GET /api/search", () => {
+  it("returns 503 with Cache-Control: no-store when Neon is not configured", async () => {
+    mocks.getDb.mockReturnValue(null);
+
+    const res = await GET(makeRequest("q=coser"));
+
+    expect(res.status).toBe(503);
+    expect(res.headers.get("Cache-Control")).toBe("no-store");
+    await expect(res.json()).resolves.toEqual({
+      error: "SEARCH_UNAVAILABLE",
+      message: "搜索索引暂不可用，请稍后再试",
+    });
+  });
+
+  it("returns 503 with Cache-Control: no-store when database query fails", async () => {
+    mocks.getDb.mockReturnValue({
+      query: vi.fn().mockRejectedValue(new Error("connection refused")),
+    });
+
+    const res = await GET(makeRequest("q=coser"));
+
+    expect(res.status).toBe(503);
+    expect(res.headers.get("Cache-Control")).toBe("no-store");
+    await expect(res.json()).resolves.toEqual({
+      error: "SEARCH_UNAVAILABLE",
+      message: "搜索索引暂不可用，请稍后再试",
+    });
+  });
+
+  it("validates sort, limit, and offset query parameters and returns 400 on invalid inputs", async () => {
+    const query = vi.fn().mockResolvedValue([]);
+    mocks.getDb.mockReturnValue({ query });
+
+    const invalidSort = await GET(makeRequest("q=test&sort=random"));
+    expect(invalidSort.status).toBe(400);
+    expect(invalidSort.headers.get("Cache-Control")).toBe("no-store");
+
+    const invalidLimit = await GET(makeRequest("q=test&limit=0"));
+    expect(invalidLimit.status).toBe(400);
+
+    const nonNumericLimit = await GET(makeRequest("q=test&limit=abc"));
+    expect(nonNumericLimit.status).toBe(400);
+
+    const negativeOffset = await GET(makeRequest("q=test&offset=-1"));
+    expect(negativeOffset.status).toBe(400);
+
+    expect(query).not.toHaveBeenCalled();
+  });
+
+  it("returns paginated GalleryListItem rows with CDN Cache-Control and pg_search phrase/AND ranking", async () => {
+    const executed: Array<{ sql: string; params: unknown[] }> = [];
+    const query = vi.fn(async (sql: string, params: unknown[] = []) => {
+      executed.push({ sql, params });
+      if (/FROM\s+sync_state/i.test(sql)) {
+        return [{ value: { pg_search: true, pg_trgm: true } }];
+      }
+      if (/FROM\s+galleries/i.test(sql)) {
+        return [
+          makeDbRow(301, { title: "[XingYan星颜社] Vol.447 (70P)", total_count: 6 }),
+          makeDbRow(302, { title: "XingYan星颜社 Vol.448 (65P)", total_count: 6 }),
+        ];
+      }
+      return [];
+    });
+    mocks.getDb.mockReturnValue({ query });
+
+    const res = await GET(
+      makeRequest(
+        `q=${encodeURIComponent("XingYan星颜社")}&sort=relevance&limit=2&offset=0`
+      )
+    );
+    expect(res.status).toBe(200);
+    expect(res.headers.get("Cache-Control")).toBe(
+      "public, s-maxage=300, stale-while-revalidate=1800"
+    );
+
+    const body = await res.json();
+    expect(body).toEqual({
+      items: [
+        {
+          id: 301,
+          title: "[XingYan星颜社] Vol.447 (70P)",
+          series_number: null,
+          category: "Cosplay",
+          image_count: 60,
+          uploaded_images: 60,
+          status: "ready",
+          updated_at: "2026-10-05T00:00:00.000Z",
+          cover: {
+            image_id: 3010,
+            width: 800,
+            height: 1200,
+            orientation: "portrait",
+          },
+        },
+        {
+          id: 302,
+          title: "XingYan星颜社 Vol.448 (65P)",
+          series_number: null,
+          category: "Cosplay",
+          image_count: 60,
+          uploaded_images: 60,
+          status: "ready",
+          updated_at: "2026-10-05T00:00:00.000Z",
+          cover: {
+            image_id: 3020,
+            width: 800,
+            height: 1200,
+            orientation: "portrait",
+          },
+        },
+      ],
+      total: 6,
+      limit: 2,
+      offset: 0,
+      has_next: true,
+      next_offset: 2,
+      sort: "relevance",
+      q: "XingYan星颜社",
+    });
+
+    const searchSql = executed.find((e) => /FROM\s+galleries/i.test(e.sql));
+    expect(searchSql).toBeDefined();
+    expect(searchSql!.sql).toContain("###");
+    expect(searchSql!.sql).toContain("&&&");
+    expect(searchSql!.sql).toContain("pdb.score(id)");
+    expect(searchSql!.params).toContain("xingyan 星颜社");
+  });
+
+  it("supports latest and images sort modes when browsing or searching", async () => {
+    const executed: Array<{ sql: string; params: unknown[] }> = [];
+    const query = vi.fn(async (sql: string, params: unknown[] = []) => {
+      executed.push({ sql, params });
+      if (/FROM\s+sync_state/i.test(sql)) {
+        return [{ value: { pg_search: true, pg_trgm: true } }];
+      }
+      return [makeDbRow(101, { total_count: 1 })];
+    });
+    mocks.getDb.mockReturnValue({ query });
+
+    const latestRes = await GET(makeRequest("sort=latest&limit=12&offset=0"));
+    expect(latestRes.status).toBe(200);
+    const latestSql = executed.find((e) => /FROM\s+galleries/i.test(e.sql))!;
+    expect(latestSql.sql).toMatch(/ORDER\s+BY\s+updated_at\s+DESC,\s*id\s+DESC/i);
+
+    executed.length = 0;
+    const imagesRes = await GET(
+      makeRequest("q=cosplay&sort=images&limit=12&offset=0")
+    );
+    expect(imagesRes.status).toBe(200);
+    const imagesSql = executed.find((e) => /FROM\s+galleries/i.test(e.sql))!;
+    expect(imagesSql.sql).toMatch(/ORDER\s+BY\s+uploaded_images\s+DESC/i);
+  });
+
+  it("triggers fuzzy / pg_trgm fallback when primary pg_search returns too few hits", async () => {
+    const executed: Array<{ sql: string; params: unknown[] }> = [];
+    let galleryCalls = 0;
+    const query = vi.fn(async (sql: string, params: unknown[] = []) => {
+      executed.push({ sql, params });
+      if (/FROM\s+sync_state/i.test(sql)) {
+        return [{ value: { pg_search: true, pg_trgm: true } }];
+      }
+      if (/FROM\s+galleries/i.test(sql)) {
+        galleryCalls += 1;
+        if (galleryCalls === 1) {
+          // Primary returns only 1 match (< 5 threshold)
+          return [makeDbRow(501, { title: "Xingy Match", total_count: 1 })];
+        }
+        // Fallback returns 2 fuzzy/trgm matches
+        return [
+          makeDbRow(502, { title: "XingYan Studio", total_count: 2 }),
+          makeDbRow(503, { title: "XingYan Vol.12", total_count: 2 }),
+        ];
+      }
+      return [];
+    });
+    mocks.getDb.mockReturnValue({ query });
+
+    const res = await GET(makeRequest("q=xingy&limit=12&offset=0"));
+    expect(res.status).toBe(200);
+
+    const body = await res.json();
+    expect(body.items.map((i: { id: number }) => i.id)).toEqual([501, 502, 503]);
+    expect(body.total).toBe(3);
+    expect(body.has_next).toBe(false);
+
+    const galleryQueries = executed.filter((e) => /FROM\s+galleries/i.test(e.sql));
+    expect(galleryQueries).toHaveLength(2);
+    expect(galleryQueries[1]!.sql).toMatch(/pdb\.fuzzy|similarity/i);
+  });
+
+  it("falls back gracefully to pg_trgm / ILIKE when pg_search is unavailable", async () => {
+    const executed: Array<{ sql: string; params: unknown[] }> = [];
+    let galleryCalls = 0;
+    const query = vi.fn(async (sql: string, params: unknown[] = []) => {
+      executed.push({ sql, params });
+      if (/FROM\s+sync_state/i.test(sql)) {
+        return [{ value: { pg_search: false, pg_trgm: true } }];
+      }
+      if (/FROM\s+galleries/i.test(sql)) {
+        galleryCalls += 1;
+        if (galleryCalls === 1) {
+          return [makeDbRow(601, { title: "Fallback Match", total_count: 1 })];
+        }
+        return [];
+      }
+      return [];
+    });
+    mocks.getDb.mockReturnValue({ query });
+
+    const res = await GET(makeRequest("q=Fallback&limit=12&offset=0"));
+    expect(res.status).toBe(200);
+    const body = await res.json();
+    expect(body.items.map((i: { id: number }) => i.id)).toEqual([601]);
+
+    const galleryQueries = executed.filter((e) => /FROM\s+galleries/i.test(e.sql));
+    expect(galleryQueries.some((q) => q.sql.includes("###"))).toBe(false);
+    expect(galleryQueries[0]!.sql).toMatch(/ILIKE|similarity/i);
+  });
+});

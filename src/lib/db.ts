@@ -1,0 +1,45 @@
+import { neon } from "@neondatabase/serverless";
+
+export type DbRow = Record<string, unknown>;
+
+export interface DbClient {
+  query(sql: string, params?: unknown[]): Promise<DbRow[]>;
+}
+
+let cachedUrl: string | null = null;
+let cachedClient: DbClient | null = null;
+
+/**
+ * Resolve the Neon Postgres connection string from environment variables.
+ * Returns null when neither DATABASE_URL nor POSTGRES_URL is configured.
+ */
+export function getDbUrl(): string | null {
+  const url =
+    process.env.DATABASE_URL?.trim() || process.env.POSTGRES_URL?.trim();
+  return url ? url : null;
+}
+
+/**
+ * Shared Neon serverless SQL client over HTTP.
+ * Returns null when no Postgres connection string is configured.
+ */
+export function getDb(): DbClient | null {
+  const url = getDbUrl();
+  if (!url) {
+    cachedUrl = null;
+    cachedClient = null;
+    return null;
+  }
+
+  if (cachedClient && cachedUrl === url) {
+    return cachedClient;
+  }
+
+  cachedUrl = url;
+  cachedClient = neon(url) as unknown as DbClient;
+  return cachedClient;
+}
+
+export function isDbConfigured(): boolean {
+  return getDbUrl() !== null;
+}

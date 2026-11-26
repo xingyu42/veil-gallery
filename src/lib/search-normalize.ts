@@ -1,0 +1,83 @@
+const TRAILING_COUNT_MARKER_RE =
+  /(\s*[(\[（【]\s*\d+\s*[pPvV](?:\s*[-–—~+/]\s*\d+\s*[pPvV])*\s*[)\]）】])+\s*$/u;
+
+const CJK_CHAR_CLASS =
+  "\\p{Script=Han}\\p{Script=Hiragana}\\p{Script=Katakana}\\p{Script=Hangul}";
+const CJK_TO_ALNUM_RE = new RegExp(`([${CJK_CHAR_CLASS}])([a-z0-9])`, "gu");
+const ALNUM_TO_CJK_RE = new RegExp(`([a-z0-9])([${CJK_CHAR_CLASS}])`, "gu");
+const NON_WORD_RE = /[^\p{L}\p{N}]+/gu;
+
+/**
+ * Strip trailing page/video count markers such as `(70P)`, `(70P – 1V)`, or `[12P]`
+ * from a title without touching the display title itself.
+ */
+export function stripTrailingCountMarker(title: string): string {
+  return title.replace(TRAILING_COUNT_MARKER_RE, "").trim();
+}
+
+/**
+ * Normalize text for search indexing and querying:
+ * - NFKC fullwidth-to-halfwidth folding + lowercase
+ * - Space insertion across CJK <-> ASCII alphanumeric boundaries
+ * - Symbol/punctuation boundaries collapsed into single spaces
+ */
+export function normalizeSearchText(input: string): string {
+  const folded = input.normalize("NFKC").toLowerCase();
+  const spaced = folded
+    .replace(CJK_TO_ALNUM_RE, "$1 $2")
+    .replace(ALNUM_TO_CJK_RE, "$1 $2")
+    .replace(NON_WORD_RE, " ")
+    .trim();
+  return spaced;
+}
+
+/**
+ * Build the dedicated searchable title stored in `galleries.search_title`.
+ * Preserves issue numbers (e.g. `Vol.447` -> `vol 447`) while stripping trailing count suffixes.
+ */
+export function normalizeSearchTitle(title: string): string {
+  return normalizeSearchText(stripTrailingCountMarker(title));
+}
+
+/** Normalize a user search query with the same tokenization rules as indexed text. */
+export function normalizeSearchQuery(query: string): string {
+  return normalizeSearchText(query);
+}
+
+/** Deduplicate raw tags while preserving order and trimming whitespace. */
+export function dedupeTags(tags: readonly string[]): string[] {
+  const seen = new Set<string>();
+  const result: string[] = [];
+  for (const raw of tags) {
+    const trimmed = raw.trim();
+    if (!trimmed) continue;
+    const key = trimmed.normalize("NFKC").toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    result.push(trimmed);
+  }
+  return result;
+}
+
+/**
+ * Build `galleries.search_tags` by normalizing tags, deduplicating, and dropping
+ * redundant tags that merely repeat the entire normalized title.
+ */
+export function normalizeSearchTags(
+  tags: readonly string[],
+  normalizedTitle: string
+): string {
+  const seen = new Set<string>();
+  const tokens: string[] = [];
+
+  for (const tag of tags) {
+    const normalized = normalizeSearchText(tag);
+    if (!normalized) continue;
+    if (normalizedTitle && normalized === normalizedTitle) continue;
+    if (seen.has(normalized)) continue;
+    seen.add(normalized);
+    tokens.push(normalized);
+  }
+
+  return tokens.join(" ");
+}

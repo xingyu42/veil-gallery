@@ -1,0 +1,190 @@
+import type { DbClient } from "./db";
+
+export const SEARCH_CAPABILITIES_KEY = "search_capabilities";
+
+export interface SearchCapabilities {
+  pg_search: boolean;
+  pg_trgm: boolean;
+  checked_at: string;
+}
+
+const CREATE_GALLERIES_TABLE_SQL = `
+CREATE TABLE IF NOT EXISTS galleries (
+  id INTEGER PRIMARY KEY,
+  title TEXT NOT NULL,
+  search_title TEXT NOT NULL,
+  search_tags TEXT NOT NULL DEFAULT '',
+  series_number TEXT,
+  category TEXT,
+  image_count INTEGER NOT NULL DEFAULT 0,
+  uploaded_images INTEGER NOT NULL DEFAULT 0,
+  status TEXT NOT NULL DEFAULT 'ready',
+  cover_image_id INTEGER,
+  cover_width INTEGER,
+  cover_height INTEGER,
+  cover_orientation TEXT,
+  cover_file_name TEXT,
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  model_name TEXT,
+  model_name_cn TEXT,
+  tags TEXT[] NOT NULL DEFAULT '{}',
+  release_time TIMESTAMPTZ,
+  synced_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  enriched_at TIMESTAMPTZ
+);
+`;
+
+const CREATE_SYNC_STATE_TABLE_SQL = `
+CREATE TABLE IF NOT EXISTS sync_state (
+  key TEXT PRIMARY KEY,
+  value JSONB NOT NULL DEFAULT '{}'::jsonb,
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+`;
+
+const CREATE_BASE_INDEXES_SQL = [
+  `CREATE INDEX IF NOT EXISTS galleries_updated_id_idx ON galleries (updated_at DESC, id DESC) WHERE uploaded_images > 0 AND cover_image_id IS NOT NULL`,
+  `CREATE INDEX IF NOT EXISTS galleries_images_id_idx ON galleries (uploaded_images DESC, id DESC) WHERE uploaded_images > 0 AND cover_image_id IS NOT NULL`,
+  `CREATE INDEX IF NOT EXISTS galleries_category_id_idx ON galleries (category, id DESC) WHERE uploaded_images > 0 AND cover_image_id IS NOT NULL`,
+  `CREATE INDEX IF NOT EXISTS galleries_tags_gin_idx ON galleries USING GIN (tags)`,
+  `CREATE INDEX IF NOT EXISTS galleries_unenriched_id_idx ON galleries (id DESC) WHERE enriched_at IS NULL AND uploaded_images > 0 AND cover_image_id IS NOT NULL`,
+];
+
+const CREATE_TRGM_INDEXES_SQL = [
+  `CREATE INDEX IF NOT EXISTS galleries_search_title_trgm_idx ON galleries USING GIN (search_title gin_trgm_ops)`,
+  `CREATE INDEX IF NOT EXISTS galleries_search_tags_trgm_idx ON galleries USING GIN (search_tags gin_trgm_ops)`,
+  `CREATE INDEX IF NOT EXISTS galleries_model_name_trgm_idx ON galleries USING GIN (model_name gin_trgm_ops)`,
+  `CREATE INDEX IF NOT EXISTS galleries_model_name_cn_trgm_idx ON galleries USING GIN (model_name_cn gin_trgm_ops)`,
+];
+
+const CREATE_BM25_INDEX_SQL = `
+CREATE INDEX IF NOT EXISTS galleries_bm25_idx
+ON galleries
+USING paradedb (
+  id,
+  (search_title::pdb.chinese_compatible('chinese_convert=t2s')),
+  (search_tags::pdb.chinese_compatible('chinese_convert=t2s')),
+  (model_name::pdb.chinese_compatible('chinese_convert=t2s')),
+  (model_name_cn::pdb.chinese_compatible('chinese_convert=t2s')),
+  (category::pdb.chinese_compatible('chinese_convert=t2s'))
+);
+`;
+
+/**
+ * Initialize or migrate the self-hosted search schema on Neon Postgres.
+ * Resiliently enables pg_trgm and pg_search (falling back to pg_trgm if
+ * ParadeDB pg_search is unavailable) and records capabilities in sync_state.
+ */
+export async function ensureSearchSchema(
+  db: DbClient
+): Promise<SearchCapabilities> {
+  await db.query(CREATE_GALLERIES_TABLE_SQL);
+  await db.query(CREATE_SYNC_STATE_TABLE_SQL);
+
+  for (const sql of CREATE_BASE_INDEXES_SQL) {
+    await db.query(sql);
+  }
+
+  let hasPgTrgm = false;
+  try {
+    await db.query(`CREATE EXTENSION IF NOT EXISTS pg_trgm`);
+    for (const sql of CREATE_TRGM_INDEXES_SQL) {
+      await db.query(sql);
+    }
+    hasPgTrgm = true;
+  } catch (error) {
+    console.warn("[search-schema] pg_trgm setup failed:", error);
+  }
+
+  let hasPgSearch = false;
+  try {
+    await db.query(`CREATE EXTENSION IF NOT EXISTS pg_search`);
+    await db.query(CREATE_BM25_INDEX_SQL);
+    hasPgSearch = true;
+  } catch (error) {
+    console.warn(
+      "[search-schema] pg_search unavailable, continuing with pg_trgm fallback:",
+      error
+    );
+  }
+
+  const capabilities: SearchCapabilities = {
+    pg_search: hasPgSearch,
+    pg_trgm: hasPgTrgm,
+    checked_at: new Date().toISOString(),
+  };
+
+  await db.query(
+    `INSERT INTO sync_state (key, value, updated_at)
+     VALUES ($1, $2::jsonb, NOW())
+     ON CONFLICT (key) DO UPDATE SET
+       value = EXCLUDED.value,
+       updated_at = NOW()`,
+    [SEARCH_CAPABILITIES_KEY, JSON.stringify(capabilities)]
+  );
+
+  return capabilities;
+}
+
+/**
+ * Detect whether pg_search and pg_trgm are active on the database, preferring
+ * the persisted capability record in `sync_state` and probing `pg_extension`
+ * / `pg_indexes` if the record has not been written yet.
+ */
+export async function getSearchCapabilities(
+  db: DbClient
+): Promise<SearchCapabilities> {
+  try {
+    const rows = await db.query(
+      "SELECT value FROM sync_state WHERE key = $1 LIMIT 1",
+      [SEARCH_CAPABILITIES_KEY]
+    );
+    if (rows.length > 0 && rows[0]?.value) {
+      const raw = rows[0].value;
+      const parsed =
+        typeof raw === "string"
+          ? (JSON.parse(raw) as Partial<SearchCapabilities>)
+          : (raw as Partial<SearchCapabilities>);
+      if (
+        typeof parsed.pg_search === "boolean" &&
+        typeof parsed.pg_trgm === "boolean"
+      ) {
+        return {
+          pg_search: parsed.pg_search,
+          pg_trgm: parsed.pg_trgm,
+          checked_at:
+            typeof parsed.checked_at === "string"
+              ? parsed.checked_at
+              : new Date().toISOString(),
+        };
+      }
+    }
+  } catch {
+    // Fall through to catalog probe
+  }
+
+  try {
+    const extRows = await db.query(
+      "SELECT extname FROM pg_extension WHERE extname IN ('pg_search', 'pg_trgm')"
+    );
+    const exts = new Set(extRows.map((r) => String(r.extname)));
+    let hasBm25Index = false;
+    if (exts.has("pg_search")) {
+      const idxRows = await db.query(
+        "SELECT 1 FROM pg_indexes WHERE tablename = 'galleries' AND indexname = 'galleries_bm25_idx' LIMIT 1"
+      );
+      hasBm25Index = idxRows.length > 0;
+    }
+    return {
+      pg_search: exts.has("pg_search") && hasBm25Index,
+      pg_trgm: exts.has("pg_trgm"),
+      checked_at: new Date().toISOString(),
+    };
+  } catch {
+    return {
+      pg_search: false,
+      pg_trgm: false,
+      checked_at: new Date().toISOString(),
+    };
+  }
+}
