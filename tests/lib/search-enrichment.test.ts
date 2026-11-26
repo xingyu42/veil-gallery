@@ -81,7 +81,13 @@ describe("search-enrichment", () => {
     expect(params).toContain("2026-10-09T00:00:00.000Z");
 
     const tagsParam = params.find((p) => Array.isArray(p)) as string[];
-    expect(tagsParam).toEqual(["丝袜", "Cosplay", "白丝"]);
+    expect(tagsParam).toEqual([
+      "[XingYan星颜社] Vol.447 Coser@星之迟迟Hoshilily (70P – 1V)",
+      "丝袜",
+      "Cosplay",
+      "[XingYan星颜社] Vol.447 Coser@星之迟迟Hoshilily",
+      "白丝",
+    ]);
     expect(params).toContain("丝袜 cosplay 白丝");
   });
 
@@ -134,7 +140,11 @@ describe("search-enrichment", () => {
     expect(params).toContain("Yang Chenchen");
     expect(params).toContain("黑丝 御姐");
     const tagsParam = params.find((p) => Array.isArray(p)) as string[];
-    expect(tagsParam).toEqual(["黑丝", "御姐"]);
+    expect(tagsParam).toEqual([
+      "[XiuRen秀人网] No.12345 模特@杨晨晨 (80P)",
+      "黑丝",
+      "御姐",
+    ]);
   });
 
   it("leaves enriched_at NULL/unchanged and uses lower bound 1 for summary-only ImageMeta", async () => {
@@ -202,7 +212,8 @@ describe("search-enrichment", () => {
     warnSpy.mockRestore();
 
     const { db, queries } = createSpyDb();
-    // Authoritative uploaded_images: 0 executes ONLY version-gated delisting UPDATE (no INSERT), returns false
+    // Authoritative uploaded_images: 0 with timestamp executes ONLY version-gated delisting UPDATE (no INSERT);
+    // without updated_at online, preserves existing display state (0 writes).
     expect(
       await upsertGalleryEnrichmentFromDetail(
         makeDetail({ uploaded_images: 0, cover: null, cover_image_id: undefined, images: [] }),
@@ -213,6 +224,21 @@ describe("search-enrichment", () => {
     expect(queries[0]!.sql).toMatch(/^UPDATE\s+galleries/i);
     expect(queries[0]!.sql).toMatch(/enriched_at\s*=\s*NULL/i);
     expect(queries[0]!.sql).toMatch(/\$5::timestamptz\s*>=\s*updated_at/i);
+
+    queries.length = 0;
+    expect(
+      await upsertGalleryEnrichmentFromDetail(
+        makeDetail({
+          uploaded_images: 0,
+          updated_at: undefined,
+          cover: null,
+          cover_image_id: undefined,
+          images: [],
+        }),
+        db
+      )
+    ).toBe(false);
+    expect(queries).toHaveLength(0);
 
     queries.length = 0;
     expect(
@@ -430,5 +456,16 @@ describe("search-enrichment", () => {
     expect(queries[0]!.sql).toMatch(
       /WHEN\s+FALSE\s+THEN\s+EXCLUDED\.title/i
     );
+
+    // P2: Replacing cover_image_id without cover object clears stale cover dimensions instead of COALESCE
+    queries.length = 0;
+    await upsertGalleryEnrichmentFromDetail(
+      makeDetail({ id: 94, cover: null, cover_image_id: 9494 }),
+      db
+    );
+    expect(queries[0]!.sql).toMatch(
+      /WHEN\s+galleries\.cover_image_id\s+IS\s+NOT\s+DISTINCT\s+FROM\s+EXCLUDED\.cover_image_id\s+THEN\s+COALESCE\(EXCLUDED\.cover_width,\s*galleries\.cover_width\)\s+ELSE\s+EXCLUDED\.cover_width/i
+    );
+    expect(metaGuardSql).toMatch(/EXISTS\s*\([\s\S]*unnest\(EXCLUDED\.tags\)[\s\S]*NOT\s+EXISTS/i);
   });
 });

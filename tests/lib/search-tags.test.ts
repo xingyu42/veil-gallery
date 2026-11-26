@@ -56,6 +56,7 @@ describe("ensureSearchSchema (tags)", () => {
 
     const allSql = queries.map((q) => q.sql).join("\n");
     expect(allSql).toMatch(/CREATE\s+TABLE\s+IF\s+NOT\s+EXISTS\s+tags/i);
+    expect(allSql).toMatch(/pg_catalog\.to_regclass\('galleries'\)/i);
     expect(allSql).toMatch(/series_number::pdb\.chinese_compatible/i);
     expect(allSql).toMatch(/tags_gallery_count_idx/i);
     expect(allSql).toMatch(/tags_name_trgm_idx/i);

@@ -34,9 +34,9 @@ export default async function GalleriesPage({ searchParams }: Props) {
   let categoryDegraded = false;
   let usingIndex = false;
 
-  const db = getDb();
-  if (db) {
-    try {
+  try {
+    const db = getDb();
+    if (db) {
       const cached = await withSearchCache(
         ["galleries-ssr", category],
         300,
@@ -61,12 +61,12 @@ export default async function GalleriesPage({ searchParams }: Props) {
         categories = cached.indexCategories;
         usingIndex = true;
       }
-    } catch (e) {
-      console.warn(
-        "[galleries/page] Neon index unavailable, handling fallback:",
-        sanitizeDbErrorMessage(e)
-      );
     }
+  } catch (e) {
+    console.warn(
+      "[galleries/page] Neon index unavailable, handling fallback:",
+      sanitizeDbErrorMessage(e)
+    );
   }
 
   if (!usingIndex) {

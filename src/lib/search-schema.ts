@@ -138,7 +138,14 @@ export async function ensureSearchSchema(
     await db.query(`CREATE EXTENSION IF NOT EXISTS pg_search`);
     const existingBm25 = await db
       .query(
-        `SELECT pg_get_indexdef('galleries_bm25_idx'::regclass) AS def`,
+        `SELECT n.nspname AS schema_name,
+                pg_catalog.pg_get_indexdef(i.oid) AS def
+         FROM pg_catalog.pg_class t
+         JOIN pg_catalog.pg_namespace n ON n.oid = t.relnamespace
+         JOIN pg_catalog.pg_index ix ON ix.indrelid = t.oid
+         JOIN pg_catalog.pg_class i ON i.oid = ix.indexrelid
+         WHERE t.oid = pg_catalog.to_regclass('galleries')
+           AND i.relname = 'galleries_bm25_idx'`,
         []
       )
       .catch(() => []);
@@ -147,7 +154,12 @@ export async function ensureSearchSchema(
       typeof existingBm25[0]?.def === "string" &&
       !/series_number/i.test(existingBm25[0].def)
     ) {
-      await db.query(`DROP INDEX IF EXISTS galleries_bm25_idx`);
+      const schemaName =
+        typeof existingBm25[0]?.schema_name === "string"
+          ? existingBm25[0].schema_name
+          : "public";
+      const escapedSchema = `"${schemaName.replaceAll('"', '""')}"`;
+      await db.query(`DROP INDEX IF EXISTS ${escapedSchema}.galleries_bm25_idx`);
     }
     await db.query(CREATE_BM25_INDEX_SQL);
     await db.query(CREATE_TAGS_BM25_INDEX_SQL);

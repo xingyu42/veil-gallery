@@ -45,24 +45,24 @@ export default async function TagsPage({ searchParams }: Props) {
   let initialData: SearchTagsResult | null = null;
   let initialError: string | null = null;
 
-  const db = getDb();
-  if (!db) {
-    initialError = TAGS_UNAVAILABLE_MESSAGE;
-  } else {
-    try {
+  try {
+    const db = getDb();
+    if (!db) {
+      initialError = TAGS_UNAVAILABLE_MESSAGE;
+    } else {
       initialData = await loadCachedTagPage(db, "tags-ssr", {
         q,
         sort,
         limit: PAGE_SIZE,
         offset,
       });
-    } catch (error) {
-      console.error(
-        "[tags/page] Initial query failed:",
-        sanitizeDbErrorMessage(error)
-      );
-      initialError = TAGS_UNAVAILABLE_MESSAGE;
     }
+  } catch (error) {
+    console.error(
+      "[tags/page] Initial query failed:",
+      sanitizeDbErrorMessage(error)
+    );
+    initialError = TAGS_UNAVAILABLE_MESSAGE;
   }
 
   return (

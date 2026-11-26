@@ -37,7 +37,17 @@ export async function GET(req: NextRequest) {
   const includeCategories = searchParams.get("include_categories") === "1";
   const clientSource = parseCursorSource(searchParams.get("source"));
 
-  const db = getDb();
+  let db = null;
+  let dbInitFailed = false;
+  try {
+    db = getDb();
+  } catch (error) {
+    dbInitFailed = true;
+    console.warn(
+      "[api/galleries] Neon index unavailable, handling fallback:",
+      sanitizeDbErrorMessage(error)
+    );
+  }
   if (db) {
     const switchedFromUpstream = clientSource === "upstream";
     const indexOffset =
@@ -79,6 +89,8 @@ export async function GET(req: NextRequest) {
         sanitizeDbErrorMessage(error)
       );
     }
+  } else if (dbInitFailed) {
+    // Fall through cleanly to upstream/degraded handling below.
   }
 
   if (category) {

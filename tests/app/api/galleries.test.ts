@@ -329,4 +329,48 @@ describe("GET /api/galleries", () => {
     expect(body.items[0].id).toBe(950);
     expect(mocks.getGalleries).toHaveBeenCalledWith(12, 80000);
   });
+
+  it("degrades gracefully when getDb() throws synchronously on malformed connection URL", async () => {
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+    mocks.getDb.mockImplementation(() => {
+      throw new Error("Invalid DATABASE_URL");
+    });
+    mocks.resolveGalleryBoundary.mockResolvedValue({
+      status: "ready",
+      offset: 80000,
+      total: 100000,
+      denseCount: 20000,
+      checkedAt: Date.now(),
+      source: "binary",
+    });
+    mocks.getGalleries.mockResolvedValue(
+      makeUpstreamPage([
+        {
+          id: 951,
+          title: "Upstream On Init Throw",
+          series_number: null,
+          category: "Cosplay",
+          image_count: 10,
+          uploaded_images: 10,
+          status: "ready",
+          updated_at: "2026-10-05T00:00:00.000Z",
+          cover: {
+            image_id: 9510,
+            width: 800,
+            height: 1200,
+            orientation: "portrait",
+          },
+        },
+      ])
+    );
+
+    const unfilteredRes = await GET(makeRequest("limit=12"));
+    expect(unfilteredRes.status).toBe(200);
+    expect((await unfilteredRes.json()).source).toBe("upstream");
+
+    const categoryRes = await GET(makeRequest("category=Cosplay"));
+    expect(categoryRes.status).toBe(503);
+    expect(warnSpy).toHaveBeenCalled();
+    warnSpy.mockRestore();
+  });
 });

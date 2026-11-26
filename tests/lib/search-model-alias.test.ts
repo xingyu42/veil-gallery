@@ -438,5 +438,30 @@ describe("searchGalleries Model Alias Expansion", () => {
     expect(t2sAliasTier.params).toContain("% li li sha %");
     expect(t2sAliasTier.params).not.toContain("%li%");
     expect(t2sAliasTier.params).toContain("%泳装%");
+
+    // P2: pg_search Model Alias Expansion remainingTokens also matches series_number
+    const pgAliasExecuted: Array<{ sql: string; params: unknown[] }> = [];
+    await searchGalleries(
+      {
+        async query(sql: string, params: unknown[] = []): Promise<DbRow[]> {
+          pgAliasExecuted.push({ sql, params });
+          if (/FROM\s+sync_state/i.test(sql)) {
+            return [{ value: { pg_search: true, pg_trgm: true } }];
+          }
+          if (/GROUP\s+BY\s+model_name/i.test(sql)) {
+            return [{ model_name: "Li Li Sha", alias_count: 2 }];
+          }
+          if (/FROM\s+galleries/i.test(sql)) {
+            return [makeRow(503, { series_number: "Vol.447", total_count: 1 })];
+          }
+          return [];
+        },
+      },
+      { q: "李丽莎 447", sort: "relevance", limit: 12, offset: 0 }
+    );
+    const pgAliasTier = pgAliasExecuted.find(
+      (e) => /FROM\s+galleries/i.test(e.sql) && /AND\s+NOT\s*\(/i.test(e.sql)
+    )!;
+    expect(pgAliasTier.sql).toMatch(/OR\s+series_number\s+&&&\s+\$\d+::pdb\.boost\(0\.1\)/i);
   });
 });

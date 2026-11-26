@@ -522,6 +522,7 @@ function buildPgSearchAliasMatch(
       const remRef = `$${params.length}`;
       return `(
         search_title &&& ${remRef}::pdb.boost(0.1)
+        OR series_number &&& ${remRef}::pdb.boost(0.1)
         OR search_tags &&& ${remRef}::pdb.boost(0.08)
         OR model_name &&& ${remRef}::pdb.boost(0.05)
         OR model_name_cn &&& ${remRef}::pdb.boost(0.05)

@@ -45,15 +45,14 @@ export async function GET(req: NextRequest) {
   }
   const { limit, offset } = paging;
 
-  const db = getDb();
-  if (!db) {
-    return NextResponse.json(
-      { error: TAGS_UNAVAILABLE, message: TAGS_UNAVAILABLE_MESSAGE },
-      { status: 503, headers: { "Cache-Control": "no-store" } }
-    );
-  }
-
   try {
+    const db = getDb();
+    if (!db) {
+      return NextResponse.json(
+        { error: TAGS_UNAVAILABLE, message: TAGS_UNAVAILABLE_MESSAGE },
+        { status: 503, headers: { "Cache-Control": "no-store" } }
+      );
+    }
     const data = await loadCachedTagPage(db, "tags-api", {
       q,
       sort,

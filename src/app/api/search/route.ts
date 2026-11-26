@@ -48,15 +48,14 @@ export async function GET(req: NextRequest) {
   }
   const { limit, offset } = paging;
 
-  const db = getDb();
-  if (!db) {
-    return NextResponse.json(
-      { error: SEARCH_UNAVAILABLE, message: SEARCH_UNAVAILABLE_MESSAGE },
-      { status: 503, headers: { "Cache-Control": "no-store" } }
-    );
-  }
-
   try {
+    const db = getDb();
+    if (!db) {
+      return NextResponse.json(
+        { error: SEARCH_UNAVAILABLE, message: SEARCH_UNAVAILABLE_MESSAGE },
+        { status: 503, headers: { "Cache-Control": "no-store" } }
+      );
+    }
     const trimmedQ = q.trim();
     const includeMetaParam = searchParams.get("include_meta");
     const includeMeta =

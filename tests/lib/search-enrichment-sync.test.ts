@@ -141,7 +141,11 @@ describe("syncGalleryEnrichment", () => {
     expect(sampleParams).toContain("Hoshilily");
     expect(sampleParams).toContain("星之迟迟");
     const tagsParam = sampleParams!.find((p) => Array.isArray(p)) as string[];
-    expect(tagsParam).toEqual(["丝袜", "白丝"]);
+    expect(tagsParam).toEqual([
+      "[XingYan星颜社] Vol.1100 Coser@星之迟迟Hoshilily (70P – 1V)",
+      "丝袜",
+      "白丝",
+    ]);
 
     // Also respects a lower configured cap
     const lowerRun = await syncGalleryEnrichment(db, {

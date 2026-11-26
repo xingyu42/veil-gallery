@@ -59,11 +59,11 @@ export default async function SearchPage({ searchParams }: Props) {
   let categories: CategoryItem[] = [];
   let initialError: string | null = null;
 
-  const db = getDb();
-  if (!db) {
-    initialError = SEARCH_UNAVAILABLE_MESSAGE;
-  } else {
-    try {
+  try {
+    const db = getDb();
+    if (!db) {
+      initialError = SEARCH_UNAVAILABLE_MESSAGE;
+    } else {
       const cacheKey = [
         "search-ssr",
         q,
@@ -99,14 +99,14 @@ export default async function SearchPage({ searchParams }: Props) {
       });
       initialData = payload.initialData;
       categories = payload.categories;
-    } catch (error) {
+    }
+  } catch (error) {
       console.error(
         "[search/page] Initial query failed:",
         sanitizeDbErrorMessage(error)
       );
       initialError = SEARCH_UNAVAILABLE_MESSAGE;
     }
-  }
 
   return (
     <div className="mx-auto max-w-7xl px-4 py-8 sm:px-6 sm:py-12">

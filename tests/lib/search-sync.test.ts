@@ -1568,5 +1568,220 @@ describe("syncGalleries", () => {
     );
     expect(dense0Synced).toContain(110);
     expect(dense0Synced).toContain(109);
+
+    // 17. Round 13 regressions:
+    // - readCursor preserves headMaxId so unchanged 800-hole prefix uses O(1) requests
+    // - incremental headScan saves phase="head" checkpoint & resumes cleanly
+    // - incremental resume captures items (107, 106) prepended while paused
+    // - incremental boundary deletion probe preserves old denseBoundaryId=200 on 429
+    const steady800Dataset: GalleryListItem[] = [
+      ...Array.from({ length: 800 }, (_, idx) =>
+        makeGallery(1000 - idx, { uploaded_images: 0, cover: null })
+      ),
+      ...Array.from({ length: 200 }, (_, idx) => makeGallery(200 - idx)),
+    ];
+    const { db: steadyDb } = createFakeDb({
+      total: 1000,
+      denseCount: 200,
+      startOffset: 800,
+      maxSyncedId: 200,
+      denseBoundaryId: 200,
+      headMaxId: 1000,
+    });
+    const steadyFetch = vi.fn(async (path: string) => {
+      const url = new URL(path, "https://veil.ortlinde.com");
+      const limit = Number(url.searchParams.get("limit") ?? "100");
+      const offset = Number(url.searchParams.get("offset") ?? "0");
+      return {
+        items: steady800Dataset.slice(offset, offset + limit),
+        total: steady800Dataset.length,
+        offset,
+        limit,
+      };
+    });
+    const steadyRes = await syncGalleries(steadyDb, {
+      mode: "incremental",
+      batchSize: 100,
+      minDelayMs: 0,
+      fetchJson: steadyFetch,
+    });
+    expect(steadyRes.stoppedEarly).toBe(false);
+    // Unchanged headMaxId=1000 MUST NOT re-scan the 800-hole prefix (bounded logarithmic locate + tail scan)!
+    expect(steadyFetch.mock.calls.length).toBeLessThanOrEqual(12);
+    expect(
+      steadyFetch.mock.calls.some(([p]) => String(p).includes("offset=0&limit=100"))
+    ).toBe(false);
+
+    // Incremental head scan time_budget checkpoint & resume + prepends during main pause
+    const headCkptDataset: GalleryListItem[] = [
+      makeGallery(107),
+      makeGallery(106),
+      ...Array.from({ length: 4 }, (_, idx) =>
+        makeGallery(105 - idx, { uploaded_images: 0, cover: null })
+      ),
+      ...Array.from({ length: 4 }, (_, idx) => makeGallery(101 - idx)),
+    ];
+    const { db: hcDb, cursorStore: hcStore } = createFakeDb({
+      total: 8,
+      denseCount: 4,
+      startOffset: 4,
+      maxSyncedId: 100,
+      denseBoundaryId: 101,
+      headMaxId: 105,
+    });
+    const hcFetch = vi.fn(async (path: string) => {
+      const url = new URL(path, "https://veil.ortlinde.com");
+      const limit = Number(url.searchParams.get("limit") ?? "2");
+      const offset = Number(url.searchParams.get("offset") ?? "0");
+      return {
+        items: headCkptDataset.slice(offset, offset + limit),
+        total: headCkptDataset.length,
+        offset,
+        limit,
+      };
+    });
+    let hcClock = 0;
+    const hcRun1 = await syncGalleries(hcDb, {
+      mode: "incremental",
+      batchSize: 1,
+      minDelayMs: 0,
+      maxDurationMs: 25,
+      now: () => {
+        hcClock += 10;
+        return hcClock;
+      },
+      fetchJson: hcFetch,
+    });
+    expect(hcRun1.stoppedEarly).toBe(true);
+    expect(hcRun1.stoppedReason).toBe("time_budget");
+    const hcSaved = hcStore.get("galleries_cursor") as {
+      headMaxId?: number;
+      checkpoint?: { phase?: string; headScanOffset?: number };
+    };
+    expect(hcSaved.headMaxId).toBe(105);
+    expect(hcSaved.checkpoint?.phase).toBe("head");
+
+    const hcRun2 = await syncGalleries(hcDb, {
+      mode: "incremental",
+      batchSize: 1,
+      minDelayMs: 0,
+      fetchJson: hcFetch,
+    });
+    expect(hcRun2.stoppedEarly).toBe(false);
+    expect(
+      (hcStore.get("galleries_cursor") as { headMaxId?: number }).headMaxId
+    ).toBe(107);
+
+    // Incremental main pause + prepends (107, 106) while paused
+    const pauseIncDataset: GalleryListItem[] = [
+      makeGallery(105, { uploaded_images: 0, cover: null }),
+      makeGallery(104),
+      makeGallery(103),
+      makeGallery(102),
+    ];
+    const pauseIncSynced: number[] = [];
+    const { db: piBaseDb, cursorStore: piStore } = createFakeDb({
+      total: 4,
+      denseCount: 3,
+      startOffset: 1,
+      maxSyncedId: 102,
+      denseBoundaryId: 102,
+      headMaxId: 105,
+    });
+    const origPiQuery = piBaseDb.query.bind(piBaseDb);
+    const piDb: DbClient = {
+      async query(sql: string, params: unknown[] = []) {
+        if (/INSERT\s+INTO\s+galleries/i.test(sql)) {
+          pauseIncSynced.push(...((params[0] as number[]) ?? []));
+        }
+        return origPiQuery(sql, params);
+      },
+    };
+    const piRun1 = await syncGalleries(piDb, {
+      mode: "incremental",
+      batchSize: 1,
+      minDelayMs: 0,
+      fetchJson: vi.fn(async (path: string) => {
+        const url = new URL(path, "https://veil.ortlinde.com");
+        const limit = Number(url.searchParams.get("limit") ?? "1");
+        const offset = Number(url.searchParams.get("offset") ?? "0");
+        if (offset === 2) throw new Error("RATE_LIMIT");
+        return {
+          items: pauseIncDataset.slice(offset, offset + limit),
+          total: pauseIncDataset.length,
+          offset,
+          limit,
+        };
+      }),
+    });
+    expect(piRun1.stoppedEarly).toBe(true);
+    pauseIncDataset.unshift(makeGallery(107), makeGallery(106));
+    const piRun2 = await syncGalleries(piDb, {
+      mode: "incremental",
+      batchSize: 2,
+      minDelayMs: 0,
+      fetchJson: vi.fn(async (path: string) => {
+        const url = new URL(path, "https://veil.ortlinde.com");
+        const limit = Number(url.searchParams.get("limit") ?? "2");
+        const offset = Number(url.searchParams.get("offset") ?? "0");
+        return {
+          items: pauseIncDataset.slice(offset, offset + limit),
+          total: pauseIncDataset.length,
+          offset,
+          limit,
+        };
+      }),
+    });
+    expect(piRun2.stoppedEarly).toBe(false);
+    expect(pauseIncSynced).toContain(107);
+    expect(pauseIncSynced).toContain(106);
+    expect(
+      (piStore.get("galleries_cursor") as { headMaxId?: number }).headMaxId
+    ).toBe(107);
+
+    // Bridge probe 429 must retain denseBoundaryId=200 until reconciled
+    const bridgeErrDataset: GalleryListItem[] = [
+      makeGallery(205, { uploaded_images: 0, cover: null }),
+      makeGallery(204, { uploaded_images: 0, cover: null }),
+      makeGallery(203, { uploaded_images: 0, cover: null }),
+      makeGallery(202, { uploaded_images: 0, cover: null }),
+      makeGallery(201, { uploaded_images: 0, cover: null }),
+      ...Array.from({ length: 5 }, (_, idx) => makeGallery(199 - idx)),
+    ];
+    const { db: beDb, cursorStore: beStore } = createFakeDb({
+      total: 11,
+      denseCount: 6,
+      startOffset: 5,
+      maxSyncedId: 200,
+      denseBoundaryId: 200,
+      headMaxId: 205,
+    });
+    const beFetch = vi.fn(async (path: string) => {
+      const url = new URL(path, "https://veil.ortlinde.com");
+      const limit = Number(url.searchParams.get("limit") ?? "4");
+      const offset = Number(url.searchParams.get("offset") ?? "0");
+      // Fail backward bridge window [1, 5) at offset=1 with RATE_LIMIT
+      if (offset === 1 && limit === 4) {
+        throw new Error("RATE_LIMIT");
+      }
+      return {
+        items: bridgeErrDataset.slice(offset, offset + limit),
+        total: bridgeErrDataset.length,
+        offset,
+        limit,
+      };
+    });
+    const beRes = await syncGalleries(beDb, {
+      mode: "incremental",
+      batchSize: 4,
+      minDelayMs: 0,
+      fetchJson: beFetch,
+    });
+    expect(beRes.stoppedEarly).toBe(true);
+    expect(beRes.stoppedReason).toBe("rate_limit");
+    expect(
+      (beStore.get("galleries_cursor") as { denseBoundaryId?: number })
+        .denseBoundaryId
+    ).toBe(200);
   });
 });

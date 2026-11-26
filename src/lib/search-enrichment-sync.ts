@@ -168,6 +168,7 @@ export async function syncGalleryEnrichment(
 
     const saved = await upsertGalleryEnrichmentFromDetail(detail, db, {
       throwOnDbError: true,
+      expectedUpdatedAt: updatedAt,
     });
     if (saved) {
       enrichedCount += 1;
