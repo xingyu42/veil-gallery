@@ -10,7 +10,10 @@ import {
   CATEGORY_FILTER_UNAVAILABLE_MESSAGE,
   getSearchCategories,
 } from "@/lib/search-categories";
-import { isGalleryIndexReady, searchGalleries } from "@/lib/search-galleries";
+import {
+  isGalleryIndexReady,
+  loadCachedGallerySearch,
+} from "@/lib/search-galleries";
 import { firstQueryParam } from "@/lib/search-sql";
 import { resolveGalleryBoundaryOffset } from "@/lib/start-offset";
 import type { CategoryItem, GalleryListItem, Paginated } from "@/lib/types";
@@ -37,28 +40,24 @@ export default async function GalleriesPage({ searchParams }: Props) {
   try {
     const db = getDb();
     if (db) {
-      const cached = await withSearchCache(
-        ["galleries-ssr", category],
-        300,
-        async () => {
-          const [indexPage, indexCategories, baselineReady] = await Promise.all([
-            searchGalleries(db, {
-              category: category || undefined,
-              sort: "latest",
-              limit: 12,
-              offset: 0,
-            }),
-            getSearchCategories(db),
-            isGalleryIndexReady(db),
-          ]);
-          const ready =
-            baselineReady || (Boolean(category) && indexPage.total > 0);
-          return { indexPage, indexCategories, ready };
-        }
-      );
-      if (cached.ready) {
-        data = { ...cached.indexPage, source: "index" };
-        categories = cached.indexCategories;
+      const [indexPage, indexCategories, baselineReady] = await Promise.all([
+        loadCachedGallerySearch(db, "galleries-ssr", {
+          category: category || undefined,
+          sort: "latest",
+          limit: 12,
+          offset: 0,
+        }),
+        withSearchCache(["search-categories"], 300, () =>
+          getSearchCategories(db)
+        ),
+        withSearchCache(["gallery-index-ready"], 300, () =>
+          isGalleryIndexReady(db)
+        ),
+      ]);
+      const ready = baselineReady || (Boolean(category) && indexPage.total > 0);
+      if (ready) {
+        data = { ...indexPage, source: "index" };
+        categories = indexCategories;
         usingIndex = true;
       }
     }

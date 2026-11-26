@@ -23,7 +23,7 @@ export function parseIntArg(
 /** Load local `.env` files and return a configured Postgres `DbClient`, or exit(1). */
 export function requireDb(logPrefix: string): DbClient {
   loadLocalEnv();
-  const db = getDb();
+  const db = getDb({ timeoutMs: null });
   if (!db) {
     console.error(
       `[${logPrefix}] Missing DATABASE_URL (or POSTGRES_URL) environment variable.`

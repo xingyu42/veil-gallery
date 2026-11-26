@@ -440,7 +440,19 @@ describe("search-enrichment", () => {
     await updateExistingEnrichmentFromDetail(makeDetail({ id: 92 }), db);
     expect(queries).toHaveLength(1);
     expect(queries[0]!.sql).toMatch(
-      /enriched_at\s*=\s*CASE\s+WHEN\s+updated_at\s+IS\s+NULL\s+OR\s+\$11::timestamptz\s+IS\s+NULL\s+OR\s+\$11::timestamptz\s*>=\s*updated_at\s+THEN\s+NOW\(\)\s+ELSE\s+enriched_at\s+END/i
+      /enriched_at\s*=\s*CASE\s+WHEN\s+\(\$11::timestamptz\s+IS\s+NOT\s+NULL\s+AND\s+\(updated_at\s+IS\s+NULL\s+OR\s+\$11::timestamptz\s*>=\s*updated_at\)\)\s+THEN\s+NOW\(\)\s+WHEN\s+enriched_at\s+IS\s+NULL\s+THEN\s+NOW\(\)\s+ELSE\s+enriched_at\s+END/i
+    );
+
+    // P2: Versionless (updated_at: undefined) partial detail must NOT overwrite already-enriched fields
+    queries.length = 0;
+    await updateExistingEnrichmentFromDetail(
+      makeDetail({ id: 920, updated_at: undefined }),
+      db
+    );
+    expect(queries).toHaveLength(1);
+    expect(queries[0]!.params[10]).toBeNull();
+    expect(queries[0]!.sql).toMatch(
+      /tags\s*=\s*CASE\s+WHEN\s+\(enriched_at\s+IS\s+NULL\s+OR\s+\(\$11::timestamptz\s+IS\s+NOT\s+NULL/i
     );
 
     // Detail omitting updated_at must NOT stamp fake NOW() as updated_at or advance/revive display state

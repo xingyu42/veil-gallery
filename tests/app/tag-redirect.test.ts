@@ -1,52 +1,49 @@
+import { NextRequest } from "next/server";
 import { describe, expect, it } from "vitest";
-import TagPage from "@/app/tag/[name]/page";
+import { GET } from "@/app/tag/[name]/route";
 
 async function captureRedirect(name: string): Promise<{
-  message: string;
-  digest: string;
+  status: number;
+  location: string | null;
 }> {
-  try {
-    await TagPage({ params: Promise.resolve({ name }) });
-  } catch (error) {
-    if (error instanceof Error && "digest" in error) {
-      return {
-        message: error.message,
-        digest: String((error as { digest: unknown }).digest),
-      };
-    }
-    throw error;
-  }
-  throw new Error(`Expected TagPage(${JSON.stringify(name)}) to redirect`);
+  const req = new NextRequest(`http://localhost:3000/tag/${name}`);
+  const res = await GET(req, { params: Promise.resolve({ name }) });
+  return {
+    status: res.status,
+    location: res.headers.get("location"),
+  };
 }
 
 describe("/tag/[name] permanent redirect", () => {
-  it("returns a 308 permanentRedirect to /search?tag=<encodedName> for encoded CJK tags", async () => {
+  it("returns a real HTTP 308 response with Location to /search?tag=<encodedName> for encoded CJK tags", async () => {
     const redirect = await captureRedirect(encodeURIComponent("丝袜"));
-    expect(redirect.message).toBe("NEXT_REDIRECT");
-    expect(redirect.digest).toBe("NEXT_REDIRECT;replace;/search?tag=%E4%B8%9D%E8%A2%9C;308;");
+    expect(redirect.status).toBe(308);
+    expect(redirect.location).toBe("/search?tag=%E4%B8%9D%E8%A2%9C");
   });
 
   it("properly URL-encodes special characters and decoded tag names", async () => {
     const rawCoser = await captureRedirect("Coser@星之迟迟");
-    expect(rawCoser.digest).toBe(
-      `NEXT_REDIRECT;replace;/search?tag=${encodeURIComponent("Coser@星之迟迟")};308;`
+    expect(rawCoser.status).toBe(308);
+    expect(rawCoser.location).toBe(
+      `/search?tag=${encodeURIComponent("Coser@星之迟迟")}`
     );
 
     const encodedCoser = await captureRedirect(
       encodeURIComponent("Coser@星之迟迟")
     );
-    expect(encodedCoser.digest).toBe(
-      `NEXT_REDIRECT;replace;/search?tag=${encodeURIComponent("Coser@星之迟迟")};308;`
+    expect(encodedCoser.status).toBe(308);
+    expect(encodedCoser.location).toBe(
+      `/search?tag=${encodeURIComponent("Coser@星之迟迟")}`
     );
   });
 
   it("handles literal percent characters and blank tag names safely", async () => {
     const percentRedirect = await captureRedirect("100%");
-    expect(percentRedirect.digest).toBe(
-      "NEXT_REDIRECT;replace;/search?tag=100%25;308;"
-    );
+    expect(percentRedirect.status).toBe(308);
+    expect(percentRedirect.location).toBe("/search?tag=100%25");
 
     const blankRedirect = await captureRedirect("   ");
-    expect(blankRedirect.digest).toBe("NEXT_REDIRECT;replace;/search;308;");
+    expect(blankRedirect.status).toBe(308);
+    expect(blankRedirect.location).toBe("/search");
   });
 });

@@ -9,8 +9,8 @@ import {
   MAX_MATCHED_CATEGORIES,
 } from "@/lib/search-categories";
 import {
+  loadCachedGallerySearch,
   SEARCH_UNAVAILABLE_MESSAGE,
-  searchGalleries,
   type SearchGalleriesResult,
   type SearchSort,
 } from "@/lib/search-galleries";
@@ -64,41 +64,35 @@ export default async function SearchPage({ searchParams }: Props) {
     if (!db) {
       initialError = SEARCH_UNAVAILABLE_MESSAGE;
     } else {
-      const cacheKey = [
-        "search-ssr",
-        q,
-        category,
-        tags.join("\u0000"),
-        sort,
-      ];
-      const payload = await withSearchCache(cacheKey, 300, async () => {
-        const [galleriesResult, matchedTags, categoryItems] = await Promise.all([
-          searchGalleries(db, {
-            q,
-            category: category || undefined,
-            tags,
-            sort,
-            limit: 12,
-            offset: 0,
-            includeMatchedCategories: false,
-          }),
-          q ? searchMatchedTags(db, q, 12) : Promise.resolve([]),
-          getSearchCategories(db),
-        ]);
-        const matchedCategories = q
-          ? filterMatchedCategories(categoryItems, q, MAX_MATCHED_CATEGORIES)
-          : [];
-        return {
-          initialData: {
-            ...galleriesResult,
-            matched_tags: matchedTags,
-            matched_categories: matchedCategories,
-          },
-          categories: categoryItems,
-        };
-      });
-      initialData = payload.initialData;
-      categories = payload.categories;
+      const trimmedQ = q.trim();
+      const [galleriesResult, matchedTags, categoryItems] = await Promise.all([
+        loadCachedGallerySearch(db, "search-ssr", {
+          q,
+          category: category || undefined,
+          tags,
+          sort,
+          limit: 12,
+          offset: 0,
+          includeMatchedCategories: false,
+        }),
+        trimmedQ
+          ? withSearchCache(["matched-tags", trimmedQ], 300, () =>
+              searchMatchedTags(db, trimmedQ, 12)
+            )
+          : Promise.resolve([]),
+        withSearchCache(["search-categories"], 300, () =>
+          getSearchCategories(db)
+        ),
+      ]);
+      const matchedCategories = trimmedQ
+        ? filterMatchedCategories(categoryItems, trimmedQ, MAX_MATCHED_CATEGORIES)
+        : [];
+      initialData = {
+        ...galleriesResult,
+        matched_tags: matchedTags,
+        matched_categories: matchedCategories,
+      };
+      categories = categoryItems;
     }
   } catch (error) {
       console.error(

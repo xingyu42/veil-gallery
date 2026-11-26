@@ -463,5 +463,33 @@ describe("searchGalleries Model Alias Expansion", () => {
       (e) => /FROM\s+galleries/i.test(e.sql) && /AND\s+NOT\s*\(/i.test(e.sql)
     )!;
     expect(pgAliasTier.sql).toMatch(/OR\s+series_number\s+&&&\s+\$\d+::pdb\.boost\(0\.1\)/i);
+
+    // P2: fallback mode partial Chinese model + series_number ("李丽 447") includes substring ILIKE in alias lookup
+    const partialExecuted: Array<{ sql: string; params: unknown[] }> = [];
+    const partialRes = await searchGalleries(
+      {
+        async query(sql: string, params: unknown[] = []): Promise<DbRow[]> {
+          partialExecuted.push({ sql, params });
+          if (/FROM\s+sync_state/i.test(sql)) {
+            return [{ value: { pg_search: false, pg_trgm: true } }];
+          }
+          if (/GROUP\s+BY\s+model_name/i.test(sql)) {
+            return [{ model_name: "Li Li Sha", sample_cn: "李丽莎", matched_tokens: ["李丽"], alias_count: 3 }];
+          }
+          if (/FROM\s+galleries/i.test(sql) && !/AND\s+NOT\s*\(/i.test(sql)) {
+            return [];
+          }
+          if (/FROM\s+galleries/i.test(sql) && /AND\s+NOT\s*\(/i.test(sql) && !/word_similarity/i.test(sql)) {
+            return [makeRow(504, { title: "XingYan Li Li Sha Vol.447", total_count: 1 })];
+          }
+          return [];
+        },
+      },
+      { q: "李丽 447", sort: "relevance", limit: 12, offset: 0 }
+    );
+    expect(partialRes.items.map((i) => i.id)).toEqual([504]);
+    const partialAliasLookup = partialExecuted.find((e) => /GROUP\s+BY\s+model_name/i.test(e.sql))!;
+    expect(partialAliasLookup.sql).toMatch(/model_name_cn\s+ILIKE\s+\$\d+\s+ESCAPE/i);
+    expect(partialAliasLookup.params).toContain("%李丽%");
   });
 });

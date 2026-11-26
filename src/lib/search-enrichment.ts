@@ -711,53 +711,60 @@ export async function updateExistingEnrichmentFromDetail(
   const searchTags = normalizeSearchTags(cleanedSearchTags, searchTitle ?? "");
   const updatedAt = gallery.updated_at?.trim() || null;
 
+  // Never let versionless (updated_at IS NULL) partial details overwrite already-enriched metadata
+  const isDetailFresherOrEqual =
+    "($11::timestamptz IS NOT NULL AND (updated_at IS NULL OR $11::timestamptz >= updated_at))";
+  const canOverwriteEnrichmentFields = `(enriched_at IS NULL OR ${isDetailFresherOrEqual})`;
+
   const updatedRows = await db.query(
     `UPDATE galleries
      SET title = CASE
-           WHEN $2::text IS NOT NULL AND ($11::timestamptz IS NULL OR $11::timestamptz >= updated_at) THEN $2
-           ELSE title
+           WHEN $2::text IS NOT NULL AND ${isDetailFresherOrEqual} THEN $2
+           ELSE COALESCE(NULLIF(title, ''), $2)
          END,
          search_title = CASE
-           WHEN $3::text IS NOT NULL AND ($11::timestamptz IS NULL OR $11::timestamptz >= updated_at) THEN $3
+           WHEN $3::text IS NOT NULL AND ${isDetailFresherOrEqual} THEN $3
+           WHEN NULLIF(title, '') IS NULL AND NULLIF($2::text, '') IS NOT NULL THEN $3
            ELSE search_title
          END,
          search_tags = CASE
-           WHEN enriched_at IS NULL OR $11::timestamptz IS NULL OR $11::timestamptz >= updated_at THEN $4
+           WHEN ${canOverwriteEnrichmentFields} THEN $4
            ELSE search_tags
          END,
          tags = CASE
-           WHEN enriched_at IS NULL OR $11::timestamptz IS NULL OR $11::timestamptz >= updated_at THEN $5::text[]
+           WHEN ${canOverwriteEnrichmentFields} THEN $5::text[]
            ELSE tags
          END,
          series_number = CASE
-           WHEN $11::timestamptz IS NULL OR $11::timestamptz >= updated_at THEN COALESCE($6, series_number)
+           WHEN ${isDetailFresherOrEqual} THEN COALESCE($6, series_number)
            ELSE COALESCE(series_number, $6)
          END,
          category = CASE
-           WHEN $11::timestamptz IS NULL OR $11::timestamptz >= updated_at THEN COALESCE($7, category)
+           WHEN ${isDetailFresherOrEqual} THEN COALESCE($7, category)
            ELSE COALESCE(category, $7)
          END,
          model_name = CASE
-           WHEN $12::boolean AND ($11::timestamptz IS NULL OR $11::timestamptz >= updated_at) THEN $8
-           WHEN $11::timestamptz IS NULL OR $11::timestamptz >= updated_at THEN COALESCE($8, model_name)
+           WHEN $12::boolean AND ${isDetailFresherOrEqual} THEN $8
            WHEN enriched_at IS NULL THEN COALESCE($8, model_name)
+           WHEN NOT $12::boolean THEN COALESCE(model_name, $8)
            ELSE model_name
          END,
          model_name_cn = CASE
-           WHEN $13::boolean AND ($11::timestamptz IS NULL OR $11::timestamptz >= updated_at) THEN $9
-           WHEN $11::timestamptz IS NULL OR $11::timestamptz >= updated_at THEN COALESCE($9, model_name_cn)
+           WHEN $13::boolean AND ${isDetailFresherOrEqual} THEN $9
            WHEN enriched_at IS NULL THEN COALESCE($9, model_name_cn)
+           WHEN NOT $13::boolean THEN COALESCE(model_name_cn, $9)
            ELSE model_name_cn
          END,
          release_time = CASE
-           WHEN $14::boolean AND ($11::timestamptz IS NULL OR $11::timestamptz >= updated_at) THEN $10::timestamptz
-           WHEN $11::timestamptz IS NULL OR $11::timestamptz >= updated_at THEN COALESCE($10::timestamptz, release_time)
+           WHEN $14::boolean AND ${isDetailFresherOrEqual} THEN $10::timestamptz
            WHEN enriched_at IS NULL THEN COALESCE($10::timestamptz, release_time)
+           WHEN NOT $14::boolean THEN COALESCE(release_time, $10::timestamptz)
            ELSE release_time
          END,
          updated_at = COALESCE(GREATEST(updated_at, $11::timestamptz), updated_at),
          enriched_at = CASE
-           WHEN updated_at IS NULL OR $11::timestamptz IS NULL OR $11::timestamptz >= updated_at THEN NOW()
+           WHEN ${isDetailFresherOrEqual} THEN NOW()
+           WHEN enriched_at IS NULL THEN NOW()
            ELSE enriched_at
          END,
          synced_at = NOW()

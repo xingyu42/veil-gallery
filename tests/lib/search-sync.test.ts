@@ -1783,5 +1783,135 @@ describe("syncGalleries", () => {
       (beStore.get("galleries_cursor") as { denseBoundaryId?: number })
         .denseBoundaryId
     ).toBe(200);
+
+    // 18. Round 14 P1 regressions:
+    // - P1 #1: incremental head prepend ([0, 1]) MUST NOT bridge-delete live galleries [51..200] between head (201) and dense tail (50)
+    const liveGapDataset: GalleryListItem[] = [
+      ...Array.from({ length: 150 }, (_, idx) =>
+        makeGallery(200 - idx, {
+          uploaded_images: idx === 40 ? 20 : 0, // id=160 is a live displayable prefix gallery!
+          cover:
+            idx === 40
+              ? { image_id: 1600, width: 800, height: 1200, orientation: "portrait" }
+              : null,
+        })
+      ),
+      ...Array.from({ length: 50 }, (_, idx) => makeGallery(50 - idx)),
+    ];
+    let liveGapPrepended = false;
+    const liveGapDeletedRanges: Array<{ min: number; max: number; seen: number[] }> = [];
+    const { db: lgBaseDb } = createFakeDb({
+      total: 200,
+      denseCount: 50,
+      startOffset: 150,
+      maxSyncedId: 50,
+      denseBoundaryId: 50,
+      headMaxId: 200,
+    });
+    const origLgQuery = lgBaseDb.query.bind(lgBaseDb);
+    const lgRes = await syncGalleries(
+      {
+        async query(sql: string, params: unknown[] = []) {
+          if (/UPDATE\s+galleries\s+AS\s+g[\s\S]*status\s*=\s*'deleted'/i.test(sql)) {
+            liveGapDeletedRanges.push({
+              min: Number(params[0]),
+              max: Number(params[1]),
+              seen: (params[2] as number[]) ?? [],
+            });
+          }
+          return origLgQuery(sql, params);
+        },
+      },
+      {
+        mode: "incremental",
+        batchSize: 50,
+        minDelayMs: 0,
+        fetchJson: vi.fn(async (path: string) => {
+          const url = new URL(path, "https://veil.ortlinde.com");
+          const limit = Number(url.searchParams.get("limit") ?? "50");
+          const offset = Number(url.searchParams.get("offset") ?? "0");
+          if (!liveGapPrepended && offset >= 150) {
+            liveGapPrepended = true;
+            liveGapDataset.unshift(makeGallery(201));
+          }
+          return {
+            items: liveGapDataset.slice(offset, offset + limit),
+            total: liveGapDataset.length,
+            offset,
+            limit,
+          };
+        }),
+      }
+    );
+    expect(lgRes.stoppedEarly).toBe(false);
+    // Gallery 160 in the unscanned [51..200] prefix must NEVER be covered/deleted by a head prepend bridge!
+    expect(
+      liveGapDeletedRanges.some(
+        (r) => r.min <= 160 && r.max >= 160 && !r.seen.includes(160)
+      )
+    ).toBe(false);
+
+    // - P1 #2: main checkpoint resume with simultaneous +2 head prepends & -2 tail deletions (resumeDelta === 0)
+    // MUST still scan new head [202, 201] down to prior headMaxId=200 before advancing headMaxId.
+    const simDataset: GalleryListItem[] = Array.from({ length: 10 }, (_, idx) =>
+      makeGallery(200 - idx)
+    ); // 200..191 (dense from offset 0)
+    const simSynced: number[] = [];
+    const { db: simBaseDb, cursorStore: simCursor } = createFakeDb();
+    const origSimQuery = simBaseDb.query.bind(simBaseDb);
+    const simDb: DbClient = {
+      async query(sql: string, params: unknown[] = []) {
+        if (/INSERT\s+INTO\s+galleries/i.test(sql)) {
+          simSynced.push(...((params[0] as number[]) ?? []));
+        }
+        return origSimQuery(sql, params);
+      },
+    };
+    const simRun1 = await syncGalleries(simDb, {
+      mode: "full",
+      batchSize: 2,
+      minDelayMs: 0,
+      fetchJson: vi.fn(async (path: string) => {
+        const url = new URL(path, "https://veil.ortlinde.com");
+        const limit = Number(url.searchParams.get("limit") ?? "2");
+        const offset = Number(url.searchParams.get("offset") ?? "0");
+        if (offset === 2 && limit === 2) {
+          throw new Error("RATE_LIMIT");
+        }
+        return {
+          items: simDataset.slice(offset, offset + limit),
+          total: simDataset.length,
+          offset,
+          limit,
+        };
+      }),
+    });
+    expect(simRun1.stoppedEarly).toBe(true);
+    // Pause: +2 at head (202, 201) AND -2 at tail (192, 191) -> total stays 10 (resumeDelta === 0!)
+    simDataset.unshift(makeGallery(202), makeGallery(201));
+    simDataset.splice(-2, 2);
+    simSynced.length = 0;
+    const simRun2 = await syncGalleries(simDb, {
+      mode: "incremental",
+      batchSize: 2,
+      minDelayMs: 0,
+      fetchJson: vi.fn(async (path: string) => {
+        const url = new URL(path, "https://veil.ortlinde.com");
+        const limit = Number(url.searchParams.get("limit") ?? "2");
+        const offset = Number(url.searchParams.get("offset") ?? "0");
+        return {
+          items: simDataset.slice(offset, offset + limit),
+          total: simDataset.length,
+          offset,
+          limit,
+        };
+      }),
+    });
+    expect(simRun2.stoppedEarly).toBe(false);
+    expect(simSynced).toContain(202);
+    expect(simSynced).toContain(201);
+    expect(
+      (simCursor.get("galleries_cursor") as { headMaxId?: number }).headMaxId
+    ).toBe(202);
   });
 });

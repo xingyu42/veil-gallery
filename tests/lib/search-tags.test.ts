@@ -204,13 +204,13 @@ describe("syncTags", () => {
     };
     const { db, queries, cursorStore } = createFakeSyncDb(initialCursor);
 
-    const makePage = (offset: number) => {
-      const count = Math.max(0, Math.min(batchSize, totalTags - offset));
+    const makePage = (offset: number, limit = batchSize) => {
+      const count = Math.max(0, Math.min(limit, totalTags - offset));
       return {
         items: Array.from({ length: count }, (_, i) => makeTag(offset + i + 1)),
         total: totalTags,
         offset,
-        limit: batchSize,
+        limit,
       };
     };
 
@@ -220,12 +220,14 @@ describe("syncTags", () => {
       batchSize,
       minDelayMs: 0,
       fetchJson: vi.fn(async (path: string) => {
-        const offset = Number(new URL(path, "https://veil.ortlinde.com").searchParams.get("offset") ?? "0");
+        const url = new URL(path, "https://veil.ortlinde.com");
+        const offset = Number(url.searchParams.get("offset") ?? "0");
+        const limit = Number(url.searchParams.get("limit") ?? String(batchSize));
         run1Offsets.push(offset);
         if (offset === 200) {
           throw new Error("UPSTREAM_FORBIDDEN");
         }
-        return makePage(offset);
+        return makePage(offset, limit);
       }),
     });
 
@@ -248,61 +250,66 @@ describe("syncTags", () => {
         total: 500,
         pagesFetched: 1,
         upsertedCount: 200,
+        boundaryTagId: 200,
         stoppedReason: "forbidden",
       })
     );
 
-    // Run 2: resumes at offset=200, succeeds on 200, hits network_error at 400
+    // Run 2: verifies boundary at 199, resumes at offset=200, hits network_error at 400
     const run2Offsets: number[] = [];
     const run2 = await syncTags(db, {
       batchSize,
       minDelayMs: 0,
       fetchJson: vi.fn(async (path: string) => {
-        const offset = Number(new URL(path, "https://veil.ortlinde.com").searchParams.get("offset") ?? "0");
+        const url = new URL(path, "https://veil.ortlinde.com");
+        const offset = Number(url.searchParams.get("offset") ?? "0");
+        const limit = Number(url.searchParams.get("limit") ?? String(batchSize));
         run2Offsets.push(offset);
         if (offset === 400) {
           throw new TypeError("fetch failed");
         }
-        return makePage(offset);
+        return makePage(offset, limit);
       }),
     });
 
     expect(run2).toEqual({
       total: 500,
-      pagesFetched: 1,
+      pagesFetched: 2,
       upsertedCount: 200,
       nextOffset: 400,
       stoppedEarly: true,
       stoppedReason: "network_error",
     });
-    expect(run2Offsets).toEqual([200, 400]);
+    expect(run2Offsets).toEqual([199, 200, 400]);
 
-    // Run 3: resumes at offset=400, completes remaining 100 tags, clears checkpoint
+    // Run 3: verifies boundary at 399, resumes at offset=400, completes remaining 100 tags, clears checkpoint
     const run3Offsets: number[] = [];
     const run3 = await syncTags(db, {
       batchSize,
       minDelayMs: 0,
       fetchJson: vi.fn(async (path: string) => {
-        const offset = Number(new URL(path, "https://veil.ortlinde.com").searchParams.get("offset") ?? "0");
+        const url = new URL(path, "https://veil.ortlinde.com");
+        const offset = Number(url.searchParams.get("offset") ?? "0");
+        const limit = Number(url.searchParams.get("limit") ?? String(batchSize));
         run3Offsets.push(offset);
-        return makePage(offset);
+        return makePage(offset, limit);
       }),
     });
 
     expect(run3).toEqual({
       total: 500,
-      pagesFetched: 1,
+      pagesFetched: 2,
       upsertedCount: 100,
       nextOffset: 500,
       stoppedEarly: false,
       stoppedReason: null,
     });
-    expect(run3Offsets).toEqual([400]);
+    expect(run3Offsets).toEqual([399, 400]);
 
     const finalCursor = cursorStore.get("tags_cursor") as Record<string, unknown>;
     expect(finalCursor.checkpoint).toBeNull();
     expect(finalCursor.total).toBe(500);
-    expect(finalCursor.pagesFetched).toBe(3);
+    expect(finalCursor.pagesFetched).toBe(5);
     expect(finalCursor.upsertedCount).toBe(500);
     expect(finalCursor.lastFullSyncAt).not.toBe("2026-10-01T00:00:00.000Z");
     // Resumed checkpoint completion must NOT delete tags from earlier paused pages
@@ -629,5 +636,78 @@ describe("searchTags", () => {
     expect(res.has_next).toBe(true);
     expect(executed[0]!.sql).not.toMatch(/COUNT\(\*\)\s+OVER/i);
     expect(executed.some((q) => /SELECT\s+COUNT\(\*\)::int/i.test(q.sql))).toBe(true);
+
+    // P2: Empty page at offset=240 with stale cached total=241 ends pagination (has_next=false)
+    const emptyTailDb: DbClient = {
+      async query(sql: string): Promise<DbRow[]> {
+        if (/SELECT\s+COUNT\(\*\)::int/i.test(sql)) {
+          return [{ total_count: 241 }];
+        }
+        return [];
+      },
+    };
+    const emptyTailRes = await loadCachedTagPage(emptyTailDb, "tags-api-empty", {
+      q: "",
+      sort: "popular",
+      limit: 120,
+      offset: 240,
+    });
+    expect(emptyTailRes.items).toEqual([]);
+    expect(emptyTailRes.total).toBe(241);
+    expect(emptyTailRes.has_next).toBe(false);
+    expect(emptyTailRes.next_offset).toBe(240);
+  });
+
+  it("restarts from offset 0 when upstream shifts pagination boundary before resumed run", async () => {
+    // Tags sorted e.g. [4, 3, 2, 1]; pause after offset=0 ([4, 3]), then upstream prepends 5 -> [5, 4, 3, 2, 1]
+    const dataset = [makeTag(4), makeTag(3), makeTag(2), makeTag(1)];
+    const { db, cursorStore } = createFakeSyncDb();
+
+    const run1 = await syncTags(db, {
+      batchSize: 2,
+      minDelayMs: 0,
+      fetchJson: vi.fn(async (path: string) => {
+        const url = new URL(path, "https://veil.ortlinde.com");
+        const offset = Number(url.searchParams.get("offset") ?? "0");
+        const limit = Number(url.searchParams.get("limit") ?? "2");
+        if (offset === 2) throw new Error("RATE_LIMIT");
+        return {
+          items: dataset.slice(offset, offset + limit),
+          total: dataset.length,
+          offset,
+          limit,
+        };
+      }),
+    });
+    expect(run1.stoppedEarly).toBe(true);
+
+    // Prepend tag 5 during pause -> offset=2 now shifts boundary tag 3 to offset=2!
+    dataset.unshift(makeTag(5));
+    const run2 = await syncTags(db, {
+      batchSize: 2,
+      minDelayMs: 0,
+      fetchJson: vi.fn(async (path: string) => {
+        const url = new URL(path, "https://veil.ortlinde.com");
+        const offset = Number(url.searchParams.get("offset") ?? "0");
+        const limit = Number(url.searchParams.get("limit") ?? "2");
+        return {
+          items: dataset.slice(offset, offset + limit),
+          total: dataset.length,
+          offset,
+          limit,
+        };
+      }),
+    });
+
+    expect(run2.stoppedEarly).toBe(false);
+    expect(run2.upsertedCount).toBe(5); // Restarted from offset 0 and captured prepended tag 5
+    const finalCursor = cursorStore.get("tags_cursor") as {
+      total?: number;
+      lastFullSyncAt?: string;
+      checkpoint?: unknown;
+    };
+    expect(finalCursor.total).toBe(5);
+    expect(finalCursor.checkpoint).toBeNull();
+    expect(finalCursor.lastFullSyncAt).toBeDefined();
   });
 });

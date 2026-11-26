@@ -16,6 +16,20 @@ const DEBOUNCE_MS = 300;
 const PAGE_SIZE = 120;
 const FETCH_TIMEOUT_MS = 15_000;
 
+export function parseTagsUrlParams(search: string): {
+  q: string;
+  sort: TagSort;
+  page: number;
+} {
+  const params = new URLSearchParams(search);
+  const q = (params.get("q") ?? "").trim();
+  const sort: TagSort = params.get("sort") === "name" ? "name" : "popular";
+  const rawPage = params.get("page");
+  const parsedPage = rawPage ? Number.parseInt(rawPage, 10) : 1;
+  const page = Number.isFinite(parsedPage) && parsedPage >= 1 ? parsedPage : 1;
+  return { q, sort, page };
+}
+
 interface TagsCloudProps {
   initialQuery: string;
   initialSort: TagSort;
@@ -55,6 +69,11 @@ export default function TagsCloud({
   const abortRef = useRef<AbortController | null>(null);
   const debounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const lastFetchedQuerySortRef = useRef(`${initialQuery}::${initialSort}`);
+  const currentStateRef = useRef({
+    q: initialQuery.trim(),
+    sort: initialSort,
+    page: initialPage,
+  });
 
   const totalPages = Math.max(1, Math.ceil(total / PAGE_SIZE));
 
@@ -103,6 +122,11 @@ export default function TagsCloud({
       const nextKey = `${qVal}::${sortVal}`;
       lastFetchedQuerySortRef.current = nextKey;
       setCommittedKey(nextKey);
+      currentStateRef.current = {
+        q: qVal.trim(),
+        sort: sortVal,
+        page: pageNum,
+      };
 
       let timedOut = false;
       const timer = setTimeout(() => {
@@ -166,11 +190,32 @@ export default function TagsCloud({
     [buildApiUrl, syncBrowserUrl]
   );
 
-  // Sync props when navigating to /tags with new searchParams
+  // Sync props when navigating to /tags, or reconcile with replaceState URL on history back/forward
   useEffect(() => {
     abortRef.current?.abort();
     abortRef.current = null;
     if (debounceRef.current) clearTimeout(debounceRef.current);
+
+    if (typeof window !== "undefined") {
+      const urlState = parseTagsUrlParams(window.location.search);
+      if (
+        urlState.q !== initialQuery.trim() ||
+        urlState.sort !== initialSort ||
+        urlState.page !== initialPage
+      ) {
+        const reconciledKey = `${urlState.q}::${urlState.sort}`;
+        setFailedPage(null);
+        setQuery(urlState.q);
+        setSortMode(urlState.sort);
+        setPage(urlState.page);
+        lastFetchedQuerySortRef.current = reconciledKey;
+        setCommittedKey(reconciledKey);
+        currentStateRef.current = urlState;
+        void fetchTags(urlState.q, urlState.sort, urlState.page);
+        return;
+      }
+    }
+
     setLoading(false);
     setFailedPage(null);
     setQuery(initialQuery);
@@ -186,7 +231,41 @@ export default function TagsCloud({
     const initialKey = `${initialQuery}::${initialSort}`;
     lastFetchedQuerySortRef.current = initialKey;
     setCommittedKey(initialKey);
-  }, [initialData, initialError, initialPage, initialQuery, initialSort]);
+    currentStateRef.current = {
+      q: initialQuery.trim(),
+      sort: initialSort,
+      page: initialPage,
+    };
+  }, [fetchTags, initialData, initialError, initialPage, initialQuery, initialSort]);
+
+  // Keep state synced when navigating browser history within /tags
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const handlePopState = () => {
+      const urlState = parseTagsUrlParams(window.location.search);
+      const cur = currentStateRef.current;
+      if (
+        urlState.q === cur.q &&
+        urlState.sort === cur.sort &&
+        urlState.page === cur.page
+      ) {
+        return;
+      }
+      if (debounceRef.current) clearTimeout(debounceRef.current);
+      const nextKey = `${urlState.q}::${urlState.sort}`;
+      lastFetchedQuerySortRef.current = nextKey;
+      setCommittedKey(nextKey);
+      setQuery(urlState.q);
+      setSortMode(urlState.sort);
+      setPage(urlState.page);
+      currentStateRef.current = urlState;
+      void fetchTags(urlState.q, urlState.sort, urlState.page);
+    };
+    window.addEventListener("popstate", handlePopState);
+    return () => {
+      window.removeEventListener("popstate", handlePopState);
+    };
+  }, [fetchTags]);
 
   // 300ms debounced search when query changes
   useEffect(() => {

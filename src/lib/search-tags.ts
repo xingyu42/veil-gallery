@@ -32,6 +32,7 @@ export interface TagsSyncCheckpoint {
   total: number;
   pagesFetched: number;
   upsertedCount: number;
+  boundaryTagId?: number | null;
   stoppedReason: UpstreamStopReason;
   stoppedAt: string;
 }
@@ -204,7 +205,9 @@ export async function syncTags(
   let upsertedCount = 0;
   let offset = activeCheckpoint ? activeCheckpoint.nextOffset : 0;
   let total = activeCheckpoint ? activeCheckpoint.total : 0;
-  const startedFromZero = offset === 0;
+  let restartedFromZero = false;
+  let startedFromZero = offset === 0;
+  let lastBoundaryTagId: number | null = activeCheckpoint?.boundaryTagId ?? null;
   const prevStaleCandidates = Array.isArray(existingCursor?.staleCandidateIds)
     ? existingCursor.staleCandidateIds.filter(
         (id) => Number.isInteger(id) && id > 0
@@ -228,13 +231,77 @@ export async function syncTags(
           nextOffset: offset,
           total,
           pagesFetched:
-            (activeCheckpoint?.pagesFetched ?? 0) + pagesFetched,
+            restartedFromZero
+              ? pagesFetched
+              : (activeCheckpoint?.pagesFetched ?? 0) + pagesFetched,
           upsertedCount:
-            (activeCheckpoint?.upsertedCount ?? 0) + upsertedCount,
+            restartedFromZero
+              ? upsertedCount
+              : (activeCheckpoint?.upsertedCount ?? 0) + upsertedCount,
+          boundaryTagId: lastBoundaryTagId,
           stoppedReason: reason,
           stoppedAt: new Date().toISOString(),
         },
       } satisfies TagsSyncCursor);
+    }
+  }
+
+  // Verify paused pagination boundary before trusting a non-zero checkpoint offset
+  if (activeCheckpoint && offset > 0) {
+    if (activeCheckpoint.boundaryTagId == null) {
+      console.warn(
+        `[sync:tags] Missing pagination boundary in checkpoint at offset ${offset}; restarting from offset 0.`
+      );
+      offset = 0;
+      total = 0;
+      restartedFromZero = true;
+      startedFromZero = true;
+      lastBoundaryTagId = null;
+    } else {
+      await waitTurn();
+      let probePayload: unknown;
+      try {
+        probePayload = await fetchJson(`/v1/tags?limit=1&offset=${offset - 1}`);
+      } catch (error) {
+        const reason = classifyUpstreamStopReason(error);
+        if (reason) {
+          await saveTagCheckpoint(reason);
+          console.warn(
+            `[sync:tags] Stopping early before resume boundary probe at offset ${offset} (${reason}).`
+          );
+          return {
+            total,
+            pagesFetched,
+            upsertedCount,
+            nextOffset: offset,
+            stoppedEarly: true,
+            stoppedReason: reason,
+          };
+        }
+        throw error;
+      }
+      pagesFetched += 1;
+      const probePage = parseTagPage(probePayload, offset - 1);
+      const probeBoundaryId = probePage.items[0]?.id ?? null;
+      if (
+        probePage.total !== activeCheckpoint.total ||
+        probeBoundaryId !== activeCheckpoint.boundaryTagId
+      ) {
+        console.warn(
+          `[sync:tags] Pagination boundary shifted during pause (expected total=${activeCheckpoint.total}, boundary=${activeCheckpoint.boundaryTagId}; got total=${probePage.total}, boundary=${probeBoundaryId}); restarting from offset 0.`
+        );
+        offset = 0;
+        total = probePage.total;
+        restartedFromZero = true;
+        startedFromZero = true;
+        lastBoundaryTagId = null;
+        initialTotal = null;
+        totalChangedDuringRun = false;
+        seenIdSet.clear();
+      } else {
+        initialTotal = probePage.total;
+        total = probePage.total;
+      }
     }
   }
 
@@ -293,6 +360,7 @@ export async function syncTags(
     for (const item of page.items) {
       seenIdSet.add(item.id);
     }
+    lastBoundaryTagId = page.items[page.items.length - 1]!.id;
 
     for (let i = 0; i < page.items.length; i += upsertChunkSize) {
       const chunk = page.items.slice(i, i + upsertChunkSize);
@@ -316,33 +384,33 @@ export async function syncTags(
     (id) => !seenIdSet.has(id)
   );
 
-  if (startedFromZero && total > 0) {
-    if (totalChangedDuringRun || seenIdSet.size !== total) {
-      // Clear stale offset-at-end checkpoint so next run restarts cleanly from offset 0
-      // rather than deleting valid shifted/re-indexed tags or skipping missing IDs.
-      if (existingCursor || activeCheckpoint) {
-        await upsertSyncState(db, TAGS_CURSOR_KEY, {
-          total: existingCursor?.total ?? 0,
-          pagesFetched: existingCursor?.pagesFetched ?? 0,
-          upsertedCount: existingCursor?.upsertedCount ?? 0,
-          lastFullSyncAt: existingCursor?.lastFullSyncAt,
-          staleCandidateIds: nextStaleCandidateIds,
-          checkpoint: null,
-        } satisfies TagsSyncCursor);
-      }
-      console.warn(
-        `[sync:tags] Skipping stale tag cleanup: collected ${seenIdSet.size} unique tags, initialTotal=${initialTotal}, finalTotal=${total}.`
-      );
-      return {
-        total,
-        pagesFetched,
-        upsertedCount,
-        nextOffset: 0,
-        stoppedEarly: true,
-        stoppedReason: "incomplete",
-      };
+  if (total > 0 && (totalChangedDuringRun || (startedFromZero && seenIdSet.size !== total))) {
+    // Clear stale checkpoint so next run restarts cleanly from offset 0
+    // rather than recording lastFullSyncAt or deleting valid shifted tags.
+    if (existingCursor || activeCheckpoint) {
+      await upsertSyncState(db, TAGS_CURSOR_KEY, {
+        total: existingCursor?.total ?? 0,
+        pagesFetched: existingCursor?.pagesFetched ?? 0,
+        upsertedCount: existingCursor?.upsertedCount ?? 0,
+        lastFullSyncAt: existingCursor?.lastFullSyncAt,
+        staleCandidateIds: nextStaleCandidateIds,
+        checkpoint: null,
+      } satisfies TagsSyncCursor);
     }
+    console.warn(
+      `[sync:tags] Skipping stale tag cleanup and full-sync completion: collected ${seenIdSet.size} unique tags, initialTotal=${initialTotal}, finalTotal=${total}.`
+    );
+    return {
+      total,
+      pagesFetched,
+      upsertedCount,
+      nextOffset: 0,
+      stoppedEarly: true,
+      stoppedReason: "incomplete",
+    };
+  }
 
+  if (startedFromZero && total > 0) {
     const seenIdsArray = Array.from(seenIdSet);
     if (pagesFetched === 1) {
       // Single-page snapshot has no inter-page offset drift, so unseen DB tags can be removed directly.
@@ -385,10 +453,11 @@ export async function syncTags(
     }
   }
 
+  const useResumedTotals = activeCheckpoint && !restartedFromZero;
   await upsertSyncState(db, TAGS_CURSOR_KEY, {
     total,
-    pagesFetched: (activeCheckpoint?.pagesFetched ?? 0) + pagesFetched,
-    upsertedCount: (activeCheckpoint?.upsertedCount ?? 0) + upsertedCount,
+    pagesFetched: (useResumedTotals ? activeCheckpoint.pagesFetched : 0) + pagesFetched,
+    upsertedCount: (useResumedTotals ? activeCheckpoint.upsertedCount : 0) + upsertedCount,
     lastFullSyncAt: new Date().toISOString(),
     staleCandidateIds: nextStaleCandidateIds,
     checkpoint: null,
@@ -565,7 +634,7 @@ export async function loadCachedTagPage(
     return {
       ...page,
       total,
-      has_next: nextOffset < total,
+      has_next: page.items.length > 0 && nextOffset < total,
     };
   }
 
@@ -618,7 +687,7 @@ export async function searchTags(
       limit,
       offset,
       has_prev: offset > 0,
-      has_next: total >= 0 && nextOffset < total,
+      has_next: items.length > 0 && total >= 0 && nextOffset < total,
       next_offset: nextOffset,
       sort,
       q: rawQuery,
@@ -678,7 +747,7 @@ export async function searchTags(
     limit,
     offset,
     has_prev: offset > 0,
-    has_next: nextOffset < page.total,
+    has_next: page.items.length > 0 && nextOffset < page.total,
     next_offset: nextOffset,
     sort,
     q: rawQuery,

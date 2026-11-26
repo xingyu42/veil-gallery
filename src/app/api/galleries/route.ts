@@ -7,7 +7,11 @@ import {
   CATEGORY_FILTER_UNAVAILABLE_MESSAGE,
   getSearchCategories,
 } from "@/lib/search-categories";
-import { searchGalleries, isGalleryIndexReady } from "@/lib/search-galleries";
+import {
+  getCachedBrowseGalleriesTotal,
+  isGalleryIndexReady,
+  searchGalleries,
+} from "@/lib/search-galleries";
 import { resolveGalleryBoundary } from "@/lib/start-offset";
 import {
   GALLERY_BOUNDARY_UNAVAILABLE,
@@ -55,21 +59,31 @@ export async function GET(req: NextRequest) {
         ? Math.max(0, Number.parseInt(rawOffset, 10) || 0)
         : 0;
     try {
-      const [page, categories, baselineReady] = await Promise.all([
+      const [page, categories, baselineReady, browseTotal] = await Promise.all([
         searchGalleries(db, {
           category: category || undefined,
           sort: "latest",
           limit,
           offset: indexOffset,
+          skipBrowseCount: true,
         }),
         includeCategories ? getSearchCategories(db) : Promise.resolve(null),
         isGalleryIndexReady(db),
+        getCachedBrowseGalleriesTotal(db, category || null),
       ]);
 
-      const ready = baselineReady || (Boolean(category) && page.total > 0);
+      const resolvedTotal = page.total >= 0 ? page.total : browseTotal;
+      const nextOffset = indexOffset + page.items.length;
+      const resolvedPage = {
+        ...page,
+        total: resolvedTotal,
+        has_next: page.items.length > 0 && nextOffset < resolvedTotal,
+      };
+
+      const ready = baselineReady || (Boolean(category) && resolvedPage.total > 0);
       if (ready) {
         const payload = {
-          ...page,
+          ...resolvedPage,
           source: "index" as const,
           ...(switchedFromUpstream ? { reset: true } : {}),
           ...(categories ? { categories } : {}),

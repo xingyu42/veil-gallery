@@ -73,21 +73,24 @@ beforeEach(() => {
 });
 
 describe("GET /api/galleries", () => {
-  it("queries Neon index by default without touching upstream when configured", async () => {
+  it("queries Neon index by default without touching upstream when configured and separates COUNT(*) from paged fetch", async () => {
     const executed: Array<{ sql: string; params: unknown[] }> = [];
     const query = vi.fn(async (sql: string, params: unknown[] = []) => {
       executed.push({ sql, params });
       if (/FROM\s+sync_state/i.test(sql)) {
         return [{ value: { lastFullSyncAt: "2026-10-05T00:00:00.000Z" } }];
       }
+      if (/SELECT\s+COUNT\(\*\)::int\s+AS\s+total_count/i.test(sql)) {
+        return [{ total_count: 25 }];
+      }
       return [
-        makeDbRow(1001, { category: "XiuRen秀人网", total_count: 25 }),
-        makeDbRow(1002, { category: "Cosplay", total_count: 25 }),
+        makeDbRow(1001, { category: "XiuRen秀人网" }),
+        makeDbRow(1002, { category: "Cosplay" }),
       ];
     });
     mocks.getDb.mockReturnValue({ query });
 
-    const res = await GET(makeRequest("limit=12&offset=0"));
+    const res = await GET(makeRequest("limit=2&offset=0"));
 
     expect(res.status).toBe(200);
     expect(res.headers.get("Cache-Control")).toBe(
@@ -100,7 +103,12 @@ describe("GET /api/galleries", () => {
     expect(body.next_offset).toBe(2);
     expect(mocks.resolveGalleryBoundary).not.toHaveBeenCalled();
     expect(mocks.getGalleries).not.toHaveBeenCalled();
-    expect(executed.some((q) => /FROM\s+galleries/i.test(q.sql))).toBe(true);
+    const listQueries = executed.filter(
+      (q) => /FROM\s+galleries/i.test(q.sql) && !/COUNT\(\*\)/i.test(q.sql)
+    );
+    expect(listQueries).toHaveLength(1);
+    expect(listQueries[0]!.sql).not.toMatch(/COUNT\(\*\)\s+OVER/i);
+    expect(executed.some((q) => /SELECT\s+COUNT\(\*\)::int/i.test(q.sql))).toBe(true);
   });
 
   it("filters Neon index by exact category and aggregates categories when requested", async () => {
@@ -265,8 +273,11 @@ describe("GET /api/galleries", () => {
       if (/FROM\s+sync_state/i.test(sql)) {
         return [{ value: { lastFullSyncAt: "2026-10-05T00:00:00.000Z" } }];
       }
-      if (/COUNT\(\*\)\s+OVER\(\)/i.test(sql)) {
-        return [makeDbRow(101, { total_count: 50 })];
+      if (/SELECT\s+COUNT\(\*\)::int\s+AS\s+total_count/i.test(sql)) {
+        return [{ total_count: 50 }];
+      }
+      if (/FROM\s+galleries/i.test(sql)) {
+        return [makeDbRow(101)];
       }
       return [];
     });
@@ -281,6 +292,25 @@ describe("GET /api/galleries", () => {
     expect(body.reset).toBe(true);
     expect(body.offset).toBe(0);
     expect(body.next_offset).toBe(1);
+
+    // P2: Empty page at high offset with stale cached total ends pagination (has_next: false)
+    mocks.getDb.mockReturnValue({
+      query: vi.fn(async (sql: string) => {
+        if (/FROM\s+sync_state/i.test(sql)) {
+          return [{ value: { lastFullSyncAt: "2026-10-05T00:00:00.000Z" } }];
+        }
+        if (/SELECT\s+COUNT\(\*\)::int\s+AS\s+total_count/i.test(sql)) {
+          return [{ total_count: 50 }];
+        }
+        return [];
+      }),
+    });
+    const staleEmptyRes = await GET(makeRequest("limit=12&offset=48"));
+    expect(staleEmptyRes.status).toBe(200);
+    const staleEmptyBody = await staleEmptyRes.json();
+    expect(staleEmptyBody.items).toEqual([]);
+    expect(staleEmptyBody.total).toBe(50);
+    expect(staleEmptyBody.has_next).toBe(false);
   });
 
   it("falls back to upstream for unfiltered requests even if an orphan gallery exists before initial baseline sync", async () => {

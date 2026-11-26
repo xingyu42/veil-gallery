@@ -4,9 +4,9 @@ import { sanitizeDbErrorMessage } from "@/lib/db-error";
 import { withSearchCache } from "@/lib/search-cache";
 import { getSearchCategories } from "@/lib/search-categories";
 import {
+  loadCachedGallerySearch,
   SEARCH_UNAVAILABLE,
   SEARCH_UNAVAILABLE_MESSAGE,
-  searchGalleries,
   type SearchSort,
 } from "@/lib/search-galleries";
 import { dedupeTags } from "@/lib/search-normalize";
@@ -65,29 +65,16 @@ export async function GET(req: NextRequest) {
           ? true
           : offset === 0;
     const [data, matchedTags, categories] = await Promise.all([
-      withSearchCache(
-        [
-          "search-api",
-          trimmedQ,
-          category ?? "",
-          tags.join("\u0000"),
-          sort,
-          String(limit),
-          String(offset),
-          includeMeta ? "1" : "0",
-        ],
-        300,
-        () =>
-          searchGalleries(db, {
-            q,
-            category,
-            tags,
-            sort,
-            limit,
-            offset,
-            includeMatchedCategories: includeMeta,
-          })
-      ),
+      loadCachedGallerySearch(db, "search-api", {
+        q,
+        category,
+        tags,
+        sort,
+        limit,
+        offset,
+        includeMatchedCategories: includeMeta,
+        cacheExtra: [includeMeta ? "1" : "0"],
+      }),
       includeMeta && trimmedQ
         ? withSearchCache(["matched-tags", trimmedQ], 300, () =>
             searchMatchedTags(db, trimmedQ, 12)

@@ -1,5 +1,6 @@
 import type { DbClient, DbRow } from "./db";
 import { sanitizeDbErrorMessage } from "./db-error";
+import { withSearchCache } from "./search-cache";
 import { readSyncState } from "./search-sync-helpers";
 import {
   MAX_MATCHED_CATEGORIES,
@@ -44,6 +45,7 @@ export interface SearchGalleriesParams {
   limit?: number;
   offset?: number;
   includeMatchedCategories?: boolean;
+  skipBrowseCount?: boolean;
 }
 
 export interface SearchGalleriesResult extends Paginated<GalleryListItem> {
@@ -374,21 +376,30 @@ async function resolveModelAliases(
     "model_name_cn ILIKE $2 ESCAPE '\\'",
   ];
   let matchedTokensSelect = "ARRAY[]::text[] AS matched_tokens";
+  let cjkArrayRef: string | null = null;
   if (tokens.length > 1 && cjkTokens.length > 0) {
     params.push(cjkTokens);
-    matchClauses.push(`LOWER(BTRIM(model_name_cn)) = ANY($${params.length}::text[])`);
+    cjkArrayRef = `$${params.length}`;
     const matchedCases: string[] = [];
     for (const token of cjkTokens) {
       params.push(token);
       const tokenRef = `$${params.length}`;
       params.push(`%${escapeLikePattern(token)}%`);
       const likeRef = `$${params.length}`;
+      matchClauses.push(
+        `LOWER(BTRIM(model_name_cn)) = LOWER(${tokenRef}::text)`,
+        `model_name_cn ILIKE ${likeRef} ESCAPE '\\'`
+      );
       matchedCases.push(
         `CASE WHEN BOOL_OR(LOWER(BTRIM(model_name_cn)) = LOWER(${tokenRef}::text) OR model_name_cn ILIKE ${likeRef} ESCAPE '\\') THEN ${tokenRef}::text ELSE NULL END`
       );
     }
     matchedTokensSelect = `ARRAY_REMOVE(ARRAY[${matchedCases.join(", ")}], NULL) AS matched_tokens`;
   }
+
+  const orderRankExpr = cjkArrayRef
+    ? `MAX(CASE WHEN LOWER(BTRIM(model_name_cn)) = LOWER($1) THEN 2 WHEN LOWER(BTRIM(model_name_cn)) = ANY(${cjkArrayRef}::text[]) THEN 1 ELSE 0 END) DESC`
+    : "MAX(CASE WHEN LOWER(BTRIM(model_name_cn)) = LOWER($1) THEN 1 ELSE 0 END) DESC";
 
   const rows = await db.query(
     `SELECT model_name,
@@ -399,7 +410,7 @@ async function resolveModelAliases(
      WHERE ${baseFilter}
        AND (${matchClauses.join(" OR ")})
      GROUP BY model_name
-     ORDER BY MAX(CASE WHEN LOWER(BTRIM(model_name_cn)) = LOWER($1) THEN 1 ELSE 0 END) DESC,
+     ORDER BY ${orderRankExpr},
               alias_count DESC,
               model_name ASC
      LIMIT 20`,
@@ -1122,6 +1133,94 @@ async function searchWithTrgmFallback(
   };
 }
 
+export async function getCachedBrowseGalleriesTotal(
+  db: DbClient,
+  category: string | null
+): Promise<number> {
+  const normalizedCategory = category?.trim() || null;
+  return withSearchCache(
+    ["galleries", "browse-total", normalizedCategory ?? ""],
+    300,
+    async () => {
+      const params: unknown[] = [];
+      const categoryClause = appendCategoryFilter(normalizedCategory, params);
+      const whereClause = `${DISPLAYABLE_GALLERY_SQL}${categoryClause}`;
+      const countRows = await db.query(
+        `SELECT COUNT(*)::int AS total_count FROM galleries WHERE ${whereClause}`,
+        params
+      );
+      return Number(countRows[0]?.total_count ?? 0);
+    }
+  );
+}
+
+/**
+ * Load gallery search results via Next.js Data Cache, keeping queryless tagless
+ * browse total counts in a parallel top-level cache entry (never nested `unstable_cache`).
+ */
+export async function loadCachedGallerySearch(
+  db: DbClient,
+  cacheScope: string,
+  params: SearchGalleriesParams & { cacheExtra?: string[] }
+): Promise<SearchGalleriesResult> {
+  const trimmedQ = params.q?.trim() ?? "";
+  const category = params.category?.trim() || null;
+  const tags = dedupeTags(params.tags ?? []);
+  const sort: SearchSort = params.sort ?? "relevance";
+  const limit = Math.min(48, Math.max(1, Math.floor(params.limit ?? 12)));
+  const offset = Math.max(0, Math.floor(params.offset ?? 0));
+  const extra = params.cacheExtra ?? [];
+
+  if (!trimmedQ && tags.length === 0) {
+    const pagePromise = withSearchCache(
+      [
+        cacheScope,
+        "",
+        category ?? "",
+        "",
+        sort,
+        String(limit),
+        String(offset),
+        ...extra,
+      ],
+      300,
+      () =>
+        searchGalleries(db, {
+          ...params,
+          q: "",
+          category: category ?? undefined,
+          tags: [],
+          skipBrowseCount: true,
+        })
+    );
+    const totalPromise = getCachedBrowseGalleriesTotal(db, category);
+    const [page, cachedTotal] = await Promise.all([pagePromise, totalPromise]);
+    const total = page.total >= 0 ? page.total : cachedTotal;
+    const nextOffset = offset + page.items.length;
+    return {
+      ...page,
+      total,
+      has_next: page.items.length > 0 && nextOffset < total,
+      next_offset: nextOffset,
+    };
+  }
+
+  return withSearchCache(
+    [
+      cacheScope,
+      trimmedQ,
+      category ?? "",
+      tags.join("\u0000"),
+      sort,
+      String(limit),
+      String(offset),
+      ...extra,
+    ],
+    300,
+    () => searchGalleries(db, params)
+  );
+}
+
 async function browseWithoutQuery(
   db: DbClient,
   category: string | null,
@@ -1129,13 +1228,39 @@ async function browseWithoutQuery(
   sort: SearchSort,
   limit: number,
   offset: number,
-  usePgSearch: boolean
+  usePgSearch: boolean,
+  skipBrowseCount = false
 ): Promise<{ items: GalleryListItem[]; total: number }> {
   const queryParams: unknown[] = [];
   const categoryClause = appendCategoryFilter(category, queryParams);
   const tagClause = appendHybridTagFilters(tags, queryParams, usePgSearch);
   const whereClause = `${DISPLAYABLE_GALLERY_SQL}${categoryClause}${tagClause}`;
   const orderBy = buildOrderBy(sort, "");
+
+  if (tags.length === 0) {
+    const allParams = [...queryParams, limit, offset];
+    const limitParam = `$${queryParams.length + 1}`;
+    const offsetParam = `$${queryParams.length + 2}`;
+    const rows = await db.query(
+      `SELECT ${SELECT_GALLERY_COLUMNS}
+       FROM galleries
+       WHERE ${whereClause}
+       ${orderBy}
+       LIMIT ${limitParam} OFFSET ${offsetParam}`,
+      allParams
+    );
+    const items = rows.map(mapRowToGalleryListItem);
+    const total =
+      items.length === 0 && offset === 0
+        ? 0
+        : items.length > 0 && items.length < limit
+          ? offset + items.length
+          : skipBrowseCount
+            ? -1
+            : await getCachedBrowseGalleriesTotal(db, category);
+    return { items, total };
+  }
+
   return queryPagedRows(db, whereClause, queryParams, orderBy, [], limit, offset);
 }
 
@@ -1167,7 +1292,8 @@ export async function searchGalleries(
         sort,
         limit,
         offset,
-        false
+        false,
+        Boolean(params.skipBrowseCount)
       );
     } else {
       const caps = await getSearchCapabilities(db);
@@ -1217,7 +1343,7 @@ export async function searchGalleries(
       total: page.total,
       limit,
       offset,
-      has_next: nextOffset < page.total,
+      has_next: page.items.length > 0 && page.total >= 0 && nextOffset < page.total,
       next_offset: nextOffset,
       sort,
       q: rawQuery,
