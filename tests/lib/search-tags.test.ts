@@ -1,0 +1,238 @@
+import { describe, expect, it, vi } from "vitest";
+import type { DbClient, DbRow } from "@/lib/db";
+import type { TagItem } from "@/lib/types";
+import { ensureSearchSchema } from "@/lib/search-schema";
+import { searchTags, syncTags } from "@/lib/search-tags";
+
+function makeTag(id: number, overrides: Partial<TagItem> = {}): TagItem {
+  return {
+    id,
+    name: `Tag-${id}`,
+    normalized_name: `tag-${id}`,
+    gallery_count: 1000 - id,
+    ...overrides,
+  };
+}
+
+function createFakeSyncDb(initialCursor?: Record<string, unknown>) {
+  const queries: Array<{ sql: string; params: unknown[] }> = [];
+  const cursorStore = new Map<string, unknown>();
+  if (initialCursor) {
+    cursorStore.set("tags_cursor", initialCursor);
+  }
+
+  const db: DbClient = {
+    async query(sql: string, params: unknown[] = []): Promise<DbRow[]> {
+      queries.push({ sql, params });
+      if (/SELECT\s+value\s+FROM\s+sync_state/i.test(sql)) {
+        const key = String(params[0] ?? "");
+        const value = cursorStore.get(key);
+        return value !== undefined ? [{ value }] : [];
+      }
+      if (/INSERT\s+INTO\s+sync_state/i.test(sql)) {
+        const key = String(params[0] ?? "");
+        const rawValue = params[1];
+        cursorStore.set(
+          key,
+          typeof rawValue === "string" ? JSON.parse(rawValue) : rawValue
+        );
+        return [];
+      }
+      return [];
+    },
+  };
+
+  return { db, queries, cursorStore };
+}
+
+describe("ensureSearchSchema (tags)", () => {
+  it("creates tags table along with gallery_count, pg_trgm, and pg_search indexes", async () => {
+    const { db, queries } = createFakeSyncDb();
+
+    const caps = await ensureSearchSchema(db);
+
+    expect(caps.pg_search).toBe(true);
+    expect(caps.pg_trgm).toBe(true);
+
+    const allSql = queries.map((q) => q.sql).join("\n");
+    expect(allSql).toMatch(/CREATE\s+TABLE\s+IF\s+NOT\s+EXISTS\s+tags/i);
+    expect(allSql).toMatch(/tags_gallery_count_idx/i);
+    expect(allSql).toMatch(/tags_name_trgm_idx/i);
+    expect(allSql).toMatch(/tags_bm25_idx/i);
+  });
+});
+
+describe("syncTags", () => {
+  it("paginates all 8 pages at limit=20000 with >=3500ms delay and idempotently upserts into tags", async () => {
+    const totalTags = 159_277;
+    const batchSize = 20_000;
+    const fetchedOffsets: number[] = [];
+
+    const fetchJson = vi.fn(async (path: string) => {
+      const url = new URL(path, "https://veil.ortlinde.com");
+      const limit = Number(url.searchParams.get("limit") ?? "20000");
+      const offset = Number(url.searchParams.get("offset") ?? "0");
+      fetchedOffsets.push(offset);
+
+      const count = Math.max(0, Math.min(limit, totalTags - offset));
+      // Build compact representative page items to verify 8-page loop, pacing, and payloads
+      const items: TagItem[] = [];
+      for (let i = 0; i < count; i += 1) {
+        const id = offset + i + 1;
+        items.push(
+          id === 1
+            ? makeTag(1, {
+                name: "XingYan星颜社",
+                normalized_name: "xingyan星颜社",
+                gallery_count: 512,
+              })
+            : makeTag(id, { gallery_count: Math.max(1, 600 - (id % 500)) })
+        );
+      }
+      return {
+        items,
+        total: totalTags,
+        offset,
+        limit,
+      };
+    });
+
+    let currentTime = 1_000;
+    const sleepCalls: number[] = [];
+    const sleep = vi.fn(async (ms: number) => {
+      sleepCalls.push(ms);
+      currentTime += ms;
+    });
+    const now = () => currentTime;
+
+    const { db, queries, cursorStore } = createFakeSyncDb();
+
+    const result = await syncTags(db, {
+      batchSize,
+      fetchJson,
+      sleep,
+      now,
+    });
+
+    expect(result.total).toBe(totalTags);
+    expect(result.pagesFetched).toBe(8);
+    expect(result.upsertedCount).toBe(totalTags);
+    expect(fetchedOffsets).toEqual([
+      0, 20000, 40000, 60000, 80000, 100000, 120000, 140000,
+    ]);
+
+    // 7 waits between 8 sequential pages, each >= 3500ms
+    expect(sleepCalls).toHaveLength(7);
+    for (const ms of sleepCalls) {
+      expect(ms).toBeGreaterThanOrEqual(3500);
+    }
+
+    // Idempotent UPSERT only, never TRUNCATE or DELETE
+    expect(queries.some((q) => /\b(TRUNCATE|DELETE)\b/i.test(q.sql))).toBe(
+      false
+    );
+    const tagUpserts = queries.filter((q) =>
+      /INSERT\s+INTO\s+tags/i.test(q.sql)
+    );
+    expect(tagUpserts.length).toBeGreaterThanOrEqual(8);
+    for (const q of tagUpserts) {
+      expect(q.sql).toMatch(/ON\s+CONFLICT\s*\(\s*id\s*\)\s+DO\s+UPDATE/i);
+    }
+
+    // Verify normalized search_name is included in the first upsert batch
+    const firstBatchParamsText = tagUpserts[0]!.params
+      .map((p) => (Array.isArray(p) ? p.slice(0, 3).join(" | ") : String(p)))
+      .join("\n");
+    expect(firstBatchParamsText).toContain("XingYan星颜社");
+    expect(firstBatchParamsText).toContain("xingyan 星颜社");
+
+    expect(cursorStore.get("tags_cursor")).toEqual(
+      expect.objectContaining({
+        total: totalTags,
+        pagesFetched: 8,
+        upsertedCount: totalTags,
+      })
+    );
+  });
+
+  it("aborts cleanly on upstream rate limit without overwriting tags_cursor", async () => {
+    const initialCursor = {
+      total: 159_277,
+      pagesFetched: 8,
+      upsertedCount: 159_277,
+      lastFullSyncAt: "2026-10-01T00:00:00.000Z",
+    };
+    const { db, cursorStore } = createFakeSyncDb(initialCursor);
+
+    const fetchJson = vi.fn(async () => {
+      throw new Error("RATE_LIMIT");
+    });
+
+    await expect(
+      syncTags(db, {
+        minDelayMs: 0,
+        fetchJson,
+      })
+    ).rejects.toThrow("RATE_LIMIT");
+
+    expect(cursorStore.get("tags_cursor")).toEqual(initialCursor);
+  });
+});
+
+describe("searchTags", () => {
+  it("ranks exact > prefix > substring/FTS > gallery_count DESC when q is provided", async () => {
+    const executed: Array<{ sql: string; params: unknown[] }> = [];
+    const db: DbClient = {
+      async query(sql: string, params: unknown[] = []): Promise<DbRow[]> {
+        executed.push({ sql, params });
+        if (/FROM\s+sync_state/i.test(sql)) {
+          return [{ value: { pg_search: true, pg_trgm: true } }];
+        }
+        if (/FROM\s+tags/i.test(sql)) {
+          return [
+            {
+              id: 10,
+              name: "丝袜",
+              normalized_name: "丝袜",
+              gallery_count: 120,
+              total_count: 3,
+            },
+            {
+              id: 11,
+              name: "丝袜OL",
+              normalized_name: "丝袜ol",
+              gallery_count: 500,
+              total_count: 3,
+            },
+            {
+              id: 12,
+              name: "开裆丝袜",
+              normalized_name: "开裆丝袜",
+              gallery_count: 900,
+              total_count: 3,
+            },
+          ];
+        }
+        return [];
+      },
+    };
+
+    const result = await searchTags(db, {
+      q: "丝袜",
+      sort: "popular",
+      limit: 20,
+      offset: 0,
+    });
+
+    expect(result.items).toEqual([
+      { id: 10, name: "丝袜", normalized_name: "丝袜", gallery_count: 120 },
+      { id: 11, name: "丝袜OL", normalized_name: "丝袜ol", gallery_count: 500 },
+      { id: 12, name: "开裆丝袜", normalized_name: "开裆丝袜", gallery_count: 900 },
+    ]);
+    expect(result.total).toBe(3);
+
+    const tagQuery = executed.find((e) => /FROM\s+tags/i.test(e.sql))!;
+    expect(tagQuery.sql).toMatch(/CASE\s+WHEN/i);
+    expect(tagQuery.sql).toMatch(/ORDER\s+BY[\s\S]*gallery_count\s+DESC/i);
+  });
+});

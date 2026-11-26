@@ -7,6 +7,8 @@ import {
   type SearchGalleriesResult,
   type SearchSort,
 } from "@/lib/search-galleries";
+import { searchMatchedTags } from "@/lib/search-tags";
+import type { TagItem } from "@/lib/types";
 
 export const dynamic = "force-dynamic";
 
@@ -31,7 +33,8 @@ export default async function SearchPage({ searchParams }: Props) {
       ? (rawSort as SearchSort)
       : "relevance";
 
-  let initialData: SearchGalleriesResult | null = null;
+  let initialData: (SearchGalleriesResult & { matched_tags?: TagItem[] }) | null =
+    null;
   let initialError: string | null = null;
 
   const db = getDb();
@@ -39,12 +42,16 @@ export default async function SearchPage({ searchParams }: Props) {
     initialError = SEARCH_UNAVAILABLE_MESSAGE;
   } else {
     try {
-      initialData = await searchGalleries(db, {
-        q,
-        sort,
-        limit: 12,
-        offset: 0,
-      });
+      const [galleriesResult, matchedTags] = await Promise.all([
+        searchGalleries(db, {
+          q,
+          sort,
+          limit: 12,
+          offset: 0,
+        }),
+        q ? searchMatchedTags(db, q, 12) : Promise.resolve([]),
+      ]);
+      initialData = { ...galleriesResult, matched_tags: matchedTags };
     } catch (error) {
       console.error("[search/page] Initial query failed:", error);
       initialError = SEARCH_UNAVAILABLE_MESSAGE;
