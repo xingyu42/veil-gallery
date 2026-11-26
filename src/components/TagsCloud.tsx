@@ -9,12 +9,17 @@ import {
   useRef,
   useState,
 } from "react";
+import SelectDropdown, { type SelectOption } from "./SelectDropdown";
 import type { SearchTagsResult, TagSort } from "@/lib/search-tags";
 import type { TagItem } from "@/lib/types";
 
 const DEBOUNCE_MS = 300;
 const PAGE_SIZE = 120;
 const FETCH_TIMEOUT_MS = 15_000;
+const TAG_SORT_OPTIONS: readonly SelectOption[] = [
+  { value: "popular", label: "按图集数排序" },
+  { value: "name", label: "按名称排序" },
+];
 
 export function parseTagsUrlParams(search: string): {
   q: string;
@@ -393,15 +398,14 @@ export default function TagsCloud({
           )}
         </div>
 
-        <select
+        <SelectDropdown
           value={sortMode}
-          onChange={(event) => handleSortChange(event.target.value as TagSort)}
-          aria-label="标签排序方式"
-          className="rounded-lg border border-[color:var(--border)] bg-background px-3.5 py-2.5 text-sm text-foreground focus:border-accent focus:outline-none"
-        >
-          <option value="popular">按图集数排序</option>
-          <option value="name">按名称排序</option>
-        </select>
+          options={TAG_SORT_OPTIONS}
+          onChange={(val) => handleSortChange(val as TagSort)}
+          ariaLabel="标签排序方式"
+          className="w-40 shrink-0"
+          triggerClassName="h-[42px] rounded-lg"
+        />
       </form>
 
       {error && (

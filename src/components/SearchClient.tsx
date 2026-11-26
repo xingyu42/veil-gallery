@@ -9,6 +9,7 @@ import {
   useState,
 } from "react";
 import GalleryCard from "./GalleryCard";
+import SelectDropdown, { type SelectOption } from "./SelectDropdown";
 import type { SearchGalleriesResult, SearchSort } from "@/lib/search-galleries";
 import { dedupeTags } from "@/lib/search-tag-utils";
 import type { CategoryItem, GalleryListItem, TagItem } from "@/lib/types";
@@ -588,6 +589,14 @@ export default function SearchClient({
     category && !categoryList.some((item) => item.name === category)
       ? [{ name: category, gallery_count: 0 }, ...categoryList]
       : categoryList;
+  const categorySelectOptions: SelectOption[] = [
+    { value: "", label: "全部分类" },
+    ...categoryOptions.map((c) => ({
+      value: c.name,
+      label: c.name,
+      count: c.gallery_count > 0 ? c.gallery_count : undefined,
+    })),
+  ];
 
   const summaryLabel = (() => {
     if (loading) return "正在搜索...";
@@ -666,23 +675,13 @@ export default function SearchClient({
           </button>
         </div>
 
-        <div className="sm:w-56">
-          <select
-            value={category}
-            onChange={(e) => handleCategoryChange(e.target.value)}
-            aria-label="按分类筛选"
-            className="h-11 w-full rounded-xl border border-border bg-card px-3 text-sm text-foreground transition focus:border-accent/60 focus:outline-none"
-          >
-            <option value="">全部分类</option>
-            {categoryOptions.map((c) => (
-              <option key={c.name} value={c.name}>
-                {c.gallery_count > 0
-                  ? `${c.name} (${c.gallery_count})`
-                  : c.name}
-              </option>
-            ))}
-          </select>
-        </div>
+        <SelectDropdown
+          value={category}
+          options={categorySelectOptions}
+          onChange={handleCategoryChange}
+          ariaLabel="按分类筛选"
+          className="sm:w-56"
+        />
       </form>
 
       <div className="mb-6 flex flex-wrap items-center justify-between gap-3">
