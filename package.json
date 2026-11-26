@@ -10,7 +10,8 @@
     "test": "vitest run",
     "db:migrate": "tsx scripts/db-migrate.ts",
     "sync:galleries": "tsx scripts/sync-galleries.ts",
-    "sync:tags": "tsx scripts/sync-tags.ts"
+    "sync:tags": "tsx scripts/sync-tags.ts",
+    "sync:enrichment": "tsx scripts/sync-enrichment.ts"
   },
   "dependencies": {
     "@neondatabase/serverless": "^1.2.1",
