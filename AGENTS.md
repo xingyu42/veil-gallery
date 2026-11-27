@@ -11,3 +11,7 @@ Uses the five default triage roles (`needs-triage`, `needs-info`, `ready-for-age
 ### Domain docs
 
 Single-context layout (`GLOSSARY.md` and `docs/adr/` at the repo root). See `docs/agents/domain.md`.
+
+## UI components
+
+For interactive UI controls and icons, prefer mature, popular, actively maintained component libraries that fit the existing stack (e.g. Radix UI primitives, Lucide icons) over hand-rolled implementations.
