@@ -6,7 +6,8 @@ import { UpstreamRateLimitError } from "./upstream-error";
  * Per-region rate limiters for upstream traffic + gallery view dedupe.
  *
  * 1) Shared bucket (`rl:upstream`): generic JSON — 100 / 300s / region.
- * 2) Image bucket (`rl:image-upstream`): image attempts — configurable / 300s.
+ * 2) Image bucket (`rl:image-upstream`): image attempts — 3000 / 300s for Resin pool,
+ *    100 / 300s / region for direct mode (overridable via `IMAGE_PROXY_RATE_LIMIT`).
  * 3) Gallery view bucket (`rl:view`): 1 / 300s per IP + galleryId (beacon dedupe).
  *
  * Fail-open when Redis is missing or errors.
@@ -15,7 +16,8 @@ import { UpstreamRateLimitError } from "./upstream-error";
 const SHARED_LIMIT = 100;
 const SHARED_WINDOW = "300 s";
 
-const DEFAULT_IMAGE_LIMIT = 100;
+const DEFAULT_DIRECT_IMAGE_LIMIT = 100;
+const DEFAULT_RESIN_IMAGE_LIMIT = 3000;
 const IMAGE_WINDOW = "300 s";
 
 /** One counted view per IP per gallery within the window. */
@@ -23,7 +25,8 @@ const VIEW_LIMIT = 1;
 const VIEW_WINDOW = "300 s";
 
 let sharedLimiter: Ratelimit | null = null;
-let imageLimiter: Ratelimit | null = null;
+let directImageLimiter: Ratelimit | null = null;
+let resinImageLimiter: Ratelimit | null = null;
 let viewLimiter: Ratelimit | null = null;
 let redisWarned = false;
 
@@ -60,21 +63,34 @@ function getSharedLimiter() {
   return sharedLimiter;
 }
 
-export function imageProxyRateLimit(): number {
+export function imageProxyRateLimit(resinEnabled = false): number {
   const configured = Number(process.env.IMAGE_PROXY_RATE_LIMIT);
-  return Number.isSafeInteger(configured) && configured > 0
-    ? configured
-    : DEFAULT_IMAGE_LIMIT;
+  if (Number.isSafeInteger(configured) && configured > 0) {
+    return configured;
+  }
+  return resinEnabled
+    ? DEFAULT_RESIN_IMAGE_LIMIT
+    : DEFAULT_DIRECT_IMAGE_LIMIT;
 }
 
-function getImageLimiter() {
-  if (imageLimiter) return imageLimiter;
-  imageLimiter = createLimiter(
-    imageProxyRateLimit(),
+function getImageLimiter(resinEnabled: boolean) {
+  if (resinEnabled) {
+    if (resinImageLimiter) return resinImageLimiter;
+    resinImageLimiter = createLimiter(
+      imageProxyRateLimit(true),
+      IMAGE_WINDOW,
+      "rl:image-upstream"
+    );
+    return resinImageLimiter;
+  }
+
+  if (directImageLimiter) return directImageLimiter;
+  directImageLimiter = createLimiter(
+    imageProxyRateLimit(false),
     IMAGE_WINDOW,
     "rl:image-upstream"
   );
-  return imageLimiter;
+  return directImageLimiter;
 }
 
 function getViewLimiter() {
@@ -149,9 +165,9 @@ export async function checkImageUpstreamRateLimit(
   region: string = currentRegion()
 ): Promise<RateLimitResult> {
   return runLimit(
-    getImageLimiter(),
+    getImageLimiter(resinEnabled),
     resinEnabled ? "pool:resin" : `region:${region}`,
-    imageProxyRateLimit()
+    imageProxyRateLimit(resinEnabled)
   );
 }
 

@@ -61,7 +61,8 @@ const UPSTREAM_LIMIT_CACHE = cacheHeaders(
  * Proxies upstream images through Vercel Edge + CDN with per-region rate limiting.
  *
  * Rate limit layer (`rl:image-upstream`):
- * - Configurable image attempt budget (`IMAGE_PROXY_RATE_LIMIT`) per 5 minutes
+ * - Defaults to 3000 attempts / 5 min for Resin pool and 100 / 5 min / region
+ *   for direct mode; both can be overridden via `IMAGE_PROXY_RATE_LIMIT`
  * - Resin uses one pool-wide key; direct mode keeps one key per Vercel region
  * - On limit exceed: returns 429 with Retry-After header
  * - On Redis failure: fails open (allows request) to prevent outage

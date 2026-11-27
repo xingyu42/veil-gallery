@@ -40,8 +40,8 @@ UPSTASH_REDIS_REST_TOKEN=...
 # 可选：Resin 原生反代 HTTPS 前缀（包含 Token，必须按 Secret 管理）
 # RESIN_IMAGE_PROXY_BASE_URL=https://resin.example.com/<token>/Default/https/veil.ortlinde.com
 
-# 可选：整个图片代理池每 300 秒允许的实际回源尝试数（默认 100）
-# IMAGE_PROXY_RATE_LIMIT=300
+# 可选：图片代理每 300 秒允许的实际回源尝试数（Resin 默认 3000，直连默认 100）
+# IMAGE_PROXY_RATE_LIMIT=3000
 
 # 手工恢复端点随机密钥（/api/calibrate-offset?key=...；未配置时端点拒绝访问）
 # CRON_SECRET=replace-with-a-long-random-secret
@@ -121,7 +121,7 @@ src/
   - 超限：HTTP 429 + `Retry-After` / `X-RateLimit-*`
   - Redis 未配置或故障：fail-open（放行）
 - **图片代理池配额与 Resin 轮换**：
-  - 独立桶 `rl:image-upstream`；`IMAGE_PROXY_RATE_LIMIT` 配置整个池每 300 秒的尝试总数
+  - 独立桶 `rl:image-upstream`；Resin 模式默认 3000 次 / 300 秒，直连模式默认 100 次 / 300 秒 / 区域，均可通过 `IMAGE_PROXY_RATE_LIMIT` 覆盖
   - Resin 模式遇到 429/403/502/504、连接异常或响应头超时最多尝试 3 次
   - 每次真实回源尝试分别扣费；图片 CDN HIT 不进函数、不扣费
   - 未配置 Resin 时保持 Vercel 区域直连；配置后 Resin 故障不会降级直连
