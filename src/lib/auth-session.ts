@@ -1,0 +1,504 @@
+import { after, type NextRequest, type NextResponse } from "next/server";
+import { ACCOUNT_UNAVAILABLE_MESSAGE, type AuthUser } from "./account-types";
+import {
+  formatEmailMasked,
+  generateSessionToken,
+  hashSessionToken,
+} from "./auth-crypto";
+import { getDb, type DbClient, type DbRow } from "./db";
+import { sanitizeDbErrorMessage } from "./db-error";
+import { getRedis } from "./redis";
+
+export const SESSION_COOKIE_NAME = "vg_session";
+export const SESSION_TTL_SECONDS = 30 * 24 * 60 * 60; // 30 days
+export const SESSION_RENEW_THRESHOLD_SECONDS = 15 * 24 * 60 * 60; // 15 days
+export const SESSION_CACHE_TTL_SECONDS = 600; // 10 minutes
+const SESSION_RENEW_DEBOUNCE_SECONDS = 3600;
+const SESSION_CACHE_PREFIX = "auth:sess:";
+const SESSION_RENEW_LOCK_PREFIX = "auth:renew:";
+
+export class AccountDbUnavailableError extends Error {
+  constructor(message = ACCOUNT_UNAVAILABLE_MESSAGE) {
+    super(message);
+    this.name = "AccountDbUnavailableError";
+  }
+}
+
+export interface SessionResolution {
+  user: AuthUser | null;
+  tokenHash: string | null;
+  refreshedCookieValue: string | null;
+}
+
+export interface CreatedSession {
+  token: string;
+  tokenHash: string;
+  expiresAt: string;
+}
+
+interface CachedSessionPayload {
+  userId: number;
+  username: string;
+  hasEmail: boolean;
+  emailMasked: string | null;
+  historyPaused: boolean;
+  createdAt: string;
+  expiresAt: string;
+}
+
+function sessionCacheKey(tokenHash: string): string {
+  return `${SESSION_CACHE_PREFIX}${tokenHash}`;
+}
+
+function toIsoString(value: unknown): string {
+  if (value instanceof Date) {
+    return value.toISOString();
+  }
+  if (typeof value === "string") {
+    const parsed = Date.parse(value);
+    if (Number.isFinite(parsed)) {
+      return new Date(parsed).toISOString();
+    }
+    return value;
+  }
+  return new Date(0).toISOString();
+}
+
+/**
+ * Map a Postgres `users` row (or joined `user_sessions JOIN users` row) into `AuthUser`.
+ */
+export function mapUserRowToAuthUser(row: DbRow): AuthUser {
+  const hasEmail =
+    row.email_verified_at !== undefined
+      ? Boolean(row.email && row.email_verified_at)
+      : row.has_email !== undefined
+        ? Boolean(row.has_email)
+        : Boolean(row.email);
+
+  const emailMasked =
+    hasEmail && typeof row.email === "string"
+      ? formatEmailMasked(row.email)
+      : null;
+
+  return {
+    id: Number(row.user_id ?? row.id),
+    username: String(row.username ?? ""),
+    hasEmail,
+    emailMasked,
+    historyPaused: Boolean(row.history_paused),
+    createdAt: toIsoString(row.created_at),
+  };
+}
+
+/**
+ * Extract the raw `vg_session` cookie value from a request without touching Redis or Postgres.
+ */
+export function readSessionTokenFromRequest(req: Request): string | null {
+  const maybeNext = req as Partial<NextRequest>;
+  if (maybeNext.cookies && typeof maybeNext.cookies.get === "function") {
+    const val = maybeNext.cookies.get(SESSION_COOKIE_NAME)?.value?.trim();
+    return val ? val : null;
+  }
+
+  const cookieHeader = req.headers.get("cookie");
+  if (!cookieHeader) return null;
+
+  for (const part of cookieHeader.split(";")) {
+    const eqIndex = part.indexOf("=");
+    if (eqIndex <= 0) continue;
+    const name = part.slice(0, eqIndex).trim();
+    if (name !== SESSION_COOKIE_NAME) continue;
+    const rawVal = part.slice(eqIndex + 1).trim();
+    if (!rawVal) return null;
+    try {
+      const decoded = decodeURIComponent(rawVal).trim();
+      return decoded ? decoded : null;
+    } catch {
+      return rawVal;
+    }
+  }
+
+  return null;
+}
+
+function parseCachedSession(raw: unknown): CachedSessionPayload | null {
+  let obj: unknown = raw;
+  if (typeof raw === "string") {
+    try {
+      obj = JSON.parse(raw);
+    } catch {
+      return null;
+    }
+  }
+  if (!obj || typeof obj !== "object") {
+    return null;
+  }
+  const rec = obj as Record<string, unknown>;
+  if (
+    typeof rec.userId !== "number" ||
+    !Number.isSafeInteger(rec.userId) ||
+    typeof rec.username !== "string" ||
+    typeof rec.expiresAt !== "string"
+  ) {
+    return null;
+  }
+  return {
+    userId: rec.userId,
+    username: rec.username,
+    hasEmail: Boolean(rec.hasEmail),
+    emailMasked: typeof rec.emailMasked === "string" ? rec.emailMasked : null,
+    historyPaused: Boolean(rec.historyPaused),
+    createdAt: typeof rec.createdAt === "string" ? rec.createdAt : "",
+    expiresAt: rec.expiresAt,
+  };
+}
+
+async function writeSessionCache(
+  tokenHash: string,
+  user: AuthUser,
+  expiresAt: string
+): Promise<void> {
+  const redis = getRedis();
+  if (!redis) return;
+
+  const expiresAtMs = Date.parse(expiresAt);
+  if (!Number.isFinite(expiresAtMs)) return;
+  const remainingSeconds = Math.floor((expiresAtMs - Date.now()) / 1000);
+  if (remainingSeconds <= 0) return;
+
+  const ttlSeconds = Math.min(SESSION_CACHE_TTL_SECONDS, remainingSeconds);
+  const payload: CachedSessionPayload = {
+    userId: user.id,
+    username: user.username,
+    hasEmail: user.hasEmail,
+    emailMasked: user.emailMasked,
+    historyPaused: user.historyPaused,
+    createdAt: user.createdAt,
+    expiresAt,
+  };
+
+  try {
+    await redis.set(sessionCacheKey(tokenHash), JSON.stringify(payload), {
+      ex: ttlSeconds,
+    });
+  } catch (error) {
+    console.warn(
+      "[auth-session] Failed to cache session in Redis:",
+      sanitizeDbErrorMessage(error)
+    );
+  }
+}
+
+async function deleteSessionCaches(tokenHashes: readonly string[]): Promise<void> {
+  if (tokenHashes.length === 0) return;
+  const redis = getRedis();
+  if (!redis) return;
+
+  const keys = tokenHashes.map(sessionCacheKey);
+  try {
+    await redis.del(...keys);
+  } catch (error) {
+    console.warn(
+      "[auth-session] Failed to delete session cache keys in Redis:",
+      sanitizeDbErrorMessage(error)
+    );
+  }
+}
+
+async function renewSessionInDb(
+  db: DbClient,
+  tokenHash: string
+): Promise<string | null> {
+  const nextExpiresAt = new Date(
+    Date.now() + SESSION_TTL_SECONDS * 1000
+  ).toISOString();
+  const rows = await db.query(
+    `UPDATE user_sessions
+     SET expires_at = $2::timestamptz,
+         last_seen_at = NOW()
+     WHERE token_hash = $1
+       AND expires_at > NOW()
+       AND expires_at < NOW() + INTERVAL '15 days'
+     RETURNING expires_at`,
+    [tokenHash, nextExpiresAt]
+  );
+  if (rows.length === 0) {
+    return null;
+  }
+  return toIsoString(rows[0]!.expires_at);
+}
+
+function scheduleExpiredSessionCleanup(db: DbClient): void {
+  try {
+    after(async () => {
+      try {
+        await db.query(
+          `DELETE FROM user_sessions
+           WHERE token_hash IN (
+             SELECT token_hash
+             FROM user_sessions
+             WHERE expires_at < NOW()
+             LIMIT 100
+           )`
+        );
+      } catch (error) {
+        console.warn(
+          "[auth-session] Async expired session cleanup failed:",
+          sanitizeDbErrorMessage(error)
+        );
+      }
+    });
+  } catch {
+    // Ignore when called outside Next.js request scope.
+  }
+}
+
+/**
+ * Resolve the current session from `vg_session`.
+ * - Returns null user with ZERO Redis/Neon calls when the cookie is absent.
+ * - Reads Redis `auth:sess:{tokenHash}` first, falling back to Neon on miss.
+ * - Throws `AccountDbUnavailableError` when a cookie is present, Redis misses, and Neon fails.
+ */
+export async function getSession(req: Request): Promise<SessionResolution> {
+  const rawToken = readSessionTokenFromRequest(req);
+  if (!rawToken) {
+    return { user: null, tokenHash: null, refreshedCookieValue: null };
+  }
+
+  const tokenHash = hashSessionToken(rawToken);
+  const redis = getRedis();
+
+  if (redis) {
+    try {
+      const rawCached = await redis.get(sessionCacheKey(tokenHash));
+      const cached = parseCachedSession(rawCached);
+      if (cached) {
+        const expiresAtMs = Date.parse(cached.expiresAt);
+        if (!Number.isFinite(expiresAtMs) || expiresAtMs <= Date.now()) {
+          await deleteSessionCaches([tokenHash]);
+          return { user: null, tokenHash: null, refreshedCookieValue: null };
+        }
+
+        const user: AuthUser = {
+          id: cached.userId,
+          username: cached.username,
+          hasEmail: cached.hasEmail,
+          emailMasked: cached.emailMasked,
+          historyPaused: cached.historyPaused,
+          createdAt: cached.createdAt,
+        };
+
+        let refreshedCookieValue: string | null = null;
+        const remainingSeconds = Math.floor((expiresAtMs - Date.now()) / 1000);
+        if (remainingSeconds < SESSION_RENEW_THRESHOLD_SECONDS) {
+          try {
+            const lockAcquired = await redis.set(
+              `${SESSION_RENEW_LOCK_PREFIX}${tokenHash}`,
+              "1",
+              { ex: SESSION_RENEW_DEBOUNCE_SECONDS, nx: true }
+            );
+            if (lockAcquired) {
+              const db = getDb();
+              if (db) {
+                const renewedExpiry = await renewSessionInDb(db, tokenHash);
+                if (renewedExpiry) {
+                  await writeSessionCache(tokenHash, user, renewedExpiry);
+                  refreshedCookieValue = rawToken;
+                }
+              }
+            }
+          } catch {
+            // Sliding renewal on cache hit is best-effort and fails open.
+          }
+        }
+
+        return { user, tokenHash, refreshedCookieValue };
+      }
+    } catch (error) {
+      console.warn(
+        "[auth-session] Redis session read failed, falling back to DB:",
+        sanitizeDbErrorMessage(error)
+      );
+    }
+  }
+
+  const db = getDb();
+  if (!db) {
+    throw new AccountDbUnavailableError();
+  }
+
+  let rows: DbRow[];
+  try {
+    rows = await db.query(
+      `SELECT
+         u.id AS user_id,
+         u.username,
+         (u.email_lower IS NOT NULL AND u.email_verified_at IS NOT NULL) AS has_email,
+         u.email,
+         u.history_paused,
+         u.created_at,
+         s.expires_at
+       FROM user_sessions s
+       JOIN users u ON u.id = s.user_id
+       WHERE s.token_hash = $1
+         AND s.expires_at > NOW()
+       LIMIT 1`,
+      [tokenHash]
+    );
+  } catch (error) {
+    throw new AccountDbUnavailableError(sanitizeDbErrorMessage(error));
+  }
+
+  if (rows.length === 0) {
+    return { user: null, tokenHash: null, refreshedCookieValue: null };
+  }
+
+  const row = rows[0]!;
+  const user = mapUserRowToAuthUser(row);
+  let effectiveExpiresAt = toIsoString(row.expires_at);
+  const expiresAtMs = Date.parse(effectiveExpiresAt);
+  if (!Number.isFinite(expiresAtMs) || expiresAtMs <= Date.now()) {
+    return { user: null, tokenHash: null, refreshedCookieValue: null };
+  }
+
+  let refreshedCookieValue: string | null = null;
+  const remainingSeconds = Math.floor((expiresAtMs - Date.now()) / 1000);
+  if (remainingSeconds < SESSION_RENEW_THRESHOLD_SECONDS) {
+    try {
+      const renewedExpiry = await renewSessionInDb(db, tokenHash);
+      if (renewedExpiry) {
+        effectiveExpiresAt = renewedExpiry;
+        refreshedCookieValue = rawToken;
+      }
+    } catch (error) {
+      console.warn(
+        "[auth-session] Sliding session renewal failed:",
+        sanitizeDbErrorMessage(error)
+      );
+    }
+  }
+
+  await writeSessionCache(tokenHash, user, effectiveExpiresAt);
+  return { user, tokenHash, refreshedCookieValue };
+}
+
+/**
+ * Create a new persistent Member session in Neon (`SHA-256` token digest),
+ * seed Redis cache, and schedule bounded expired-session cleanup via `after()`.
+ */
+export async function createSession(
+  db: DbClient,
+  user: AuthUser
+): Promise<CreatedSession> {
+  const token = generateSessionToken();
+  const tokenHash = hashSessionToken(token);
+  const expiresAt = new Date(
+    Date.now() + SESSION_TTL_SECONDS * 1000
+  ).toISOString();
+
+  await db.query(
+    `INSERT INTO user_sessions (token_hash, user_id, expires_at)
+     VALUES ($1, $2, $3::timestamptz)`,
+    [tokenHash, user.id, expiresAt]
+  );
+
+  await writeSessionCache(tokenHash, user, expiresAt);
+  scheduleExpiredSessionCleanup(db);
+
+  return { token, tokenHash, expiresAt };
+}
+
+/**
+ * Revoke a single session by `tokenHash` in Neon and evict its Redis cache entry.
+ */
+export async function revokeSessionByHash(
+  db: DbClient,
+  tokenHash: string
+): Promise<void> {
+  await db.query("DELETE FROM user_sessions WHERE token_hash = $1", [
+    tokenHash,
+  ]);
+  await deleteSessionCaches([tokenHash]);
+  scheduleExpiredSessionCleanup(db);
+}
+
+/**
+ * Revoke all sessions for `userId` in Neon and delete all matching Redis cache keys.
+ */
+export async function revokeAllUserSessions(
+  db: DbClient,
+  userId: number
+): Promise<void> {
+  const rows = await db.query(
+    "DELETE FROM user_sessions WHERE user_id = $1 RETURNING token_hash",
+    [userId]
+  );
+  const hashes = rows
+    .map((r) => (typeof r.token_hash === "string" ? r.token_hash : ""))
+    .filter(Boolean);
+  await deleteSessionCaches(hashes);
+}
+
+/**
+ * Evict Redis session cache entries for all active sessions of `userId`
+ * after profile/settings mutations (e.g., email bind/unbind, history_paused toggle).
+ */
+export async function invalidateUserSessionCaches(
+  db: DbClient,
+  userId: number
+): Promise<void> {
+  const rows = await db.query(
+    "SELECT token_hash FROM user_sessions WHERE user_id = $1",
+    [userId]
+  );
+  const hashes = rows
+    .map((r) => (typeof r.token_hash === "string" ? r.token_hash : ""))
+    .filter(Boolean);
+  await deleteSessionCaches(hashes);
+}
+
+/**
+ * Cookie options for setting or refreshing `vg_session`.
+ */
+export function buildSessionCookieOptions(maxAge = SESSION_TTL_SECONDS) {
+  return {
+    httpOnly: true,
+    sameSite: "lax" as const,
+    path: "/",
+    maxAge,
+    secure: process.env.NODE_ENV === "production",
+  };
+}
+
+/**
+ * Cookie options for clearing `vg_session`.
+ */
+export function clearSessionCookieOptions() {
+  return {
+    httpOnly: true,
+    sameSite: "lax" as const,
+    path: "/",
+    maxAge: 0,
+    expires: new Date(0),
+    secure: process.env.NODE_ENV === "production",
+  };
+}
+
+/**
+ * Attach a newly issued or sliding-renewed `vg_session` cookie onto a `NextResponse`.
+ */
+export function applySessionCookie(
+  res: NextResponse,
+  token: string
+): NextResponse {
+  res.cookies.set(SESSION_COOKIE_NAME, token, buildSessionCookieOptions());
+  return res;
+}
+
+/**
+ * Clear the `vg_session` cookie onto a `NextResponse`.
+ */
+export function clearSessionCookie(res: NextResponse): NextResponse {
+  res.cookies.set(SESSION_COOKIE_NAME, "", clearSessionCookieOptions());
+  return res;
+}
