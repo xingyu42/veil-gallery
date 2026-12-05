@@ -59,3 +59,29 @@ _Avoid_: fuzzy tag filter, fallback tag search
 **Model Alias Expansion**:
 Automatic query expansion that links a Chinese model name to its corresponding Latin/pinyin name learned from already-enriched galleries, without maintaining a manual synonym table.
 _Avoid_: synonym table, manual mapping
+
+### Member & Interactions
+
+**Visitor**:
+An unauthenticated reader browsing Veil Gallery publicly without signing in.
+_Avoid_: guest, anonymous user, unlogged user
+
+**Member**:
+A registered reader signed in to a Veil Gallery account with access to private Bookmarks, public Likes, and personal View History.
+_Avoid_: user (when ambiguous with Visitor), account holder, subscriber
+
+**Bookmark**:
+A private gallery-level save in a Member's personal collection, visible only to that Member and excluded from public popularity rankings.
+_Avoid_: favorite, saved item, star, like
+
+**Like**:
+A public gallery-level endorsement from a Member that appears in their personal liked list, increments the gallery's public like count, and boosts its Composite Popularity Score.
+_Avoid_: upvote, heart, bookmark, favorite
+
+**View History**:
+A private, gallery-level chronological log of Displayable Galleries a Member has opened, deduplicated per gallery and optionally paused by the Member.
+_Avoid_: watch history, browsing log, reading progress
+
+**Composite Popularity Score**:
+A time-windowed ranking signal combining deduplicated gallery views and active Member Likes (weighted higher than a single view) to order the Popular boards.
+_Avoid_: PV score, hot score, view count, like rank
