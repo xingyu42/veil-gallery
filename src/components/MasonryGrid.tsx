@@ -9,13 +9,14 @@ import {
   useState,
 } from "react";
 import { useAuth } from "./AuthProvider";
-import GalleryCard from "./GalleryCard";
+import GalleryCard, { type GalleryCardAction } from "./GalleryCard";
 import { useInteractions } from "./InteractionsProvider";
 import type { GalleryListItem } from "@/lib/types";
 
 interface Props {
   items: GalleryListItem[];
   priorityCount?: number;
+  itemAction?: GalleryCardAction;
 }
 
 const MIN_COVER_RATIO = 0.52;
@@ -75,7 +76,11 @@ function getNormalizedRatio(
  * single flat CSS Grid parent so SSR renders exact breakpoint column counts and
  * decode-time ratio refinements never move cards across DOM parents or remount.
  */
-export default function MasonryGrid({ items, priorityCount = 8 }: Props) {
+export default function MasonryGrid({
+  items,
+  priorityCount = 8,
+  itemAction,
+}: Props) {
   const { authenticated } = useAuth();
   const { hydrateIds } = useInteractions();
   const containerRef = useRef<HTMLDivElement | null>(null);
@@ -304,6 +309,7 @@ export default function MasonryGrid({ items, priorityCount = 8 }: Props) {
               onRatioDetected={
                 hasExplicitSize(item) ? undefined : handleRatioDetected
               }
+              itemAction={itemAction}
             />
           </div>
         </div>

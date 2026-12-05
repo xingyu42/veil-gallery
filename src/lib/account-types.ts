@@ -32,6 +32,50 @@ export interface MeBookmarksResponse {
   next_offset: number;
 }
 
+export type MeLikesResponse = MeBookmarksResponse;
+
+export interface MeLikeMutationResponse {
+  galleryId: number;
+  liked: boolean;
+  likeCount: number;
+}
+
+export type MeHistoryItem = GalleryListItem & {
+  viewed_at: string;
+};
+
+export interface MeHistoryResponse {
+  items: MeHistoryItem[];
+  total: number;
+  has_next: boolean;
+  next_offset: number;
+  paused: boolean;
+}
+
+export type MeTab = "bookmarks" | "likes" | "history" | "settings";
+
+export const ME_TABS: readonly MeTab[] = [
+  "bookmarks",
+  "likes",
+  "history",
+  "settings",
+] as const;
+
+const ME_TAB_SET = new Set<string>(ME_TABS);
+
+/**
+ * Normalize an arbitrary `?tab=` query value to one of the four `/me` tabs,
+ * defaulting safely to `"bookmarks"`.
+ */
+export function normalizeMeTab(
+  raw: string | string[] | null | undefined
+): MeTab {
+  const first = Array.isArray(raw) ? raw[0] : raw;
+  if (typeof first !== "string") return "bookmarks";
+  const normalized = first.trim().toLowerCase();
+  return ME_TAB_SET.has(normalized) ? (normalized as MeTab) : "bookmarks";
+}
+
 export interface MeBookmarkMutationResponse {
   galleryId: number;
   bookmarked: boolean;
