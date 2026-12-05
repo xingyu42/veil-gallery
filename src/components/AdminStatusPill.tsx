@@ -42,7 +42,7 @@ export default function AdminStatusPill({
           aria-hidden="true"
         />
       )}
-      <span>{label}</span>
+      <span className="translate-y-px">{label}</span>
     </span>
   );
 }

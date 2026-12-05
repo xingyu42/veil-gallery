@@ -433,7 +433,7 @@ export function AdminOverviewSection({
                           key={item.key}
                           className="transition-colors duration-150 ease-[var(--ease-out)] hover:bg-surface-hover/50"
                         >
-                          <td className="whitespace-nowrap px-4 py-2.5">
+                          <td className="whitespace-nowrap px-4 py-2.5 align-middle">
                             <div className="flex items-center gap-2">
                               <span className="font-mono text-foreground">
                                 {item.key}
@@ -445,10 +445,10 @@ export function AdminOverviewSection({
                               )}
                             </div>
                           </td>
-                          <td className="whitespace-nowrap px-4 py-2.5 font-mono text-[11px] tabular-nums text-muted">
+                          <td className="whitespace-nowrap px-4 py-2.5 align-middle font-mono text-[11px] tabular-nums text-muted">
                             {formatUtc8DateTime(item.updatedAt)}
                           </td>
-                          <td className="px-4 py-2.5">
+                          <td className="px-4 py-2.5 align-middle">
                             {entries.length === 0 ? (
                               <span className="text-subtle">—</span>
                             ) : (
@@ -586,23 +586,23 @@ export function AdminAuditSection({
                   key={log.id}
                   className="transition-colors duration-150 ease-[var(--ease-out)] hover:bg-surface-hover/50"
                 >
-                  <td className="whitespace-nowrap px-4 py-2.5 font-mono text-[11px] tabular-nums text-muted">
+                  <td className="whitespace-nowrap px-4 py-2.5 align-middle font-mono text-[11px] tabular-nums text-muted">
                     {formatUtc8DateTime(log.createdAt)}
                   </td>
-                  <td className="whitespace-nowrap px-4 py-2.5 font-medium text-foreground">
+                  <td className="whitespace-nowrap px-4 py-2.5 align-middle font-medium text-foreground">
                     {log.actorUsername}
                   </td>
-                  <td className="whitespace-nowrap px-4 py-2.5">
+                  <td className="whitespace-nowrap px-4 py-2.5 align-middle">
                     <span className="inline-flex rounded-md border border-border/70 bg-background/50 px-2 py-0.5 font-mono text-[11px] text-muted">
                       {log.action}
                     </span>
                   </td>
-                  <td className="whitespace-nowrap px-4 py-2.5 font-mono text-[11px] text-muted">
+                  <td className="whitespace-nowrap px-4 py-2.5 align-middle font-mono text-[11px] text-muted">
                     {log.targetId
                       ? `${log.targetType}#${log.targetId}`
                       : log.targetType}
                   </td>
-                  <td className="px-4 py-2.5 text-foreground">{log.summary}</td>
+                  <td className="px-4 py-2.5 align-middle text-foreground">{log.summary}</td>
                 </tr>
               ))}
             </tbody>

@@ -409,10 +409,10 @@ export function AdminMembersList({
                 <th className="px-4 py-2.5 font-medium">状态</th>
                 <th className="px-4 py-2.5 font-medium">邮箱</th>
                 <th className="px-4 py-2.5 font-medium">注册时间</th>
-                <th className="px-3 py-2.5 text-right font-medium">收藏</th>
-                <th className="px-3 py-2.5 text-right font-medium">点赞</th>
-                <th className="px-3 py-2.5 text-right font-medium">在线会话</th>
-                <th className="px-4 py-2.5 text-right font-medium">操作</th>
+                <th className="w-20 px-3 py-2.5 text-center font-medium">收藏</th>
+                <th className="w-20 px-3 py-2.5 text-center font-medium">点赞</th>
+                <th className="w-24 px-3 py-2.5 text-center font-medium">在线会话</th>
+                <th className="w-px whitespace-nowrap px-4 py-2.5 text-left font-medium">操作</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-border/60">
@@ -427,7 +427,7 @@ export function AdminMembersList({
                     key={member.id}
                     className="transition-colors duration-150 ease-[var(--ease-out)] hover:bg-surface-hover/50"
                   >
-                    <td className="whitespace-nowrap px-4 py-2.5">
+                    <td className="whitespace-nowrap px-4 py-2.5 align-middle">
                       <div className="flex items-center gap-2">
                         <span className="font-medium text-foreground">
                           {member.username}
@@ -446,7 +446,7 @@ export function AdminMembersList({
                         )}
                       </div>
                     </td>
-                    <td className="px-4 py-2.5">
+                    <td className="px-4 py-2.5 align-middle">
                       <div className="flex flex-col items-start gap-1">
                         <AdminStatusPill
                           tone={isDisabled ? "danger" : "ok"}
@@ -459,39 +459,39 @@ export function AdminMembersList({
                         )}
                       </div>
                     </td>
-                    <td className="whitespace-nowrap px-4 py-2.5 font-mono text-[11px]">
+                    <td className="whitespace-nowrap px-4 py-2.5 align-middle font-mono text-[11px]">
                       {member.hasEmail && member.emailMasked ? (
                         <span className="text-muted">{member.emailMasked}</span>
                       ) : (
                         <span className="text-subtle">未绑定邮箱</span>
                       )}
                     </td>
-                    <td className="whitespace-nowrap px-4 py-2.5 font-mono text-[11px] tabular-nums text-muted">
+                    <td className="whitespace-nowrap px-4 py-2.5 align-middle font-mono text-[11px] tabular-nums text-muted">
                       {formatUtc8DateTime(member.createdAt)}
                     </td>
-                    <td className="whitespace-nowrap px-3 py-2.5 text-right font-medium tabular-nums text-foreground">
+                    <td className="w-20 whitespace-nowrap px-3 py-2.5 text-center align-middle font-medium tabular-nums text-foreground">
                       {member.bookmarkCount.toLocaleString()}
                     </td>
-                    <td className="whitespace-nowrap px-3 py-2.5 text-right font-medium tabular-nums text-foreground">
+                    <td className="w-20 whitespace-nowrap px-3 py-2.5 text-center align-middle font-medium tabular-nums text-foreground">
                       {member.likeCount.toLocaleString()}
                     </td>
-                    <td className="whitespace-nowrap px-3 py-2.5 text-right font-medium tabular-nums text-foreground">
+                    <td className="w-24 whitespace-nowrap px-3 py-2.5 text-center align-middle font-medium tabular-nums text-foreground">
                       {member.activeSessionCount.toLocaleString()}
                     </td>
-                    <td className="whitespace-nowrap px-4 py-2.5 text-right">
+                    <td className="w-px whitespace-nowrap px-4 py-2.5 text-left align-middle">
                       <div className="inline-flex items-center gap-1.5">
                         <button
                           type="button"
                           disabled={isSelf || isPending}
                           onClick={() => onForceLogout(member)}
-                          className="inline-flex h-7 items-center gap-1 rounded-full border border-border bg-background/60 px-2.5 text-[11px] font-medium text-foreground transition-colors duration-150 ease-[var(--ease-out)] hover:bg-surface-hover disabled:opacity-40"
+                          className="inline-flex h-7 items-center gap-1 rounded-full border border-border bg-background/60 px-2.5 text-xs font-medium leading-none text-foreground transition-colors duration-150 ease-[var(--ease-out)] hover:bg-surface-hover disabled:opacity-40"
                         >
                           <LogOut
                             className="h-3 w-3 text-muted"
                             strokeWidth={1.75}
                             aria-hidden="true"
                           />
-                          <span>强退</span>
+                          <span className="translate-y-px">强退</span>
                         </button>
 
                         {isDisabled ? (
@@ -499,28 +499,28 @@ export function AdminMembersList({
                             type="button"
                             disabled={isProtected || isPending}
                             onClick={() => onUnban(member)}
-                            className="inline-flex h-7 items-center gap-1 rounded-full border border-border bg-background/60 px-2.5 text-[11px] font-medium text-foreground transition-colors duration-150 ease-[var(--ease-out)] hover:bg-surface-hover disabled:opacity-40"
+                            className="inline-flex h-7 items-center gap-1 rounded-full border border-border bg-background/60 px-2.5 text-xs font-medium leading-none text-foreground transition-colors duration-150 ease-[var(--ease-out)] hover:bg-surface-hover disabled:opacity-40"
                           >
                             <UserCheck
                               className="h-3 w-3"
                               strokeWidth={1.75}
                               aria-hidden="true"
                             />
-                            <span>解封</span>
+                            <span className="translate-y-px">解封</span>
                           </button>
                         ) : (
                           <button
                             type="button"
                             disabled={isProtected || isPending}
                             onClick={() => onOpenBan(member)}
-                            className="inline-flex h-7 items-center gap-1 rounded-full border border-status-warning/25 bg-status-warning/10 px-2.5 text-[11px] font-medium text-status-warning transition-colors duration-150 ease-[var(--ease-out)] hover:bg-status-warning/20 disabled:opacity-40"
+                            className="inline-flex h-7 items-center gap-1 rounded-full border border-status-warning/25 bg-status-warning/10 px-2.5 text-xs font-medium leading-none text-status-warning transition-colors duration-150 ease-[var(--ease-out)] hover:bg-status-warning/20 disabled:opacity-40"
                           >
                             <Ban
                               className="h-3 w-3"
                               strokeWidth={1.75}
                               aria-hidden="true"
                             />
-                            <span>停用</span>
+                            <span className="translate-y-px">停用</span>
                           </button>
                         )}
 
@@ -528,14 +528,14 @@ export function AdminMembersList({
                           type="button"
                           disabled={isProtected || isPending}
                           onClick={() => onOpenDelete(member)}
-                          className="inline-flex h-7 items-center gap-1 rounded-full border border-status-danger/25 bg-status-danger/10 px-2.5 text-[11px] font-medium text-status-danger transition-colors duration-150 ease-[var(--ease-out)] hover:bg-status-danger/20 disabled:opacity-40"
+                          className="inline-flex h-7 items-center gap-1 rounded-full border border-status-danger/25 bg-status-danger/10 px-2.5 text-xs font-medium leading-none text-status-danger transition-colors duration-150 ease-[var(--ease-out)] hover:bg-status-danger/20 disabled:opacity-40"
                         >
                           <Trash2
                             className="h-3 w-3"
                             strokeWidth={1.75}
                             aria-hidden="true"
                           />
-                          <span>删除</span>
+                          <span className="translate-y-px">删除</span>
                         </button>
                       </div>
                     </td>

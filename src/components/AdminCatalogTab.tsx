@@ -456,10 +456,10 @@ export function AdminCatalogSection({
                 <th className="px-4 py-2.5 font-medium">编号</th>
                 <th className="px-4 py-2.5 font-medium">标题</th>
                 <th className="px-4 py-2.5 font-medium">分类</th>
-                <th className="px-4 py-2.5 font-medium">张数</th>
+                <th className="w-24 px-3 py-2.5 text-center font-medium">张数</th>
                 <th className="px-4 py-2.5 font-medium">状态</th>
-                <th className="px-4 py-2.5 font-medium">赞数</th>
-                <th className="px-4 py-2.5 text-right font-medium">操作</th>
+                <th className="w-20 px-3 py-2.5 text-center font-medium">赞数</th>
+                <th className="w-px whitespace-nowrap px-4 py-2.5 text-left font-medium">操作</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-border/60">
@@ -471,7 +471,7 @@ export function AdminCatalogSection({
                     key={item.id}
                     className="transition-colors duration-150 ease-[var(--ease-out)] hover:bg-surface-hover/50"
                   >
-                    <td className="whitespace-nowrap px-4 py-2.5 font-mono tabular-nums text-muted">
+                    <td className="whitespace-nowrap px-4 py-2.5 align-middle font-mono tabular-nums text-muted">
                       {isHidden ? (
                         `#${item.id}`
                       ) : (
@@ -483,16 +483,16 @@ export function AdminCatalogSection({
                         </Link>
                       )}
                     </td>
-                    <td className="max-w-xs truncate px-4 py-2.5 font-medium text-foreground">
+                    <td className="max-w-xs truncate px-4 py-2.5 align-middle font-medium text-foreground">
                       {item.title}
                     </td>
-                    <td className="whitespace-nowrap px-4 py-2.5 text-muted">
+                    <td className="whitespace-nowrap px-4 py-2.5 align-middle text-muted">
                       {item.category ?? "—"}
                     </td>
-                    <td className="whitespace-nowrap px-4 py-2.5 font-mono text-[11px] tabular-nums text-muted">
+                    <td className="w-24 whitespace-nowrap px-3 py-2.5 text-center align-middle font-mono text-[11px] tabular-nums text-muted">
                       {item.uploadedImages}/{item.imageCount}P
                     </td>
-                    <td className="whitespace-nowrap px-4 py-2.5">
+                    <td className="whitespace-nowrap px-4 py-2.5 align-middle">
                       <div className="flex items-center gap-1.5">
                         {isHidden && (
                           <AdminStatusPill tone="danger" label="已屏蔽" />
@@ -503,16 +503,16 @@ export function AdminCatalogSection({
                         />
                       </div>
                     </td>
-                    <td className="whitespace-nowrap px-4 py-2.5 tabular-nums text-foreground">
+                    <td className="w-20 whitespace-nowrap px-3 py-2.5 text-center align-middle tabular-nums text-foreground">
                       {item.likeCount.toLocaleString()}
                     </td>
-                    <td className="whitespace-nowrap px-4 py-2.5 text-right">
+                    <td className="w-px whitespace-nowrap px-4 py-2.5 text-left align-middle">
                       <div className="inline-flex items-center gap-1.5">
                         <button
                           type="button"
                           disabled={isBusy}
                           onClick={() => onRefreshGallery(item.id)}
-                          className="inline-flex items-center gap-1 rounded-full border border-border bg-background/60 px-2.5 py-1 text-[11px] font-medium text-foreground transition-colors hover:bg-surface-hover disabled:opacity-50"
+                          className="inline-flex h-7 items-center gap-1 rounded-full border border-border bg-background/60 px-2.5 text-xs font-medium leading-none text-foreground transition-colors hover:bg-surface-hover disabled:opacity-50"
                         >
                           <RefreshCw
                             className={`h-3 w-3 text-muted ${
@@ -521,35 +521,35 @@ export function AdminCatalogSection({
                             strokeWidth={1.75}
                             aria-hidden="true"
                           />
-                          <span>刷新元数据</span>
+                          <span className="translate-y-px">刷新元数据</span>
                         </button>
                         {isHidden ? (
                           <button
                             type="button"
                             disabled={isBusy}
                             onClick={() => onUnhideGallery(item.id)}
-                            className="inline-flex items-center gap-1 rounded-full border border-foreground/20 bg-foreground/10 px-2.5 py-1 text-[11px] font-medium text-foreground transition-colors hover:bg-foreground/20 disabled:opacity-50"
+                            className="inline-flex h-7 items-center gap-1 rounded-full border border-foreground/20 bg-foreground/10 px-2.5 text-xs font-medium leading-none text-foreground transition-colors hover:bg-foreground/20 disabled:opacity-50"
                           >
                             <Eye
                               className="h-3 w-3"
                               strokeWidth={1.75}
                               aria-hidden="true"
                             />
-                            <span>恢复展示</span>
+                            <span className="translate-y-px">恢复展示</span>
                           </button>
                         ) : (
                           <button
                             type="button"
                             disabled={isBusy}
                             onClick={() => onOpenHideDialog(item)}
-                            className="inline-flex items-center gap-1 rounded-full border border-status-danger/25 bg-status-danger/10 px-2.5 py-1 text-[11px] font-medium text-status-danger transition-colors hover:bg-status-danger/20 disabled:opacity-50"
+                            className="inline-flex h-7 items-center gap-1 rounded-full border border-status-danger/25 bg-status-danger/10 px-2.5 text-xs font-medium leading-none text-status-danger transition-colors hover:bg-status-danger/20 disabled:opacity-50"
                           >
                             <EyeOff
                               className="h-3 w-3"
                               strokeWidth={1.75}
                               aria-hidden="true"
                             />
-                            <span>屏蔽</span>
+                            <span className="translate-y-px">屏蔽</span>
                           </button>
                         )}
                       </div>
@@ -679,13 +679,13 @@ export function AdminPopularSection({
           <table className="w-full min-w-[760px] border-collapse text-left text-xs">
             <thead>
               <tr className="border-b border-border bg-background/40 text-[11px] text-muted">
-                <th className="px-4 py-2.5 font-medium">名次</th>
+                <th className="w-16 px-3 py-2.5 text-center font-medium">名次</th>
                 <th className="px-4 py-2.5 font-medium">编号</th>
                 <th className="px-4 py-2.5 font-medium">标题</th>
                 <th className="px-4 py-2.5 font-medium">分类</th>
-                <th className="px-4 py-2.5 font-medium">综合热度分</th>
-                <th className="px-4 py-2.5 font-medium">公开赞数</th>
-                <th className="px-4 py-2.5 text-right font-medium">操作</th>
+                <th className="w-28 px-3 py-2.5 text-center font-medium">综合热度分</th>
+                <th className="w-24 px-3 py-2.5 text-center font-medium">公开赞数</th>
+                <th className="w-px whitespace-nowrap px-4 py-2.5 text-left font-medium">操作</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-border/60">
@@ -697,7 +697,7 @@ export function AdminPopularSection({
                     className="transition-colors duration-150 ease-[var(--ease-out)] hover:bg-surface-hover/50"
                   >
                     <td
-                      className={`whitespace-nowrap px-4 py-2.5 font-mono tabular-nums ${
+                      className={`w-16 whitespace-nowrap px-3 py-2.5 text-center align-middle font-mono tabular-nums ${
                         item.rank <= 3
                           ? "font-semibold text-foreground"
                           : "text-muted"
@@ -705,7 +705,7 @@ export function AdminPopularSection({
                     >
                       #{item.rank}
                     </td>
-                    <td className="whitespace-nowrap px-4 py-2.5 font-mono tabular-nums text-muted">
+                    <td className="whitespace-nowrap px-4 py-2.5 align-middle font-mono tabular-nums text-muted">
                       {item.hidden ? (
                         `#${item.galleryId}`
                       ) : (
@@ -717,7 +717,7 @@ export function AdminPopularSection({
                         </Link>
                       )}
                     </td>
-                    <td className="max-w-xs px-4 py-2.5 font-medium text-foreground">
+                    <td className="max-w-xs px-4 py-2.5 align-middle font-medium text-foreground">
                       <div className="flex items-center gap-2">
                         <span className="truncate">{item.title}</span>
                         {item.hidden && (
@@ -725,42 +725,42 @@ export function AdminPopularSection({
                         )}
                       </div>
                     </td>
-                    <td className="whitespace-nowrap px-4 py-2.5 text-muted">
+                    <td className="whitespace-nowrap px-4 py-2.5 align-middle text-muted">
                       {item.category ?? "—"}
                     </td>
-                    <td className="whitespace-nowrap px-4 py-2.5 font-mono tabular-nums text-foreground">
+                    <td className="w-28 whitespace-nowrap px-3 py-2.5 text-center align-middle font-mono tabular-nums text-foreground">
                       {item.score.toLocaleString()}
                     </td>
-                    <td className="whitespace-nowrap px-4 py-2.5 tabular-nums text-foreground">
+                    <td className="w-24 whitespace-nowrap px-3 py-2.5 text-center align-middle tabular-nums text-foreground">
                       {item.likeCount.toLocaleString()}
                     </td>
-                    <td className="whitespace-nowrap px-4 py-2.5 text-right">
+                    <td className="w-px whitespace-nowrap px-4 py-2.5 text-left align-middle">
                       <div className="inline-flex items-center gap-1.5">
                         <button
                           type="button"
                           disabled={isBusy}
                           onClick={() => onRecalibrateLikes(item.galleryId)}
-                          className="inline-flex items-center gap-1 rounded-full border border-border bg-background/60 px-2.5 py-1 text-[11px] font-medium text-foreground transition-colors hover:bg-surface-hover disabled:opacity-50"
+                          className="inline-flex h-7 items-center gap-1 rounded-full border border-border bg-background/60 px-2.5 text-xs font-medium leading-none text-foreground transition-colors hover:bg-surface-hover disabled:opacity-50"
                         >
                           <Heart
                             className="h-3 w-3 text-muted"
                             strokeWidth={1.75}
                             aria-hidden="true"
                           />
-                          <span>校准赞数</span>
+                          <span className="translate-y-px">校准赞数</span>
                         </button>
                         <button
                           type="button"
                           disabled={isBusy}
                           onClick={() => onOpenRemoveDialog(item)}
-                          className="inline-flex items-center gap-1 rounded-full border border-status-danger/25 bg-status-danger/10 px-2.5 py-1 text-[11px] font-medium text-status-danger transition-colors hover:bg-status-danger/20 disabled:opacity-50"
+                          className="inline-flex h-7 items-center gap-1 rounded-full border border-status-danger/25 bg-status-danger/10 px-2.5 text-xs font-medium leading-none text-status-danger transition-colors hover:bg-status-danger/20 disabled:opacity-50"
                         >
                           <Trash2
                             className="h-3 w-3"
                             strokeWidth={1.75}
                             aria-hidden="true"
                           />
-                          <span>移出榜单</span>
+                          <span className="translate-y-px">移出榜单</span>
                         </button>
                       </div>
                     </td>
