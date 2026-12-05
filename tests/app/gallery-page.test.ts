@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { createElement, type ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -45,7 +47,10 @@ vi.mock("@/lib/db", async () => {
   return { getDb: resolved.getDb };
 });
 
-import GalleryPage, { generateMetadata } from "@/app/gallery/[id]/page";
+import GalleryPage, {
+  generateMetadata,
+  revalidate,
+} from "@/app/gallery/[id]/page";
 
 function makeGallery(overrides: Partial<GalleryDetail> = {}): GalleryDetail {
   return {
@@ -187,5 +192,26 @@ describe("GalleryPage (/gallery/[id])", () => {
       title: "[XingYan星颜社] Vol.447 Coser@星之迟迟Hoshilily (70P – 1V)",
       description: "XingYan星颜社 70 张图片",
     });
+  });
+
+  it("renders GalleryEngagementBar and preserves strictly cookie-free 3600s ISR", async () => {
+    expect(revalidate).toBe(3600);
+    m.getGallery.mockResolvedValue(makeGallery());
+
+    const element = await GalleryPage({ params: Promise.resolve({ id: "447" }) });
+    const html = renderToStaticMarkup(element);
+
+    expect(html).toContain("喜欢");
+    expect(html).toContain("收藏");
+    expect(html).toContain("tabular-nums");
+
+    const pageSource = readFileSync(
+      resolve(process.cwd(), "src/app/gallery/[id]/page.tsx"),
+      "utf8"
+    );
+    expect(pageSource).toContain("export const revalidate = 3600");
+    expect(pageSource).toContain("GalleryEngagementBar");
+    expect(pageSource).not.toContain("GalleryBookmarkButton");
+    expect(pageSource).not.toMatch(/\bcookies\b|\bheaders\b/);
   });
 });
