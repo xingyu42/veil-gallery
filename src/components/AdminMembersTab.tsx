@@ -411,13 +411,18 @@ export function AdminMembersList({
                       <AdminStatusPill
                         tone={member.role === "admin" ? "ok" : "neutral"}
                         label={member.role === "admin" ? "管理员" : "成员"}
+                        dot={false}
                       />
                       <AdminStatusPill
                         tone={isDisabled ? "danger" : "ok"}
                         label={isDisabled ? "已停用" : "正常"}
                       />
                       {isSelf && (
-                        <AdminStatusPill tone="neutral" label="当前账号" />
+                        <AdminStatusPill
+                          tone="neutral"
+                          label="当前账号"
+                          dot={false}
+                        />
                       )}
                     </div>
 
