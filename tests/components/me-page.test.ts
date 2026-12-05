@@ -10,6 +10,108 @@ const mocks = vi.hoisted(async () => {
   return {};
 });
 
+const hookHarness = vi.hoisted(() => ({
+  active: false,
+  stateSlots: [] as unknown[],
+  pendingSetters: [] as Array<() => void>,
+  stateCursor: 0,
+  refSlots: [] as Array<{ current: unknown }>,
+  refCursor: 0,
+  effectSlots: [] as Array<{ deps: unknown[] | undefined }>,
+  effectCursor: 0,
+  pendingEffects: [] as Array<() => void | (() => void)>,
+  callbackSlots: [] as Array<{ fn: unknown; deps: unknown[] }>,
+  callbackCursor: 0,
+  fetchMeCollectionPage: vi.fn(),
+}));
+
+vi.mock("react", async (importOriginal) => {
+  const original = await importOriginal<typeof import("react")>();
+  (globalThis as Record<string, unknown>).React = original;
+
+  return {
+    ...original,
+    useState<S>(initial: S | (() => S)) {
+      if (!hookHarness.active) {
+        return original.useState(initial);
+      }
+      const idx = hookHarness.stateCursor++;
+      if (!(idx in hookHarness.stateSlots)) {
+        hookHarness.stateSlots[idx] =
+          typeof initial === "function" ? (initial as () => S)() : initial;
+      }
+      const setState = (next: S | ((prev: S) => S)) => {
+        // React 19 defers state updater functions until the next render commit.
+        hookHarness.pendingSetters.push(() => {
+          const prev = hookHarness.stateSlots[idx] as S;
+          hookHarness.stateSlots[idx] =
+            typeof next === "function" ? (next as (prev: S) => S)(prev) : next;
+        });
+      };
+      return [hookHarness.stateSlots[idx] as S, setState] as const;
+    },
+    useRef<T>(initial: T) {
+      if (!hookHarness.active) {
+        return original.useRef(initial);
+      }
+      const idx = hookHarness.refCursor++;
+      if (!(idx in hookHarness.refSlots)) {
+        hookHarness.refSlots[idx] = { current: initial };
+      }
+      return hookHarness.refSlots[idx] as { current: T };
+    },
+    useCallback<T extends (...args: never[]) => unknown>(
+      fn: T,
+      deps: readonly unknown[]
+    ) {
+      if (!hookHarness.active) {
+        return original.useCallback(fn, deps);
+      }
+      const idx = hookHarness.callbackCursor++;
+      const prev = hookHarness.callbackSlots[idx];
+      const nextDeps = [...deps];
+      if (
+        !prev ||
+        prev.deps.length !== nextDeps.length ||
+        nextDeps.some((d, i) => !Object.is(d, prev.deps[i]))
+      ) {
+        hookHarness.callbackSlots[idx] = { fn, deps: nextDeps };
+      }
+      return hookHarness.callbackSlots[idx]!.fn as T;
+    },
+    useEffect(
+      effect: () => void | (() => void),
+      deps?: readonly unknown[]
+    ) {
+      if (!hookHarness.active) {
+        return original.useEffect(effect, deps);
+      }
+      const idx = hookHarness.effectCursor++;
+      const prev = hookHarness.effectSlots[idx];
+      const nextDeps = deps ? [...deps] : undefined;
+      const changed =
+        !prev ||
+        !nextDeps ||
+        !prev.deps ||
+        nextDeps.length !== prev.deps.length ||
+        nextDeps.some((d, i) => !Object.is(d, prev.deps![i]));
+      hookHarness.effectSlots[idx] = { deps: nextDeps };
+      if (changed) {
+        hookHarness.pendingEffects.push(effect);
+      }
+    },
+  };
+});
+
+vi.mock("@/lib/me-client", async (importOriginal) => {
+  const original = await importOriginal<typeof import("@/lib/me-client")>();
+  return {
+    ...original,
+    fetchMeCollectionPage: (...args: unknown[]) =>
+      hookHarness.fetchMeCollectionPage(...args),
+  };
+});
+
 vi.mock("next/link", () => ({
   default: ({
     href,
@@ -50,9 +152,9 @@ import MePage, { metadata } from "@/app/me/page";
 import { AuthContext, type AuthContextValue } from "@/components/AuthProvider";
 import GalleryCard from "@/components/GalleryCard";
 import MasonryGrid from "@/components/MasonryGrid";
-import MeClient from "@/components/MeClient";
-import {
+import MeClient, {
   ClearHistoryDialog,
+  useMeCollection,
 } from "@/components/MeClient";
 import {
   DeleteAccountDialog,
@@ -113,6 +215,17 @@ function makeAuthValue(
 
 beforeEach(() => {
   vi.clearAllMocks();
+  hookHarness.active = false;
+  hookHarness.stateSlots = [];
+  hookHarness.pendingSetters = [];
+  hookHarness.stateCursor = 0;
+  hookHarness.refSlots = [];
+  hookHarness.refCursor = 0;
+  hookHarness.effectSlots = [];
+  hookHarness.effectCursor = 0;
+  hookHarness.pendingEffects = [];
+  hookHarness.callbackSlots = [];
+  hookHarness.callbackCursor = 0;
 });
 
 describe("MePage (/me) & MeClient", () => {
@@ -419,5 +532,137 @@ describe("MePage (/me) & MeClient", () => {
     expect(unbindDialogHtml).not.toMatch(
       /Neon|Postgres|Redis|API|源站|数据库|索引|Cookie|已上传图片|接口/
     );
+  });
+
+  it("decrements total, adjusts offset, and reloads when removing items under React 19 deferred state batching", async () => {
+    function CollectionHookProbe() {
+      return useMeCollection({
+        kind: "likes",
+        active: true,
+        userId: 7,
+      });
+    }
+
+    const renderHook = () => {
+      hookHarness.active = true;
+      hookHarness.stateCursor = 0;
+      hookHarness.refCursor = 0;
+      hookHarness.effectCursor = 0;
+      hookHarness.callbackCursor = 0;
+      try {
+        return CollectionHookProbe();
+      } finally {
+        hookHarness.active = false;
+      }
+    };
+
+    const flush = async () => {
+      for (let i = 0; i < 6; i += 1) {
+        const effects = hookHarness.pendingEffects.splice(0);
+        for (const eff of effects) {
+          eff();
+        }
+        await Promise.resolve();
+        await Promise.resolve();
+        if (hookHarness.pendingSetters.length > 0) {
+          const setters = hookHarness.pendingSetters.splice(0);
+          for (const apply of setters) {
+            apply();
+          }
+          renderHook();
+        } else if (hookHarness.pendingEffects.length === 0) {
+          break;
+        }
+      }
+      return renderHook();
+    };
+
+    const secondItem: GalleryListItem = { ...SAMPLE_GALLERY, id: 448 };
+    const thirdItem: GalleryListItem = { ...SAMPLE_GALLERY, id: 449 };
+
+    hookHarness.fetchMeCollectionPage.mockResolvedValueOnce({
+      ok: true,
+      data: {
+        items: [SAMPLE_GALLERY, secondItem],
+        total: 3,
+        has_next: true,
+        next_offset: 2,
+      },
+    });
+
+    renderHook();
+    let current = await flush();
+    expect(current.items.map((i) => i.id)).toEqual([447, 448]);
+    expect(current.total).toBe(3);
+    expect(current.hasMore).toBe(true);
+
+    // Removing the first of 2 items must return true, decrement total to 2, and adjust offset from 2 -> 1
+    hookHarness.fetchMeCollectionPage.mockClear();
+    const removedFirst = current.removeItem(447);
+    expect(removedFirst).toBe(true);
+    current = await flush();
+    expect(current.items.map((i) => i.id)).toEqual([448]);
+    expect(current.total).toBe(2);
+    expect(hookHarness.fetchMeCollectionPage).not.toHaveBeenCalled();
+
+    // Next loadMore should request offset=1 (not stale 2)
+    hookHarness.fetchMeCollectionPage.mockResolvedValueOnce({
+      ok: true,
+      data: {
+        items: [thirdItem],
+        total: 2,
+        has_next: false,
+        next_offset: 2,
+      },
+    });
+    await current.loadMore();
+    expect(hookHarness.fetchMeCollectionPage).toHaveBeenCalledWith(
+      "likes",
+      24,
+      1,
+      expect.any(Object)
+    );
+    current = await flush();
+    expect(current.items.map((i) => i.id)).toEqual([448, 449]);
+    expect(current.hasMore).toBe(false);
+
+    // Now test removing the ONLY remaining item on screen when hasMore is true triggers reload(offset=0)
+    hookHarness.fetchMeCollectionPage.mockResolvedValueOnce({
+      ok: true,
+      data: {
+        items: [SAMPLE_GALLERY],
+        total: 2,
+        has_next: true,
+        next_offset: 1,
+      },
+    });
+    await current.reload();
+    current = await flush();
+    expect(current.items.map((i) => i.id)).toEqual([447]);
+    expect(current.total).toBe(2);
+    expect(current.hasMore).toBe(true);
+
+    hookHarness.fetchMeCollectionPage.mockClear();
+    hookHarness.fetchMeCollectionPage.mockResolvedValueOnce({
+      ok: true,
+      data: {
+        items: [secondItem],
+        total: 1,
+        has_next: false,
+        next_offset: 1,
+      },
+    });
+    const removedLast = current.removeItem(447);
+    expect(removedLast).toBe(true);
+    current = await flush();
+    expect(hookHarness.fetchMeCollectionPage).toHaveBeenCalledWith(
+      "likes",
+      24,
+      0,
+      expect.any(Object)
+    );
+    expect(current.items.map((i) => i.id)).toEqual([448]);
+    expect(current.total).toBe(1);
+    expect(current.hasMore).toBe(false);
   });
 });

@@ -2,11 +2,15 @@ import { NextRequest } from "next/server";
 import {
   JOINED_GALLERY_SELECT_COLUMNS,
   mapJoinedGalleryRow,
+  scheduleMissingGalleriesEnrichment,
 } from "@/lib/account-galleries";
 import type { MeBookmarksResponse } from "@/lib/account-types";
-import { authJson, authUnavailableResponse } from "@/lib/auth-http";
-import { applySessionCookie, getSession } from "@/lib/auth-session";
-import { getDb } from "@/lib/db";
+import {
+  authJson,
+  authUnavailableResponse,
+  requireAccountDb,
+  requireMemberContext,
+} from "@/lib/auth-http";
 import { sanitizeDbErrorMessage } from "@/lib/db-error";
 import { validatePagingParams } from "@/lib/search-sql";
 
@@ -19,16 +23,8 @@ const MAX_BOOKMARKS_LIMIT = 48;
  * Return paginated private Bookmarks for the authenticated Member (`created_at DESC`).
  */
 export async function GET(req: NextRequest) {
-  let session;
-  try {
-    session = await getSession(req);
-  } catch {
-    return authUnavailableResponse();
-  }
-
-  if (!session.user) {
-    return authJson({ error: "请先登录" }, 401);
-  }
+  const ctx = await requireMemberContext(req, { requireDb: false });
+  if (!ctx.ok) return ctx.response;
 
   const paging = validatePagingParams(
     req.nextUrl.searchParams,
@@ -39,10 +35,9 @@ export async function GET(req: NextRequest) {
     return authJson({ error: "请求参数无效" }, 400);
   }
 
-  const db = getDb();
-  if (!db) {
-    return authUnavailableResponse();
-  }
+  const dbResult = requireAccountDb();
+  if (!dbResult.ok) return dbResult.response;
+  const { db } = dbResult;
 
   const { limit, offset } = paging;
 
@@ -57,17 +52,20 @@ export async function GET(req: NextRequest) {
          WHERE b.user_id = $1
          ORDER BY b.created_at DESC, b.gallery_id DESC
          LIMIT $2 OFFSET $3`,
-        [session.user.id, limit, offset]
+        [ctx.user.id, limit, offset]
       ),
       db.query(
         `SELECT COUNT(*)::int AS total
          FROM user_bookmarks
          WHERE user_id = $1`,
-        [session.user.id]
+        [ctx.user.id]
       ),
     ]);
 
     const items = rows.map(mapJoinedGalleryRow);
+    if (rows.some((row) => row.id == null)) {
+      scheduleMissingGalleriesEnrichment(db, rows);
+    }
     const total = Number(countRows[0]?.total ?? 0);
     const next_offset = offset + items.length;
     const has_next = next_offset < total;
@@ -79,11 +77,7 @@ export async function GET(req: NextRequest) {
       next_offset,
     };
 
-    const res = authJson(payload, 200);
-    if (session.refreshedCookieValue) {
-      applySessionCookie(res, session.refreshedCookieValue);
-    }
-    return res;
+    return ctx.withRefreshedCookie(authJson(payload, 200));
   } catch (error) {
     console.error("[me/bookmarks] Query failed:", sanitizeDbErrorMessage(error));
     return authUnavailableResponse();

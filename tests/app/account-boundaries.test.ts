@@ -98,6 +98,7 @@ describe("Account & Personal Library architectural boundaries", () => {
       "src/components/AuthModal.tsx",
       "src/components/AuthProvider.tsx",
       "src/components/Header.tsx",
+      "src/components/PasswordInput.tsx",
       "src/components/GalleryEngagementBar.tsx",
       "src/components/GalleryViewTracker.tsx",
       "src/lib/account-types.ts",

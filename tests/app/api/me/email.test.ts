@@ -273,7 +273,7 @@ describe("POST /api/me/email/request-code", () => {
     };
     mocks.getDb.mockReturnValue(db);
 
-    // Rate limited BEFORE target email conflict query
+    // Rate limited BEFORE querying users or running scrypt password check
     mocks.checkAuthEmailCooldownRateLimit.mockResolvedValueOnce({
       allowed: false,
       limit: 1,
@@ -283,13 +283,29 @@ describe("POST /api/me/email/request-code", () => {
     const cooled = await requestCodePOST(
       makeJsonReq("http://localhost:3000/api/me/email/request-code", "POST", {
         email: "taken@163.com",
+        currentPassword: "Pass123456!",
       })
     );
     expect(cooled.status).toBe(429);
     expect(cooled.headers.get("Retry-After")).toBe("42");
-    expect(
-      queries.some((q) => /email_lower\s*=\s*\$1\s+AND\s+id\s*<>\s*\$2/i.test(q.sql))
-    ).toBe(false);
+    expect(queries).toHaveLength(0);
+    expect(db.query).not.toHaveBeenCalled();
+
+    // Also reject IP/email hourly limits BEFORE querying users
+    mocks.checkAuthEmailHourIpRateLimit.mockResolvedValueOnce({
+      allowed: false,
+      limit: 10,
+      remaining: 0,
+      resetMs: 18_000,
+    });
+    const ipLimited = await requestCodePOST(
+      makeJsonReq("http://localhost:3000/api/me/email/request-code", "POST", {
+        email: "taken@163.com",
+      })
+    );
+    expect(ipLimited.status).toBe(429);
+    expect(ipLimited.headers.get("Retry-After")).toBe("18");
+    expect(queries).toHaveLength(0);
 
     // Conflict with another user -> 409
     const conflict = await requestCodePOST(
@@ -429,14 +445,14 @@ describe("POST /api/me/email/verify", () => {
     expect(fourth.status).toBe(400);
     await expect(fourth.json()).resolves.toEqual({ error: "验证码错误" });
 
-    // 5th attempt -> locked + consumed
+    // 5th attempt -> 429 locked + consumed
     const fifth = await verifyPOST(
       makeJsonReq("http://localhost:3000/api/me/email/verify", "POST", {
         email: "alice@qq.com",
         code: "000000",
       })
     );
-    expect(fifth.status).toBe(400);
+    expect(fifth.status).toBe(429);
     await expect(fifth.json()).resolves.toEqual({
       error: "尝试次数过多，请重新获取验证码",
     });
@@ -456,7 +472,7 @@ describe("POST /api/me/email/verify", () => {
     expect(queries.some((q) => /UPDATE\s+users/i.test(q.sql))).toBe(false);
   });
 
-  it("atomically consumes code, guards conflicts/replay/23505, writes verified email to users, and evicts session caches", async () => {
+  it("atomically consumes code and updates verified email in a single CTE (never burning code on conflict/23505) and evicts session caches", async () => {
     const validHash = hashVerificationCode("789012");
     let consumed = false;
     const queries: Array<{ sql: string; params: unknown[] }> = [];
@@ -475,17 +491,37 @@ describe("POST /api/me/email/verify", () => {
             },
           ];
         }
-        if (/SELECT\s+id\s+FROM\s+users\s+WHERE\s+email_lower/i.test(sql)) {
-          return params[0] === "taken@qq.com" ? [{ id: 55 }] : [];
-        }
-        if (/UPDATE\s+verification_codes[\s\S]*consumed_at\s*=\s*NOW\(\)[\s\S]*RETURNING\s+id/i.test(sql)) {
-          if (consumed) return [];
+        if (/WITH\s+conflict\s+AS/i.test(sql)) {
+          const targetEmailLower = String(params[2] ?? "");
+          if (targetEmailLower === "taken@qq.com") {
+            return [
+              {
+                has_conflict: true,
+                has_user: true,
+                code_consumed: false,
+                id: null,
+              },
+            ];
+          }
+          if (targetEmailLower === "race@qq.com") {
+            throw Object.assign(new Error("duplicate key"), { code: "23505" });
+          }
+          if (consumed) {
+            return [
+              {
+                has_conflict: false,
+                has_user: true,
+                code_consumed: false,
+                id: null,
+              },
+            ];
+          }
           consumed = true;
-          return [{ id: 91 }];
-        }
-        if (/UPDATE\s+users\s+SET\s+email/i.test(sql)) {
           return [
             {
+              has_conflict: false,
+              has_user: true,
+              code_consumed: true,
               id: 21,
               username: "MailUser",
               email: params[1],
@@ -501,7 +537,7 @@ describe("POST /api/me/email/verify", () => {
     };
     mocks.getDb.mockReturnValue(db);
 
-    // Email bound to another account -> 409 without consuming code
+    // Email bound to another account -> 409 inside single CTE without consuming code
     const takenRes = await verifyPOST(
       makeJsonReq("http://localhost:3000/api/me/email/verify", "POST", {
         email: "taken@qq.com",
@@ -510,8 +546,15 @@ describe("POST /api/me/email/verify", () => {
     );
     expect(takenRes.status).toBe(409);
     expect(consumed).toBe(false);
+    // Single CTE write (1 code lookup + 1 atomic CTE = 2 queries total, no separate consume/update)
+    expect(queries).toHaveLength(2);
+    const cteQuery = queries[1]!;
+    expect(cteQuery.sql).toMatch(/WITH\s+conflict\s+AS/i);
+    expect(cteQuery.sql).toMatch(/AND\s+EXISTS\s*\(\s*SELECT\s+1\s+FROM\s+consumed\s*\)/i);
+    expect(cteQuery.sql).toMatch(/AND\s+NOT\s+EXISTS\s*\(\s*SELECT\s+1\s+FROM\s+conflict\s*\)/i);
 
     // Success
+    queries.length = 0;
     const okRes = await verifyPOST(
       makeJsonReq("http://localhost:3000/api/me/email/verify", "POST", {
         email: "Alice@QQ.com",
@@ -520,6 +563,7 @@ describe("POST /api/me/email/verify", () => {
     );
     expect(okRes.status).toBe(200);
     expect(okRes.headers.get("Cache-Control")).toBe("private, no-store");
+    expect(queries).toHaveLength(2);
     await expect(okRes.json()).resolves.toEqual({
       user: {
         id: 21,
@@ -541,28 +585,9 @@ describe("POST /api/me/email/verify", () => {
     );
     expect(replayRes.status).toBe(400);
 
-    // Unique violation race on UPDATE users (23505) -> 409
+    // Unique violation race (23505) on atomic CTE -> 409 and code is NOT pre-consumed!
     consumed = false;
-    mocks.getDb.mockReturnValueOnce({
-      query: vi.fn(async (sql: string): Promise<DbRow[]> => {
-        if (/SELECT\s+id,\s*code_hash,\s*attempts,\s*expires_at/i.test(sql)) {
-          return [
-            {
-              id: 92,
-              code_hash: validHash,
-              attempts: 0,
-              expires_at: new Date(Date.now() + 5 * 60_000).toISOString(),
-            },
-          ];
-        }
-        if (/SELECT\s+id\s+FROM\s+users/i.test(sql)) return [];
-        if (/UPDATE\s+verification_codes/i.test(sql)) return [{ id: 92 }];
-        if (/UPDATE\s+users/i.test(sql)) {
-          throw Object.assign(new Error("duplicate key"), { code: "23505" });
-        }
-        return [];
-      }),
-    });
+    queries.length = 0;
     const raceConflict = await verifyPOST(
       makeJsonReq("http://localhost:3000/api/me/email/verify", "POST", {
         email: "race@qq.com",
@@ -570,6 +595,8 @@ describe("POST /api/me/email/verify", () => {
       })
     );
     expect(raceConflict.status).toBe(409);
+    expect(consumed).toBe(false);
+    expect(queries).toHaveLength(2);
   });
 });
 
@@ -637,8 +664,9 @@ describe("DELETE /api/me/email", () => {
     );
     expect(wrongPw.status).toBe(403);
 
-    // Works even if email delivery is later turned off
+    // Works even if email delivery is later turned off; clears email & expires codes in ONE atomic CTE
     delete process.env.RESEND_API_KEY;
+    queries.length = 0;
     const okRes = await unbindEmailDELETE(
       makeJsonReq("http://localhost:3000/api/me/email", "DELETE", {
         currentPassword: "Pass123456!",
@@ -656,12 +684,11 @@ describe("DELETE /api/me/email", () => {
         createdAt: "2026-10-01T00:00:00.000Z",
       },
     });
-    expect(
-      queries.some((q) => /UPDATE\s+users[\s\S]*email\s*=\s*NULL[\s\S]*email_lower\s*=\s*NULL/i.test(q.sql))
-    ).toBe(true);
-    expect(
-      queries.some((q) => /UPDATE\s+verification_codes[\s\S]*consumed_at\s*=\s*NOW\(\)/i.test(q.sql))
-    ).toBe(true);
+    // 1 SELECT password_hash + 1 atomic CTE statement = 2 queries total
+    expect(queries).toHaveLength(2);
+    expect(queries[1]!.sql).toMatch(/WITH\s+updated_user\s+AS/i);
+    expect(queries[1]!.sql).toMatch(/UPDATE\s+users[\s\S]*email\s*=\s*NULL[\s\S]*email_lower\s*=\s*NULL/i);
+    expect(queries[1]!.sql).toMatch(/UPDATE\s+verification_codes[\s\S]*consumed_at\s*=\s*NOW\(\)/i);
     expect(mocks.invalidateUserSessionCaches).toHaveBeenCalledWith(db, 21);
   });
 });

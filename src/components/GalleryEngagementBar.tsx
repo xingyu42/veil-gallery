@@ -16,6 +16,7 @@ import {
   type InteractionBroadcastMessage,
   type InteractionChangeEventDetail,
 } from "@/lib/account-types";
+import { safeAccountErrorCopy } from "@/lib/interactions-client";
 import { useAuth } from "./AuthProvider";
 import { InteractionsContext } from "./InteractionsProvider";
 
@@ -26,7 +27,7 @@ interface EngagementPayload {
   liked?: unknown;
 }
 
-async function sendInteractionMutation(
+export async function sendInteractionMutation(
   url: string,
   method: "PUT" | "DELETE"
 ): Promise<
@@ -58,14 +59,10 @@ async function sendInteractionMutation(
     }
 
     if (!res.ok) {
-      const message =
-        typeof data?.error === "string" && data.error.trim()
-          ? data.error.trim()
-          : ACCOUNT_UNAVAILABLE_MESSAGE;
       return {
         ok: false,
         unauthorized: false,
-        error: message,
+        error: safeAccountErrorCopy(data?.error),
       };
     }
 

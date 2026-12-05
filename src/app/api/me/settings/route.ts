@@ -4,16 +4,14 @@ import {
   authUnavailableResponse,
   guardJsonMutation,
   parseJsonObject,
+  requireAccountDb,
+  requireMemberContext,
 } from "@/lib/auth-http";
 import {
-  AccountDbUnavailableError,
-  applySessionCookie,
   clearSessionCookie,
-  getSession,
   invalidateUserSessionCaches,
   mapUserRowToAuthUser,
 } from "@/lib/auth-session";
-import { getDb } from "@/lib/db";
 import { sanitizeDbErrorMessage } from "@/lib/db-error";
 
 export const runtime = "nodejs";
@@ -26,19 +24,8 @@ export async function PATCH(req: NextRequest) {
   const guardError = guardJsonMutation(req);
   if (guardError) return guardError;
 
-  let session;
-  try {
-    session = await getSession(req);
-  } catch (error) {
-    if (error instanceof AccountDbUnavailableError) {
-      return authUnavailableResponse();
-    }
-    return authUnavailableResponse();
-  }
-
-  if (!session.user) {
-    return authJson({ error: "请先登录" }, 401);
-  }
+  const ctx = await requireMemberContext(req, { requireDb: false });
+  if (!ctx.ok) return ctx.response;
 
   const body = await parseJsonObject(req);
   if (!body) {
@@ -48,10 +35,9 @@ export async function PATCH(req: NextRequest) {
     return authJson({ error: "请求参数无效" }, 400);
   }
 
-  const db = getDb();
-  if (!db) {
-    return authUnavailableResponse();
-  }
+  const dbResult = requireAccountDb();
+  if (!dbResult.ok) return dbResult.response;
+  const { db } = dbResult;
 
   try {
     const rows = await db.query(
@@ -60,7 +46,7 @@ export async function PATCH(req: NextRequest) {
            updated_at = NOW()
        WHERE id = $1
        RETURNING id, username, email, email_lower, email_verified_at, history_paused, created_at`,
-      [session.user.id, body.historyPaused]
+      [ctx.user.id, body.historyPaused]
     );
 
     if (rows.length === 0) {
@@ -70,11 +56,7 @@ export async function PATCH(req: NextRequest) {
     const user = mapUserRowToAuthUser(rows[0]!);
     await invalidateUserSessionCaches(db, user.id);
 
-    const res = authJson({ user }, 200);
-    if (session.refreshedCookieValue) {
-      applySessionCookie(res, session.refreshedCookieValue);
-    }
-    return res;
+    return ctx.withRefreshedCookie(authJson({ user }, 200));
   } catch (error) {
     console.error("[me/settings] PATCH failed:", sanitizeDbErrorMessage(error));
     return authUnavailableResponse();

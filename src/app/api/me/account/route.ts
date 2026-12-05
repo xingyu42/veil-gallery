@@ -4,15 +4,11 @@ import {
   authUnavailableResponse,
   guardJsonMutation,
   parseJsonObject,
+  requireAccountDb,
+  requireMemberContext,
 } from "@/lib/auth-http";
-import {
-  AccountDbUnavailableError,
-  clearSessionCookie,
-  evictSessionCaches,
-  getSession,
-} from "@/lib/auth-session";
+import { clearSessionCookie, evictSessionCaches } from "@/lib/auth-session";
 import { checkCurrentPasswordMatch } from "@/lib/auth-verification";
-import { getDb } from "@/lib/db";
 import { sanitizeDbErrorMessage } from "@/lib/db-error";
 import {
   type LikeRollbackEntry,
@@ -84,19 +80,8 @@ export async function DELETE(req: NextRequest) {
   const guardError = guardJsonMutation(req);
   if (guardError) return guardError;
 
-  let session;
-  try {
-    session = await getSession(req);
-  } catch (error) {
-    if (error instanceof AccountDbUnavailableError) {
-      return authUnavailableResponse();
-    }
-    return authUnavailableResponse();
-  }
-
-  if (!session.user) {
-    return authJson({ error: "请先登录" }, 401);
-  }
+  const ctx = await requireMemberContext(req, { requireDb: false });
+  if (!ctx.ok) return ctx.response;
 
   const body = await parseJsonObject(req);
   if (!body) {
@@ -107,10 +92,9 @@ export async function DELETE(req: NextRequest) {
     return authJson({ error: "请输入当前密码" }, 400);
   }
 
-  const db = getDb();
-  if (!db) {
-    return authUnavailableResponse();
-  }
+  const dbResult = requireAccountDb();
+  if (!dbResult.ok) return dbResult.response;
+  const { db } = dbResult;
 
   try {
     const authRows = await db.query(
@@ -118,7 +102,7 @@ export async function DELETE(req: NextRequest) {
        FROM users
        WHERE id = $1
        LIMIT 1`,
-      [session.user.id]
+      [ctx.user.id]
     );
     const currentUser = authRows[0];
     if (!currentUser) {
@@ -149,22 +133,19 @@ export async function DELETE(req: NextRequest) {
          (SELECT json_agg(json_build_object('gallery_id', gallery_id, 'created_at', created_at)) FROM deleted_likes) AS likes,
          (SELECT json_agg(token_hash) FROM deleted_sessions) AS token_hashes,
          EXISTS (SELECT 1 FROM deleted_user) AS user_deleted`,
-      [session.user.id]
+      [ctx.user.id]
     );
 
     const row = deletedRows[0];
     if (row && row.user_deleted === false) {
       await evictSessionCaches(
-        extractSessionHashes(row.token_hashes, session.tokenHash)
+        extractSessionHashes(row.token_hashes, ctx.tokenHash)
       );
       return clearSessionCookie(authJson({ error: "请先登录" }, 401));
     }
 
-    const likeEntries = extractRollbackLikes(session.user.id, row?.likes);
-    const tokenHashes = extractSessionHashes(
-      row?.token_hashes,
-      session.tokenHash
-    );
+    const likeEntries = extractRollbackLikes(ctx.user.id, row?.likes);
+    const tokenHashes = extractSessionHashes(row?.token_hashes, ctx.tokenHash);
 
     await rollbackGalleryLikeScores(likeEntries, { recordWindowLock: false });
     await evictSessionCaches(tokenHashes);

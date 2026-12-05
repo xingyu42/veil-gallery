@@ -152,6 +152,8 @@ describe("Ticket 01 Auth UI & SSR boundaries", () => {
       "utf8"
     );
     expect(modalSrc).toContain("@radix-ui/react-dialog");
+    expect(modalSrc).toContain("@radix-ui/react-tabs");
+    expect(modalSrc).toContain("PasswordInput");
     expect(modalSrc).toContain("UNBOUND_EMAIL_WARNING");
     expect(UNBOUND_EMAIL_WARNING).toBe(
       "无需绑定邮箱即可注册；未绑定邮箱将无法找回密码，可在登录后前往账号设置补充"
@@ -216,6 +218,11 @@ describe("Ticket 01 Auth UI & SSR boundaries", () => {
       )
     );
     expect(loginWithEmailHtml).toContain("忘记密码？");
+    expect(loginWithEmailHtml).toContain('role="tablist"');
+    expect(loginWithEmailHtml).toContain('role="tab"');
+    expect(loginWithEmailHtml).toContain('role="tabpanel"');
+    expect(loginWithEmailHtml).toMatch(/aria-selected="true"[^>]*>登录/);
+    expect(loginWithEmailHtml).toMatch(/aria-selected="false"[^>]*>注册/);
 
     const registerWithEmailHtml = renderToStaticMarkup(
       createElement(

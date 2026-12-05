@@ -27,6 +27,7 @@ vi.mock("@/lib/search-enrichment", async (importOriginal) => {
 
 import {
   mapJoinedGalleryRow,
+  scheduleMissingGalleriesEnrichment,
   scheduleMissingGalleryEnrichment,
 } from "@/lib/account-galleries";
 
@@ -160,5 +161,70 @@ describe("account-galleries", () => {
     const failTask = mocks.after.mock.calls[1]![0] as () => Promise<void>;
     await expect(failTask()).resolves.toBeUndefined();
     warnSpy.mockRestore();
+  });
+
+  it("schedules bounded, deduplicated after() enrichment for list rows where row.id == null without extra SELECT queries", async () => {
+    const db: DbClient = {
+      query: vi.fn(),
+    };
+
+    // All rows present -> zero after() tasks
+    scheduleMissingGalleriesEnrichment(db, [
+      { gallery_id: 447, id: 447 },
+      { gallery_id: 448, id: 448 },
+    ]);
+    expect(mocks.after).not.toHaveBeenCalled();
+    expect(db.query).not.toHaveBeenCalled();
+
+    const detail: GalleryDetail = {
+      id: 555,
+      title: "Server Fetched Title",
+      series_number: null,
+      category: "Cat",
+      image_count: 20,
+      uploaded_images: 20,
+      status: "ready",
+      updated_at: "2026-10-12T00:00:00.000Z",
+      cover: {
+        image_id: 1234,
+        width: 800,
+        height: 1200,
+        orientation: "portrait",
+      },
+      tags: [],
+      images: [],
+    };
+    mocks.getGallery.mockResolvedValue(detail);
+    mocks.upsertGalleryEnrichmentFromDetail.mockResolvedValue(true);
+
+    // Duplicate missing IDs, invalid IDs, existing ID, and 6 distinct missing IDs -> capped at 5
+    scheduleMissingGalleriesEnrichment(db, [
+      { gallery_id: 100, id: 100 },
+      { gallery_id: 0, id: null },
+      { gallery_id: -3, id: null },
+      { gallery_id: 555, id: null },
+      { gallery_id: 555, id: undefined },
+      { gallery_id: 556, id: null },
+      { gallery_id: 557, id: null },
+      { gallery_id: 558, id: null },
+      { gallery_id: 559, id: null },
+      { gallery_id: 560, id: null },
+    ]);
+
+    expect(db.query).not.toHaveBeenCalled();
+    expect(mocks.after).toHaveBeenCalledTimes(5);
+
+    for (const call of mocks.after.mock.calls) {
+      const task = call[0] as () => Promise<void>;
+      await task();
+    }
+    expect(mocks.getGallery.mock.calls.map((c) => c[0])).toEqual([
+      "555",
+      "556",
+      "557",
+      "558",
+      "559",
+    ]);
+    expect(mocks.upsertGalleryEnrichmentFromDetail).toHaveBeenCalledTimes(5);
   });
 });

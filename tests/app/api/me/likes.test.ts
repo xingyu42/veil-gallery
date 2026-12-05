@@ -10,6 +10,7 @@ const mocks = vi.hoisted(() => ({
   applyGalleryLikeScore: vi.fn(),
   rollbackGalleryLikeScores: vi.fn(),
   scheduleMissingGalleryEnrichment: vi.fn(),
+  scheduleMissingGalleriesEnrichment: vi.fn(),
 }));
 
 vi.mock("@/lib/db", () => ({
@@ -42,6 +43,7 @@ vi.mock("@/lib/account-galleries", async (importOriginal) => {
   return {
     ...original,
     scheduleMissingGalleryEnrichment: mocks.scheduleMissingGalleryEnrichment,
+    scheduleMissingGalleriesEnrichment: mocks.scheduleMissingGalleriesEnrichment,
   };
 });
 
@@ -195,6 +197,10 @@ describe("GET /api/me/likes", () => {
       has_next: true,
       next_offset: 2,
     });
+    expect(mocks.scheduleMissingGalleriesEnrichment).toHaveBeenCalledWith(
+      db,
+      expect.arrayContaining([expect.objectContaining({ gallery_id: 999, id: null })])
+    );
   });
 });
 

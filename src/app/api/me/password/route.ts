@@ -6,17 +6,15 @@ import {
   authUnavailableResponse,
   guardJsonMutation,
   parseJsonObject,
+  requireAccountDb,
+  requireMemberContext,
 } from "@/lib/auth-http";
 import {
-  AccountDbUnavailableError,
-  applySessionCookie,
   clearSessionCookie,
-  getSession,
   revokeAllUserSessions,
   revokeOtherUserSessions,
 } from "@/lib/auth-session";
 import { checkCurrentPasswordMatch } from "@/lib/auth-verification";
-import { getDb } from "@/lib/db";
 import { sanitizeDbErrorMessage } from "@/lib/db-error";
 
 export const runtime = "nodejs";
@@ -29,19 +27,8 @@ export async function POST(req: NextRequest) {
   const guardError = guardJsonMutation(req);
   if (guardError) return guardError;
 
-  let session;
-  try {
-    session = await getSession(req);
-  } catch (error) {
-    if (error instanceof AccountDbUnavailableError) {
-      return authUnavailableResponse();
-    }
-    return authUnavailableResponse();
-  }
-
-  if (!session.user) {
-    return authJson({ error: "请先登录" }, 401);
-  }
+  const ctx = await requireMemberContext(req, { requireDb: false });
+  if (!ctx.ok) return ctx.response;
 
   const body = await parseJsonObject(req);
   if (!body) {
@@ -57,10 +44,9 @@ export async function POST(req: NextRequest) {
     return authJson({ error: newPasswordCheck.error }, 400);
   }
 
-  const db = getDb();
-  if (!db) {
-    return authUnavailableResponse();
-  }
+  const dbResult = requireAccountDb();
+  if (!dbResult.ok) return dbResult.response;
+  const { db } = dbResult;
 
   try {
     const rows = await db.query(
@@ -68,7 +54,7 @@ export async function POST(req: NextRequest) {
        FROM users
        WHERE id = $1
        LIMIT 1`,
-      [session.user.id]
+      [ctx.user.id]
     );
     const currentUser = rows[0];
     if (!currentUser) {
@@ -91,20 +77,16 @@ export async function POST(req: NextRequest) {
        SET password_hash = $2,
            updated_at = NOW()
        WHERE id = $1`,
-      [session.user.id, nextHash]
+      [ctx.user.id, nextHash]
     );
 
-    if (session.tokenHash) {
-      await revokeOtherUserSessions(db, session.user.id, session.tokenHash);
+    if (ctx.tokenHash) {
+      await revokeOtherUserSessions(db, ctx.user.id, ctx.tokenHash);
     } else {
-      await revokeAllUserSessions(db, session.user.id);
+      await revokeAllUserSessions(db, ctx.user.id);
     }
 
-    const res = authJson({ ok: true }, 200);
-    if (session.refreshedCookieValue) {
-      applySessionCookie(res, session.refreshedCookieValue);
-    }
-    return res;
+    return ctx.withRefreshedCookie(authJson({ ok: true }, 200));
   } catch (error) {
     console.error("[me/password] POST failed:", sanitizeDbErrorMessage(error));
     return authUnavailableResponse();

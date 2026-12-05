@@ -13,7 +13,9 @@ const mocks = vi.hoisted(async () => {
 await mocks;
 
 import { AuthContext, AuthProvider } from "@/components/AuthProvider";
-import GalleryEngagementBar from "@/components/GalleryEngagementBar";
+import GalleryEngagementBar, {
+  sendInteractionMutation,
+} from "@/components/GalleryEngagementBar";
 import { InteractionsProvider } from "@/components/InteractionsProvider";
 
 beforeEach(() => {
@@ -115,5 +117,41 @@ describe("GalleryEngagementBar", () => {
     expect(src).toContain("INTERACTION_CHANGE_EVENT");
     expect(src).toContain("notifyInteractionChange");
     expect(src).toContain("registerPendingActionHandler");
+    expect(src).toContain("safeAccountErrorCopy");
+  });
+
+  it("scrubs backend jargon from failed mutation responses via safeAccountErrorCopy", async () => {
+    const origFetch = globalThis.fetch;
+    try {
+      globalThis.fetch = vi.fn().mockResolvedValueOnce(
+        new Response(JSON.stringify({ error: "Neon Postgres error on SQL index" }), {
+          status: 500,
+          headers: { "Content-Type": "application/json" },
+        })
+      ) as unknown as typeof fetch;
+
+      const jargonErr = await sendInteractionMutation("/api/me/likes/447", "PUT");
+      expect(jargonErr).toEqual({
+        ok: false,
+        unauthorized: false,
+        error: "账号服务暂时繁忙，请稍后再试",
+      });
+
+      globalThis.fetch = vi.fn().mockResolvedValueOnce(
+        new Response(JSON.stringify({ error: "操作过于频繁，请稍后再试" }), {
+          status: 429,
+          headers: { "Content-Type": "application/json" },
+        })
+      ) as unknown as typeof fetch;
+
+      const calmErr = await sendInteractionMutation("/api/me/likes/447", "PUT");
+      expect(calmErr).toEqual({
+        ok: false,
+        unauthorized: false,
+        error: "操作过于频繁，请稍后再试",
+      });
+    } finally {
+      globalThis.fetch = origFetch;
+    }
   });
 });

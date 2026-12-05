@@ -15,18 +15,10 @@ import {
   mapUserRowToAuthUser,
 } from "@/lib/auth-session";
 import { getDb } from "@/lib/db";
-import { sanitizeDbErrorMessage } from "@/lib/db-error";
+import { isPgUniqueViolation, sanitizeDbErrorMessage } from "@/lib/db-error";
 import { checkAuthRegisterRateLimit } from "@/lib/rate-limit";
 
 export const runtime = "nodejs";
-
-function isPgUniqueViolation(error: unknown): boolean {
-  return Boolean(
-    error &&
-      typeof error === "object" &&
-      (error as { code?: unknown }).code === "23505"
-  );
-}
 
 /**
  * Register a new Member account with username and password (no email required).

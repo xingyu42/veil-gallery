@@ -6,20 +6,16 @@ import {
   guardJsonMutation,
   isEmailEnabled,
   parseJsonObject,
+  requireAccountDb,
+  requireMemberContext,
 } from "@/lib/auth-http";
-import {
-  AccountDbUnavailableError,
-  applySessionCookie,
-  clearSessionCookie,
-  getSession,
-} from "@/lib/auth-session";
+import { clearSessionCookie } from "@/lib/auth-session";
 import {
   checkCurrentPasswordMatch,
   guardEmailSendRateLimits,
   invalidateVerificationCodeById,
   issueVerificationCode,
 } from "@/lib/auth-verification";
-import { getDb } from "@/lib/db";
 import { sanitizeDbErrorMessage } from "@/lib/db-error";
 import {
   BIND_EMAIL_CODE_TTL_MINUTES,
@@ -40,19 +36,8 @@ export async function POST(req: NextRequest) {
     return authJson({ error: "邮箱功能暂未开启" }, 404);
   }
 
-  let session;
-  try {
-    session = await getSession(req);
-  } catch (error) {
-    if (error instanceof AccountDbUnavailableError) {
-      return authUnavailableResponse();
-    }
-    return authUnavailableResponse();
-  }
-
-  if (!session.user) {
-    return authJson({ error: "请先登录" }, 401);
-  }
+  const ctx = await requireMemberContext(req, { requireDb: false });
+  if (!ctx.ok) return ctx.response;
 
   const body = await parseJsonObject(req);
   if (!body) {
@@ -64,10 +49,19 @@ export async function POST(req: NextRequest) {
     return authJson({ error: emailCheck.error }, 400);
   }
 
-  const db = getDb();
-  if (!db) {
-    return authUnavailableResponse();
+  // Enforce email + IP rate limits BEFORE touching Neon or running scrypt password checks.
+  const rateLimitError = await guardEmailSendRateLimits(
+    req,
+    "bind_email",
+    emailCheck.emailLower
+  );
+  if (rateLimitError) {
+    return rateLimitError;
   }
+
+  const dbResult = requireAccountDb();
+  if (!dbResult.ok) return dbResult.response;
+  const { db } = dbResult;
 
   let currentUser: Record<string, unknown> | undefined;
   try {
@@ -76,7 +70,7 @@ export async function POST(req: NextRequest) {
        FROM users
        WHERE id = $1
        LIMIT 1`,
-      [session.user.id]
+      [ctx.user.id]
     );
     currentUser = userRows[0];
   } catch (error) {
@@ -108,16 +102,6 @@ export async function POST(req: NextRequest) {
     }
   }
 
-  // Enforce email + IP rate limits BEFORE checking users for target email conflicts.
-  const rateLimitError = await guardEmailSendRateLimits(
-    req,
-    "bind_email",
-    emailCheck.emailLower
-  );
-  if (rateLimitError) {
-    return rateLimitError;
-  }
-
   let issuedCodeId: number | null = null;
   let code: string;
   try {
@@ -127,7 +111,7 @@ export async function POST(req: NextRequest) {
        WHERE email_lower = $1
          AND id <> $2
        LIMIT 1`,
-      [emailCheck.emailLower, session.user.id]
+      [emailCheck.emailLower, ctx.user.id]
     );
     if (conflictRows.length > 0) {
       return authJson({ error: "该邮箱已被其他账号使用" }, 409);
@@ -135,7 +119,7 @@ export async function POST(req: NextRequest) {
 
     const issued = await issueVerificationCode(db, {
       purpose: "bind_email",
-      userId: session.user.id,
+      userId: ctx.user.id,
       emailLower: emailCheck.emailLower,
       ttlMinutes: BIND_EMAIL_CODE_TTL_MINUTES,
     });
@@ -162,9 +146,5 @@ export async function POST(req: NextRequest) {
     return authJson({ error: message }, 503);
   }
 
-  const res = authJson({ ok: true }, 200);
-  if (session.refreshedCookieValue) {
-    applySessionCookie(res, session.refreshedCookieValue);
-  }
-  return res;
+  return ctx.withRefreshedCookie(authJson({ ok: true }, 200));
 }

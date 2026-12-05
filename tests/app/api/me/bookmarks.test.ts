@@ -6,7 +6,28 @@ import type { DbClient, DbRow } from "@/lib/db";
 const mocks = vi.hoisted(() => ({
   getDb: vi.fn(),
   getSession: vi.fn(),
+  after: vi.fn(),
+  getGallery: vi.fn(),
+  upsertGalleryEnrichmentFromDetail: vi.fn(),
 }));
+
+vi.mock("next/server", async (importOriginal) => {
+  const original = await importOriginal<typeof import("next/server")>();
+  return { ...original, after: mocks.after };
+});
+
+vi.mock("@/lib/api", () => ({
+  getGallery: mocks.getGallery,
+}));
+
+vi.mock("@/lib/search-enrichment", async (importOriginal) => {
+  const original =
+    await importOriginal<typeof import("@/lib/search-enrichment")>();
+  return {
+    ...original,
+    upsertGalleryEnrichmentFromDetail: mocks.upsertGalleryEnrichmentFromDetail,
+  };
+});
 
 vi.mock("@/lib/db", () => ({
   getDb: mocks.getDb,
@@ -168,6 +189,29 @@ describe("GET /api/me/bookmarks", () => {
       has_next: true,
       next_offset: 12,
     });
+
+    // Missing gallery row (id: null) schedules after() server-side enrichment
+    expect(mocks.after).toHaveBeenCalledTimes(1);
+    mocks.getGallery.mockResolvedValueOnce({
+      id: 999,
+      title: "Recovered 999",
+      series_number: null,
+      category: null,
+      image_count: 10,
+      uploaded_images: 10,
+      status: "ready",
+      updated_at: "2026-10-10T12:00:00.000Z",
+      cover: { image_id: 9991, width: 800, height: 1200, orientation: "portrait" },
+      tags: [],
+      images: [],
+    });
+    const afterTask = mocks.after.mock.calls[0]![0] as () => Promise<void>;
+    await afterTask();
+    expect(mocks.getGallery).toHaveBeenCalledWith("999");
+    expect(mocks.upsertGalleryEnrichmentFromDetail).toHaveBeenCalledWith(
+      expect.objectContaining({ id: 999 }),
+      db
+    );
   });
 
   it("returns calm Chinese 503 when session or database fails", async () => {

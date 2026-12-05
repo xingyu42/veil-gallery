@@ -1,5 +1,10 @@
 import { NextRequest } from "next/server";
-import { authJson, authUnavailableResponse } from "@/lib/auth-http";
+import { parsePositiveIntId } from "@/lib/account-types";
+import {
+  authJson,
+  authUnavailableResponse,
+  requireAccountDb,
+} from "@/lib/auth-http";
 import { applySessionCookie, getSession } from "@/lib/auth-session";
 import { getDb } from "@/lib/db";
 import { sanitizeDbErrorMessage } from "@/lib/db-error";
@@ -7,19 +12,8 @@ import { getGalleryLikeCount } from "@/lib/gallery-views";
 
 export const runtime = "nodejs";
 
-const PG_INT4_MAX = 2_147_483_647;
-
 interface RouteContext {
   params: Promise<{ id: string }>;
-}
-
-function parsePositiveId(raw: string): number | null {
-  if (!/^[1-9]\d*$/.test(raw)) return null;
-  const id = Number(raw);
-  if (!Number.isSafeInteger(id) || id <= 0 || id > PG_INT4_MAX) {
-    return null;
-  }
-  return id;
 }
 
 /**
@@ -28,7 +22,7 @@ function parsePositiveId(raw: string): number | null {
  */
 export async function GET(req: NextRequest, context: RouteContext) {
   const { id: rawId } = await context.params;
-  const galleryId = parsePositiveId(rawId);
+  const galleryId = parsePositiveIntId(rawId);
   if (!galleryId) {
     return authJson({ error: "无效的图集编号" }, 400);
   }
@@ -40,9 +34,8 @@ export async function GET(req: NextRequest, context: RouteContext) {
     return authUnavailableResponse();
   }
 
-  const db = getDb();
-
   if (!session.user) {
+    const db = getDb();
     try {
       const likeCount = await getGalleryLikeCount(db, galleryId);
       return authJson(
@@ -60,9 +53,9 @@ export async function GET(req: NextRequest, context: RouteContext) {
     }
   }
 
-  if (!db) {
-    return authUnavailableResponse();
-  }
+  const dbResult = requireAccountDb();
+  if (!dbResult.ok) return dbResult.response;
+  const { db } = dbResult;
 
   const userId = session.user.id;
   try {

@@ -20,12 +20,12 @@ import {
   revokeAllUserSessions,
 } from "@/lib/auth-session";
 import {
-  consumeVerificationCode,
   INVALID_CODE_MESSAGE,
   verifyVerificationCode,
 } from "@/lib/auth-verification";
 import { getDb } from "@/lib/db";
 import { sanitizeDbErrorMessage } from "@/lib/db-error";
+import { VERIFICATION_CODE_MAX_ATTEMPTS } from "@/lib/email-resend";
 import { checkAuthLoginIpRateLimit } from "@/lib/rate-limit";
 
 export const runtime = "nodejs";
@@ -93,22 +93,46 @@ export async function POST(req: NextRequest) {
       code: codeCheck.code,
     });
     if (!verification.ok) {
-      return authJson({ error: verification.error }, 400);
-    }
-
-    const consumed = await consumeVerificationCode(db, verification.codeId);
-    if (!consumed) {
+      if (verification.locked) {
+        return authJson({ error: verification.error }, 429);
+      }
       return authJson({ error: INVALID_CODE_MESSAGE }, 400);
     }
 
     const nextHash = await hashPassword(passwordCheck.password);
-    await db.query(
-      `UPDATE users
-       SET password_hash = $2,
-           updated_at = NOW()
-       WHERE id = $1`,
-      [userId, nextHash]
+    const cteRows = await db.query(
+      `WITH consumed AS (
+         UPDATE verification_codes
+         SET consumed_at = NOW()
+         WHERE id = $1
+           AND user_id = $2
+           AND consumed_at IS NULL
+           AND expires_at > NOW()
+           AND attempts < $4
+         RETURNING id
+       ),
+       updated_user AS (
+         UPDATE users
+         SET password_hash = $3,
+             updated_at = NOW()
+         WHERE id = $2
+           AND EXISTS (SELECT 1 FROM consumed)
+         RETURNING id
+       )
+       SELECT
+         EXISTS (SELECT 1 FROM consumed) AS code_consumed,
+         EXISTS (SELECT 1 FROM updated_user) AS user_updated`,
+      [
+        verification.codeId,
+        userId,
+        nextHash,
+        VERIFICATION_CODE_MAX_ATTEMPTS,
+      ]
     );
+    const cteRow = cteRows[0];
+    if (!cteRow?.code_consumed || !cteRow?.user_updated) {
+      return authJson({ error: INVALID_CODE_MESSAGE }, 400);
+    }
 
     await revokeAllUserSessions(db, userId);
 

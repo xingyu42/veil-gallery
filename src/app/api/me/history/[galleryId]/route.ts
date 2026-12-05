@@ -1,46 +1,21 @@
 import { NextRequest, NextResponse } from "next/server";
 import { scheduleMissingGalleryEnrichment } from "@/lib/account-galleries";
+import { parsePositiveIntId } from "@/lib/account-types";
 import {
   authJson,
   authRateLimitResponse,
   authUnavailableResponse,
   guardSameOrigin,
   PRIVATE_NO_STORE_HEADERS,
+  requireAccountDb,
+  requireMemberContext,
 } from "@/lib/auth-http";
-import {
-  AccountDbUnavailableError,
-  applySessionCookie,
-  getSession,
-} from "@/lib/auth-session";
-import { getDb } from "@/lib/db";
 import { sanitizeDbErrorMessage } from "@/lib/db-error";
 import { checkMeInteractRateLimit } from "@/lib/rate-limit";
 
 export const runtime = "nodejs";
 
 const HISTORY_MAX_ENTRIES = 500;
-const MAX_PG_INT = 2_147_483_647;
-
-function parseGalleryId(raw: string): number | null {
-  const trimmed = raw.trim();
-  if (!/^\d+$/.test(trimmed)) return null;
-  const id = Number(trimmed);
-  if (!Number.isSafeInteger(id) || id <= 0 || id > MAX_PG_INT) {
-    return null;
-  }
-  return id;
-}
-
-function emptyNoStore204(refreshedCookieValue: string | null): NextResponse {
-  const res = new NextResponse(null, {
-    status: 204,
-    headers: PRIVATE_NO_STORE_HEADERS,
-  });
-  if (refreshedCookieValue) {
-    applySessionCookie(res, refreshedCookieValue);
-  }
-  return res;
-}
 
 /**
  * Record a gallery-level View History entry for the authenticated Member.
@@ -54,39 +29,29 @@ export async function POST(
   const originError = guardSameOrigin(req);
   if (originError) return originError;
 
-  let session;
-  try {
-    session = await getSession(req);
-  } catch (error) {
-    if (error instanceof AccountDbUnavailableError) {
-      return authUnavailableResponse();
-    }
-    return authUnavailableResponse();
-  }
-
-  if (!session.user) {
-    return authJson({ error: "请先登录" }, 401);
-  }
-
-  if (session.user.historyPaused) {
-    return emptyNoStore204(session.refreshedCookieValue);
-  }
-
-  const rl = await checkMeInteractRateLimit(session.user.id);
-  if (!rl.allowed) {
-    return authRateLimitResponse(rl, "操作过于频繁，请稍后再试");
-  }
+  const ctx = await requireMemberContext(req, { requireDb: false });
+  if (!ctx.ok) return ctx.response;
 
   const { galleryId: rawGalleryId } = await params;
-  const galleryId = parseGalleryId(rawGalleryId);
+  const galleryId = parsePositiveIntId(rawGalleryId);
   if (galleryId === null) {
     return authJson({ error: "无效的图集编号" }, 400);
   }
 
-  const db = getDb();
-  if (!db) {
-    return authUnavailableResponse();
+  if (ctx.user.historyPaused) {
+    return ctx.withRefreshedCookie(
+      new NextResponse(null, { status: 204, headers: PRIVATE_NO_STORE_HEADERS })
+    );
   }
+
+  const rl = await checkMeInteractRateLimit(ctx.user.id);
+  if (!rl.allowed) {
+    return authRateLimitResponse(rl, "操作过于频繁，请稍后再试");
+  }
+
+  const dbResult = requireAccountDb();
+  if (!dbResult.ok) return dbResult.response;
+  const { db } = dbResult;
 
   try {
     await db.query(
@@ -94,7 +59,7 @@ export async function POST(
        VALUES ($1, $2, NOW())
        ON CONFLICT (user_id, gallery_id)
        DO UPDATE SET last_viewed_at = NOW()`,
-      [session.user.id, galleryId]
+      [ctx.user.id, galleryId]
     );
   } catch (error) {
     console.error("[me/history] POST upsert failed:", sanitizeDbErrorMessage(error));
@@ -112,14 +77,16 @@ export async function POST(
            ORDER BY last_viewed_at DESC, gallery_id DESC
            OFFSET ${HISTORY_MAX_ENTRIES}
          )`,
-      [session.user.id]
+      [ctx.user.id]
     );
   } catch (error) {
     console.warn("[me/history] Trim beyond cap failed:", sanitizeDbErrorMessage(error));
   }
 
   await scheduleMissingGalleryEnrichment(db, galleryId);
-  return emptyNoStore204(session.refreshedCookieValue);
+  return ctx.withRefreshedCookie(
+    new NextResponse(null, { status: 204, headers: PRIVATE_NO_STORE_HEADERS })
+  );
 }
 
 /**
@@ -132,41 +99,25 @@ export async function DELETE(
   const originError = guardSameOrigin(req);
   if (originError) return originError;
 
-  let session;
-  try {
-    session = await getSession(req);
-  } catch (error) {
-    if (error instanceof AccountDbUnavailableError) {
-      return authUnavailableResponse();
-    }
-    return authUnavailableResponse();
-  }
-
-  if (!session.user) {
-    return authJson({ error: "请先登录" }, 401);
-  }
+  const ctx = await requireMemberContext(req, { requireDb: false });
+  if (!ctx.ok) return ctx.response;
 
   const { galleryId: rawGalleryId } = await params;
-  const galleryId = parseGalleryId(rawGalleryId);
+  const galleryId = parsePositiveIntId(rawGalleryId);
   if (galleryId === null) {
     return authJson({ error: "无效的图集编号" }, 400);
   }
 
-  const db = getDb();
-  if (!db) {
-    return authUnavailableResponse();
-  }
+  const dbResult = requireAccountDb();
+  if (!dbResult.ok) return dbResult.response;
+  const { db } = dbResult;
 
   try {
     await db.query(
       "DELETE FROM user_view_history WHERE user_id = $1 AND gallery_id = $2",
-      [session.user.id, galleryId]
+      [ctx.user.id, galleryId]
     );
-    const res = authJson({ ok: true }, 200);
-    if (session.refreshedCookieValue) {
-      applySessionCookie(res, session.refreshedCookieValue);
-    }
-    return res;
+    return ctx.withRefreshedCookie(authJson({ ok: true }, 200));
   } catch (error) {
     console.error("[me/history] DELETE item failed:", sanitizeDbErrorMessage(error));
     return authUnavailableResponse();

@@ -9,6 +9,7 @@ const mocks = vi.hoisted(() => ({
   getSession: vi.fn(),
   checkMeInteractRateLimit: vi.fn(),
   scheduleMissingGalleryEnrichment: vi.fn(),
+  scheduleMissingGalleriesEnrichment: vi.fn(),
 }));
 
 vi.mock("@/lib/db", () => ({
@@ -33,6 +34,7 @@ vi.mock("@/lib/account-galleries", async (importOriginal) => {
   return {
     ...original,
     scheduleMissingGalleryEnrichment: mocks.scheduleMissingGalleryEnrichment,
+    scheduleMissingGalleriesEnrichment: mocks.scheduleMissingGalleriesEnrichment,
   };
 });
 
@@ -222,6 +224,10 @@ describe("GET /api/me/history", () => {
       next_offset: 2,
       paused: true,
     });
+    expect(mocks.scheduleMissingGalleriesEnrichment).toHaveBeenCalledWith(
+      db,
+      expect.arrayContaining([expect.objectContaining({ gallery_id: 888, id: null })])
+    );
   });
 
   it("defaults limit to 24, clamps limit=0 to 1, and marks has_next=false on last/empty page", async () => {
@@ -356,6 +362,16 @@ describe("POST /api/me/history/[galleryId]", () => {
     expect(mocks.checkMeInteractRateLimit).not.toHaveBeenCalled();
     expect(db.query).not.toHaveBeenCalled();
     expect(mocks.scheduleMissingGalleryEnrichment).not.toHaveBeenCalled();
+
+    for (const badId of ["0", "abc", "-1"]) {
+      const badPausedRes = await POST_ITEM(makeItemHistoryRequest("POST", badId), {
+        params: Promise.resolve({ galleryId: badId }),
+      });
+      expect(badPausedRes.status).toBe(400);
+      expect(badPausedRes.headers.get("Cache-Control")).toBe("private, no-store");
+    }
+    expect(mocks.checkMeInteractRateLimit).not.toHaveBeenCalled();
+    expect(db.query).not.toHaveBeenCalled();
   });
 
   it("enforces checkMeInteractRateLimit (429 + Retry-After) and validates positive integer galleryId (400)", async () => {
