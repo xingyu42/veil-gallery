@@ -44,5 +44,6 @@ next-env.d.ts
 .turbo
 .eslintcache
 .claude/
+.agents/
 
 .scratch/
