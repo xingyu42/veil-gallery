@@ -80,10 +80,10 @@ export function BanMemberDialog({
     >
       <Dialog.Portal>
         <Dialog.Overlay className="fixed inset-0 z-50 bg-black/70 backdrop-blur-xs" />
-        <Dialog.Content className="fixed left-1/2 top-1/2 z-50 w-[calc(100%-2rem)] max-w-md -translate-x-1/2 -translate-y-1/2 rounded-xl border border-border bg-background p-6 text-foreground outline-none">
+        <Dialog.Content className="fixed left-1/2 top-1/2 z-50 w-[calc(100%-2rem)] max-w-md -translate-x-1/2 -translate-y-1/2 rounded-lg border border-border bg-background p-5 text-foreground">
           <div className="flex items-start justify-between gap-3">
             <div>
-              <Dialog.Title className="text-base font-semibold tracking-tight text-foreground">
+              <Dialog.Title className="text-sm font-semibold tracking-tight text-foreground">
                 停用成员账号
               </Dialog.Title>
               <Dialog.Description className="mt-1.5 text-xs leading-relaxed text-muted">
@@ -99,7 +99,7 @@ export function BanMemberDialog({
                 type="button"
                 aria-label="关闭窗口"
                 disabled={submitting}
-                className="-mr-1 -mt-1 flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-muted transition-colors duration-150 ease-[var(--ease-out)] hover:bg-surface hover:text-foreground disabled:opacity-60"
+                className="-mr-1 -mt-1 flex h-8 w-8 shrink-0 items-center justify-center rounded-md text-muted transition-colors duration-150 ease-[var(--ease-out)] hover:bg-surface hover:text-foreground disabled:opacity-60"
               >
                 <X className="h-4 w-4" strokeWidth={1.75} aria-hidden="true" />
               </button>
@@ -123,13 +123,13 @@ export function BanMemberDialog({
                 onChange={(e) => setReason(e.target.value)}
                 placeholder="例如：异常批量注册或刷赞"
                 disabled={submitting}
-                className="h-10 w-full rounded-lg border border-border bg-surface px-3 text-sm text-foreground placeholder:text-subtle transition-colors duration-150 ease-[var(--ease-out)] hover:bg-surface-hover focus:bg-surface-hover disabled:opacity-60"
+                className="h-9 w-full rounded-md border border-border bg-background px-3 text-xs text-foreground placeholder:text-subtle transition-colors duration-150 ease-[var(--ease-out)] hover:border-foreground/20 focus:border-foreground/30 disabled:opacity-60"
               />
             </div>
 
             <label
               htmlFor={rollbackCheckId}
-              className="flex cursor-pointer items-start gap-2 rounded-lg bg-surface px-3 py-2.5 text-xs leading-relaxed text-foreground"
+              className="flex cursor-pointer items-start gap-2.5 rounded-md border border-border bg-surface/60 px-3 py-2.5 text-xs leading-relaxed text-foreground"
             >
               <input
                 id={rollbackCheckId}
@@ -145,7 +145,7 @@ export function BanMemberDialog({
             {error && (
               <div
                 role="alert"
-                className="rounded-lg border border-status-danger/30 bg-status-danger/10 px-3 py-2 text-xs text-status-danger"
+                className="rounded-md border border-status-danger/30 bg-status-danger/10 px-3 py-2 text-xs text-status-danger"
               >
                 {error}
               </div>
@@ -156,7 +156,7 @@ export function BanMemberDialog({
                 <button
                   type="button"
                   disabled={submitting}
-                  className="rounded-full bg-surface px-4 py-2 text-xs font-medium text-foreground transition-colors duration-150 ease-[var(--ease-out)] hover:bg-surface-hover disabled:opacity-60"
+                  className="inline-flex h-9 items-center justify-center rounded-md border border-border bg-surface px-3.5 text-xs font-medium text-foreground transition-colors duration-150 ease-[var(--ease-out)] hover:bg-surface-hover disabled:opacity-60"
                 >
                   取消
                 </button>
@@ -164,7 +164,7 @@ export function BanMemberDialog({
               <button
                 type="submit"
                 disabled={submitting}
-                className="inline-flex items-center gap-1.5 rounded-full bg-status-danger/15 px-4 py-2 text-xs font-medium text-status-danger transition-colors duration-150 ease-[var(--ease-out)] hover:bg-status-danger/25 disabled:opacity-60"
+                className="inline-flex h-9 items-center justify-center gap-1.5 rounded-md border border-status-danger/30 bg-status-danger/15 px-3.5 text-xs font-medium text-status-danger transition-colors duration-150 ease-[var(--ease-out)] hover:bg-status-danger/25 disabled:opacity-60"
               >
                 {submitting && (
                   <Loader2
@@ -204,10 +204,10 @@ export function DeleteMemberDialog({
     >
       <Dialog.Portal>
         <Dialog.Overlay className="fixed inset-0 z-50 bg-black/70 backdrop-blur-xs" />
-        <Dialog.Content className="fixed left-1/2 top-1/2 z-50 w-[calc(100%-2rem)] max-w-md -translate-x-1/2 -translate-y-1/2 rounded-xl border border-border bg-background p-6 text-foreground outline-none">
+        <Dialog.Content className="fixed left-1/2 top-1/2 z-50 w-[calc(100%-2rem)] max-w-md -translate-x-1/2 -translate-y-1/2 rounded-lg border border-border bg-background p-5 text-foreground">
           <div className="flex items-start justify-between gap-3">
             <div>
-              <Dialog.Title className="text-base font-semibold tracking-tight text-foreground">
+              <Dialog.Title className="text-sm font-semibold tracking-tight text-foreground">
                 永久删除成员账号
               </Dialog.Title>
               <Dialog.Description className="mt-1.5 text-xs leading-relaxed text-muted">
@@ -223,7 +223,7 @@ export function DeleteMemberDialog({
                 type="button"
                 aria-label="关闭窗口"
                 disabled={submitting}
-                className="-mr-1 -mt-1 flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-muted transition-colors duration-150 ease-[var(--ease-out)] hover:bg-surface hover:text-foreground disabled:opacity-60"
+                className="-mr-1 -mt-1 flex h-8 w-8 shrink-0 items-center justify-center rounded-md text-muted transition-colors duration-150 ease-[var(--ease-out)] hover:bg-surface hover:text-foreground disabled:opacity-60"
               >
                 <X className="h-4 w-4" strokeWidth={1.75} aria-hidden="true" />
               </button>
@@ -233,7 +233,7 @@ export function DeleteMemberDialog({
           {error && (
             <div
               role="alert"
-              className="mt-3 rounded-lg border border-status-danger/30 bg-status-danger/10 px-3 py-2 text-xs text-status-danger"
+              className="mt-3 rounded-md border border-status-danger/30 bg-status-danger/10 px-3 py-2 text-xs text-status-danger"
             >
               {error}
             </div>
@@ -244,7 +244,7 @@ export function DeleteMemberDialog({
               <button
                 type="button"
                 disabled={submitting}
-                className="rounded-full bg-surface px-4 py-2 text-xs font-medium text-foreground transition-colors duration-150 ease-[var(--ease-out)] hover:bg-surface-hover disabled:opacity-60"
+                className="inline-flex h-9 items-center justify-center rounded-md border border-border bg-surface px-3.5 text-xs font-medium text-foreground transition-colors duration-150 ease-[var(--ease-out)] hover:bg-surface-hover disabled:opacity-60"
               >
                 取消
               </button>
@@ -253,7 +253,7 @@ export function DeleteMemberDialog({
               type="button"
               disabled={submitting}
               onClick={onConfirm}
-              className="inline-flex items-center gap-1.5 rounded-full bg-status-danger/15 px-4 py-2 text-xs font-medium text-status-danger transition-colors duration-150 ease-[var(--ease-out)] hover:bg-status-danger/25 disabled:opacity-60"
+              className="inline-flex h-9 items-center justify-center gap-1.5 rounded-md border border-status-danger/30 bg-status-danger/15 px-3.5 text-xs font-medium text-status-danger transition-colors duration-150 ease-[var(--ease-out)] hover:bg-status-danger/25 disabled:opacity-60"
             >
               {submitting && (
                 <Loader2
@@ -307,15 +307,15 @@ export function AdminMembersList({
         role="alert"
         className={
           embedded
-            ? "flex items-center justify-between gap-3 border-b border-status-danger/30 bg-status-danger/10 px-4 py-3 text-xs text-status-danger"
-            : "flex items-center justify-between gap-3 rounded-xl border border-status-danger/30 bg-status-danger/10 px-4 py-3 text-xs text-status-danger"
+            ? "flex items-center justify-between gap-3 bg-status-danger/10 px-4 py-2.5 text-xs text-status-danger sm:px-6"
+            : "flex items-center justify-between gap-3 rounded-lg border border-status-danger/30 bg-status-danger/10 px-4 py-3 text-xs text-status-danger"
         }
       >
         <span>{error}</span>
         <button
           type="button"
           onClick={onRetry}
-          className="rounded-full border border-border bg-surface px-3 py-1 text-xs font-medium text-foreground hover:bg-surface-hover"
+          className="inline-flex h-7 shrink-0 items-center justify-center rounded-md border border-border bg-surface px-2.5 text-xs font-medium text-foreground transition-colors duration-150 ease-[var(--ease-out)] hover:bg-surface-hover"
         >
           重试
         </button>
@@ -328,13 +328,26 @@ export function AdminMembersList({
       <div
         role="status"
         aria-label="正在加载成员列表"
-        className={embedded ? "space-y-2 p-4" : "space-y-2"}
+        className={
+          embedded
+            ? "divide-y divide-border/60"
+            : "divide-y divide-border/60 overflow-hidden rounded-lg border border-border bg-surface"
+        }
       >
         {[0, 1, 2, 3].map((idx) => (
           <div
             key={idx}
-            className="h-10 animate-pulse rounded-lg bg-background/60"
-          />
+            className="flex items-center justify-between gap-4 px-4 py-3 sm:px-6"
+          >
+            <div className="flex items-center gap-3">
+              <div className="h-8 w-8 animate-pulse rounded-full bg-surface" />
+              <div className="space-y-1.5">
+                <div className="h-3.5 w-32 animate-pulse rounded bg-surface" />
+                <div className="h-2.5 w-24 animate-pulse rounded bg-surface/70" />
+              </div>
+            </div>
+            <div className="h-7 w-[136px] animate-pulse rounded-md bg-surface" />
+          </div>
         ))}
       </div>
     );
@@ -349,13 +362,13 @@ export function AdminMembersList({
       {error && (
         <div
           role="alert"
-          className="flex items-center justify-between gap-3 border-b border-status-danger/30 bg-status-danger/10 px-4 py-3 text-xs text-status-danger"
+          className="flex items-center justify-between gap-3 border-b border-status-danger/30 bg-status-danger/10 px-4 py-2.5 text-xs text-status-danger sm:px-6"
         >
           <span>{error}</span>
           <button
             type="button"
             onClick={onRetry}
-            className="rounded-full border border-border bg-surface px-3 py-1 text-xs font-medium text-foreground hover:bg-surface-hover"
+            className="inline-flex h-7 shrink-0 items-center justify-center rounded-md border border-border bg-surface px-2.5 text-xs font-medium text-foreground transition-colors duration-150 ease-[var(--ease-out)] hover:bg-surface-hover"
           >
             重试
           </button>
@@ -363,7 +376,7 @@ export function AdminMembersList({
       )}
 
       {!embedded && (
-        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border px-4 py-3">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border bg-surface/40 px-4 py-2.5 sm:px-6">
           <div className="flex items-center gap-2 text-xs text-muted">
             <Users className="h-3.5 w-3.5" strokeWidth={1.75} aria-hidden="true" />
             <span className="tabular-nums">
@@ -371,12 +384,12 @@ export function AdminMembersList({
             </span>
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="inline-flex h-8 divide-x divide-border overflow-hidden rounded-md border border-border bg-background">
             <button
               type="button"
               disabled={loading || offset <= 0}
               onClick={() => onPageChange(Math.max(0, offset - pageSize))}
-              className="rounded-full border border-border bg-background/60 px-3 py-1 text-xs font-medium text-foreground transition-colors duration-150 ease-[var(--ease-out)] hover:bg-surface-hover disabled:opacity-45"
+              className="px-2.5 text-xs font-medium text-foreground transition-colors duration-150 ease-[var(--ease-out)] hover:bg-surface-hover focus-visible:-outline-offset-2 disabled:opacity-40"
             >
               上一页
             </button>
@@ -384,7 +397,7 @@ export function AdminMembersList({
               type="button"
               disabled={loading || !data.has_next}
               onClick={() => onPageChange(data.next_offset)}
-              className="rounded-full border border-border bg-background/60 px-3 py-1 text-xs font-medium text-foreground transition-colors duration-150 ease-[var(--ease-out)] hover:bg-surface-hover disabled:opacity-45"
+              className="px-2.5 text-xs font-medium text-foreground transition-colors duration-150 ease-[var(--ease-out)] hover:bg-surface-hover focus-visible:-outline-offset-2 disabled:opacity-40"
             >
               下一页
             </button>
@@ -393,7 +406,7 @@ export function AdminMembersList({
       )}
 
       {data.items.length === 0 ? (
-        <div className="px-4 py-12 text-center text-xs text-muted">
+        <div className="px-4 py-12 text-center text-xs text-muted sm:px-6">
           没有符合条件的成员账号
         </div>
       ) : (
@@ -404,19 +417,21 @@ export function AdminMembersList({
               <col className="w-[136px]" />
               <col className="w-[76px]" />
               <col className="w-[76px]" />
-              <col className="w-[96px]" />
-              <col className="w-[196px]" />
-              <col className="w-[168px]" />
+              <col className="w-[92px]" />
+              <col className="w-[188px]" />
+              <col className="w-[164px] sm:w-[172px]" />
             </colgroup>
             <thead>
-              <tr className="border-b border-border bg-background/40 text-[11px] text-muted">
-                <th className="px-4 py-2.5 font-medium">成员</th>
+              <tr className="border-b border-border bg-surface/35 text-[11px] font-medium text-muted">
+                <th className="py-2.5 pl-4 pr-3 font-medium sm:pl-6">成员</th>
                 <th className="px-3 py-2.5 font-medium">状态</th>
                 <th className="px-3 py-2.5 text-right font-medium">收藏</th>
                 <th className="px-3 py-2.5 text-right font-medium">点赞</th>
                 <th className="px-3 py-2.5 text-right font-medium">在线会话</th>
-                <th className="py-2.5 pl-6 pr-3 font-medium">注册时间</th>
-                <th className="px-4 py-2.5 text-left font-medium">操作</th>
+                <th className="py-2.5 pl-5 pr-3 font-medium">注册时间</th>
+                <th className="py-2.5 pl-3 pr-4 text-left font-medium sm:pr-6">
+                  操作
+                </th>
               </tr>
             </thead>
             <tbody className="divide-y divide-border/60">
@@ -431,17 +446,17 @@ export function AdminMembersList({
                 return (
                   <tr
                     key={member.id}
-                    className="transition-colors duration-150 ease-[var(--ease-out)] hover:bg-surface-hover/45"
+                    className="transition-colors duration-150 ease-[var(--ease-out)] hover:bg-surface/50"
                   >
                     {/* Col 1: Identity (Avatar + Username/Role + Email) */}
-                    <td className="px-4 py-3">
+                    <td className="py-2.5 pl-4 pr-3 align-middle sm:pl-6">
                       <div className="flex min-w-0 items-center gap-3">
                         <div
                           aria-hidden="true"
                           className={`flex h-8 w-8 shrink-0 select-none items-center justify-center rounded-full border font-mono text-xs font-medium ${
                             isAdminRole
-                              ? "border-foreground/20 bg-foreground/10 text-foreground"
-                              : "border-border bg-background/80 text-muted"
+                              ? "border-foreground/25 bg-foreground/10 text-foreground"
+                              : "border-border bg-surface text-muted"
                           }`}
                         >
                           {avatarInitial}
@@ -457,18 +472,18 @@ export function AdminMembersList({
                                 管理员
                               </span>
                             ) : (
-                              <span className="shrink-0 text-[11px] leading-none text-subtle">
+                              <span className="inline-flex h-[19px] shrink-0 items-center rounded border border-border bg-surface px-1.5 text-[11px] leading-none text-muted">
                                 成员
                               </span>
                             )}
                             {isSelf && (
-                              <span className="inline-flex h-[19px] shrink-0 items-center rounded border border-border bg-background/70 px-1.5 text-[11px] leading-none text-muted">
+                              <span className="inline-flex h-[19px] shrink-0 items-center rounded border border-border bg-background px-1.5 text-[11px] leading-none text-subtle">
                                 当前账号
                               </span>
                             )}
                           </div>
 
-                          <div className="mt-1 truncate leading-none">
+                          <div className="mt-0.5 truncate leading-none">
                             {member.hasEmail && member.emailMasked ? (
                               <span className="font-mono text-[11px] text-muted">
                                 {member.emailMasked}
@@ -484,7 +499,7 @@ export function AdminMembersList({
                     </td>
 
                     {/* Col 2: Account Status */}
-                    <td className="px-3 py-3 align-middle">
+                    <td className="px-3 py-2.5 align-middle">
                       <div className="flex flex-col items-start gap-1">
                         <AdminStatusPill
                           tone={isDisabled ? "danger" : "ok"}
@@ -503,7 +518,7 @@ export function AdminMembersList({
 
                     {/* Col 3: Bookmarks */}
                     <td
-                      className={`whitespace-nowrap px-3 py-3 text-right font-mono text-xs tabular-nums ${
+                      className={`whitespace-nowrap px-3 py-2.5 text-right font-mono text-xs tabular-nums ${
                         member.bookmarkCount > 0
                           ? "font-medium text-foreground"
                           : "text-subtle"
@@ -514,7 +529,7 @@ export function AdminMembersList({
 
                     {/* Col 4: Likes */}
                     <td
-                      className={`whitespace-nowrap px-3 py-3 text-right font-mono text-xs tabular-nums ${
+                      className={`whitespace-nowrap px-3 py-2.5 text-right font-mono text-xs tabular-nums ${
                         member.likeCount > 0
                           ? "font-medium text-foreground"
                           : "text-subtle"
@@ -525,7 +540,7 @@ export function AdminMembersList({
 
                     {/* Col 5: Active Sessions */}
                     <td
-                      className={`whitespace-nowrap px-3 py-3 text-right font-mono text-xs tabular-nums ${
+                      className={`whitespace-nowrap px-3 py-2.5 text-right font-mono text-xs tabular-nums ${
                         member.activeSessionCount > 0
                           ? "font-medium text-foreground"
                           : "text-subtle"
@@ -535,14 +550,14 @@ export function AdminMembersList({
                     </td>
 
                     {/* Col 6: Registration Time */}
-                    <td className="whitespace-nowrap py-3 pl-6 pr-3 font-mono text-xs tabular-nums text-muted">
+                    <td className="whitespace-nowrap py-2.5 pl-5 pr-3 font-mono text-xs tabular-nums text-muted">
                       {formatUtc8DateTime(member.createdAt)}
                     </td>
 
-                    {/* Col 7: Restrained Inline Actions (uniform 136px slot) */}
-                    <td className="whitespace-nowrap px-4 py-3 align-middle">
+                    {/* Col 7: Restrained Inline Actions (uniform 136px × 28px slot) */}
+                    <td className="whitespace-nowrap py-2.5 pl-3 pr-4 align-middle sm:pr-6">
                       {isSelf ? (
-                        <span className="inline-flex h-7 w-full select-none items-center justify-center rounded-md border border-border/50 bg-background/25 text-xs text-subtle">
+                        <span className="inline-flex h-7 w-[136px] select-none items-center justify-center rounded-md border border-border/60 bg-surface/40 text-xs text-subtle">
                           当前会话
                         </span>
                       ) : isAdminRole ? (
@@ -550,7 +565,7 @@ export function AdminMembersList({
                           type="button"
                           disabled={isPending}
                           onClick={() => onForceLogout(member)}
-                          className="inline-flex h-7 w-full items-center justify-center rounded-md border border-border bg-background/50 px-2.5 text-xs font-medium text-muted transition-colors duration-150 ease-[var(--ease-out)] hover:bg-surface-hover hover:text-foreground disabled:opacity-40"
+                          className="inline-flex h-7 w-[136px] items-center justify-center rounded-md border border-border bg-background/50 px-2.5 text-xs font-medium text-muted transition-colors duration-150 ease-[var(--ease-out)] hover:bg-surface-hover hover:text-foreground disabled:opacity-40"
                         >
                           强退
                         </button>
@@ -558,13 +573,13 @@ export function AdminMembersList({
                         <div
                           role="group"
                           aria-label={`${member.username} 账号操作`}
-                          className="grid h-7 w-full grid-cols-3 divide-x divide-border overflow-hidden rounded-md border border-border bg-background/50"
+                          className="grid h-7 w-[136px] grid-cols-3 divide-x divide-border overflow-hidden rounded-md border border-border bg-background/50"
                         >
                           <button
                             type="button"
                             disabled={isPending}
                             onClick={() => onForceLogout(member)}
-                            className="inline-flex items-center justify-center text-xs font-medium text-muted transition-colors duration-150 ease-[var(--ease-out)] hover:bg-surface-hover hover:text-foreground disabled:opacity-40"
+                            className="inline-flex items-center justify-center text-xs font-medium text-muted transition-colors duration-150 ease-[var(--ease-out)] hover:bg-surface-hover hover:text-foreground focus-visible:-outline-offset-2 disabled:opacity-40"
                           >
                             强退
                           </button>
@@ -574,7 +589,7 @@ export function AdminMembersList({
                               type="button"
                               disabled={isPending}
                               onClick={() => onUnban(member)}
-                              className="inline-flex items-center justify-center text-xs font-medium text-foreground transition-colors duration-150 ease-[var(--ease-out)] hover:bg-surface-hover disabled:opacity-40"
+                              className="inline-flex items-center justify-center text-xs font-medium text-foreground transition-colors duration-150 ease-[var(--ease-out)] hover:bg-surface-hover focus-visible:-outline-offset-2 disabled:opacity-40"
                             >
                               解封
                             </button>
@@ -583,7 +598,7 @@ export function AdminMembersList({
                               type="button"
                               disabled={isPending}
                               onClick={() => onOpenBan(member)}
-                              className="inline-flex items-center justify-center text-xs font-medium text-muted transition-colors duration-150 ease-[var(--ease-out)] hover:bg-status-warning/15 hover:text-status-warning disabled:opacity-40"
+                              className="inline-flex items-center justify-center text-xs font-medium text-muted transition-colors duration-150 ease-[var(--ease-out)] hover:bg-status-warning/15 hover:text-status-warning focus-visible:-outline-offset-2 disabled:opacity-40"
                             >
                               停用
                             </button>
@@ -593,7 +608,7 @@ export function AdminMembersList({
                             type="button"
                             disabled={isPending}
                             onClick={() => onOpenDelete(member)}
-                            className="inline-flex items-center justify-center text-xs font-medium text-muted transition-colors duration-150 ease-[var(--ease-out)] hover:bg-status-danger/15 hover:text-status-danger disabled:opacity-40"
+                            className="inline-flex items-center justify-center text-xs font-medium text-muted transition-colors duration-150 ease-[var(--ease-out)] hover:bg-status-danger/15 hover:text-status-danger focus-visible:-outline-offset-2 disabled:opacity-40"
                           >
                             删除
                           </button>
@@ -611,11 +626,11 @@ export function AdminMembersList({
   );
 
   if (embedded) {
-    return content;
+    return <div>{content}</div>;
   }
 
   return (
-    <div className="overflow-hidden rounded-xl border border-border bg-surface">
+    <div className="overflow-hidden rounded-lg border border-border bg-surface">
       {content}
     </div>
   );
@@ -909,197 +924,201 @@ export default function AdminMembersTab({
   };
 
   return (
-    <div className="space-y-4">
-      {/* Open-registration switch bar */}
-      <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border bg-surface px-4 py-3.5">
-        <div className="flex flex-wrap items-center gap-3">
-          <div className="flex items-center gap-2.5">
-            <Switch.Root
-              id={regSwitchId}
-              checked={registrationPaused}
-              disabled={!regLoaded || regPending}
-              onCheckedChange={(checked) => {
-                void handleToggleRegistration(checked);
-              }}
-              className="relative inline-flex h-5 w-9 shrink-0 cursor-pointer items-center rounded-full border border-border bg-background transition-colors duration-150 ease-[var(--ease-out)] data-[state=checked]:border-transparent data-[state=checked]:bg-accent disabled:opacity-60"
-            >
-              <Switch.Thumb className="pointer-events-none block h-4 w-4 translate-x-0.5 rounded-full bg-foreground transition-transform duration-150 ease-[var(--ease-out)] data-[state=checked]:translate-x-[18px] data-[state=checked]:bg-accent-foreground" />
-            </Switch.Root>
-            <label
-              htmlFor={regSwitchId}
-              className="cursor-pointer select-none text-xs font-medium text-foreground"
-            >
-              暂停新用户注册
-            </label>
+    <section aria-label="成员与注册风控">
+      <div className="divide-y divide-border border-b border-border">
+        {/* Row 1: Compact Registration Policy Strip */}
+        <div className="flex flex-wrap items-center justify-between gap-3 bg-surface/25 px-4 py-2.5 sm:px-6">
+          <div className="flex flex-wrap items-center gap-3">
+            <div className="flex items-center gap-2.5">
+              <Switch.Root
+                id={regSwitchId}
+                checked={registrationPaused}
+                disabled={!regLoaded || regPending}
+                onCheckedChange={(checked) => {
+                  void handleToggleRegistration(checked);
+                }}
+                className="relative inline-flex h-5 w-9 shrink-0 cursor-pointer items-center rounded-full border border-border bg-background transition-colors duration-150 ease-[var(--ease-out)] data-[state=checked]:border-transparent data-[state=checked]:bg-accent disabled:cursor-not-allowed disabled:opacity-60"
+              >
+                <Switch.Thumb className="pointer-events-none block h-4 w-4 translate-x-0.5 rounded-full bg-foreground transition-transform duration-150 ease-[var(--ease-out)] data-[state=checked]:translate-x-[18px] data-[state=checked]:bg-accent-foreground" />
+              </Switch.Root>
+              <label
+                htmlFor={regSwitchId}
+                className="cursor-pointer select-none text-xs font-medium text-foreground"
+              >
+                暂停新用户注册
+              </label>
+            </div>
+
+            <AdminStatusPill
+              tone={
+                !regLoaded
+                  ? "neutral"
+                  : registrationPaused
+                    ? "danger"
+                    : "ok"
+              }
+              label={
+                !regLoaded
+                  ? "读取中"
+                  : registrationPaused
+                    ? "已暂停"
+                    : "开放中"
+              }
+            />
           </div>
 
-          <AdminStatusPill
-            tone={registrationPaused ? "danger" : "ok"}
-            label={
-              !regLoaded
-                ? "读取中"
-                : registrationPaused
-                  ? "已暂停"
-                  : "开放中"
-            }
-          />
+          <p className="text-xs text-muted">
+            {registrationPaused
+              ? "当前已暂停新用户注册，仅允许已有成员登录"
+              : "当前允许游客注册新成员账号"}
+          </p>
         </div>
 
-        <p className="text-xs text-muted">
-          {registrationPaused
-            ? "当前已暂停新用户注册，仅允许已有成员登录"
-            : "当前允许游客注册新成员账号"}
-        </p>
-      </div>
+        {/* Row 2: Unified Flush Filter, Search & Paging Toolbar */}
+        <div className="flex flex-wrap items-center justify-between gap-3 bg-surface/40 px-4 py-2.5 sm:px-6">
+          <div className="flex flex-wrap items-center gap-2.5">
+            <div
+              className="inline-flex h-8 items-center rounded-md border border-border bg-background p-0.5"
+              role="group"
+              aria-label="成员状态筛选"
+            >
+              {ADMIN_USER_FILTERS.map((key) => {
+                const active = filter === key;
+                return (
+                  <button
+                    key={key}
+                    type="button"
+                    aria-pressed={active}
+                    onClick={() => handleFilterChange(key)}
+                    className={`inline-flex h-full items-center rounded-[4px] px-2.5 text-xs font-medium transition-colors duration-150 ease-[var(--ease-out)] ${
+                      active
+                        ? "bg-foreground text-background"
+                        : "text-muted hover:text-foreground"
+                    }`}
+                  >
+                    {FILTER_LABELS[key]}
+                  </button>
+                );
+              })}
+            </div>
 
-      {/* Inline status / error banners */}
-      {actionNotice && (
-        <div
-          role="status"
-          className="flex items-center justify-between gap-3 rounded-xl border border-border bg-surface px-4 py-2.5 text-xs text-foreground"
-        >
-          <div className="flex items-center gap-2">
-            <CheckCircle2
-              className="h-3.5 w-3.5 shrink-0 text-foreground"
-              strokeWidth={1.75}
-              aria-hidden="true"
-            />
-            <span>{actionNotice}</span>
+            <form
+              onSubmit={handleSearchSubmit}
+              className="flex flex-wrap items-center gap-1.5"
+            >
+              <div className="relative w-52 sm:w-64">
+                <Search
+                  className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-subtle"
+                  strokeWidth={1.75}
+                  aria-hidden="true"
+                />
+                <input
+                  id={searchInputId}
+                  type="search"
+                  aria-label="搜索成员"
+                  value={searchInput}
+                  onChange={(e) => setSearchInput(e.target.value)}
+                  placeholder="搜索用户名或邮箱…"
+                  className="h-8 w-full rounded-md border border-border bg-background pl-8 pr-2.5 text-xs text-foreground placeholder:text-subtle transition-colors duration-150 ease-[var(--ease-out)] hover:border-foreground/20 focus:border-foreground/30"
+                />
+              </div>
+
+              <button
+                type="submit"
+                disabled={usersLoading}
+                className="inline-flex h-8 shrink-0 items-center justify-center rounded-md border border-border bg-surface px-3 text-xs font-medium text-foreground transition-colors duration-150 ease-[var(--ease-out)] hover:bg-surface-hover disabled:opacity-50"
+              >
+                搜索
+              </button>
+              {(searchInput || appliedQuery) && (
+                <button
+                  type="button"
+                  onClick={handleClearSearch}
+                  className="inline-flex h-8 shrink-0 items-center justify-center rounded-md border border-border bg-background px-2.5 text-xs font-medium text-muted transition-colors duration-150 ease-[var(--ease-out)] hover:bg-surface-hover hover:text-foreground"
+                >
+                  重置
+                </button>
+              )}
+            </form>
           </div>
-          <button
-            type="button"
-            aria-label="关闭提示"
-            onClick={() => setActionNotice(null)}
-            className="rounded-full p-1 text-muted hover:text-foreground"
-          >
-            <X className="h-3.5 w-3.5" strokeWidth={1.75} aria-hidden="true" />
-          </button>
-        </div>
-      )}
 
-      {actionError && (
-        <div
-          role="alert"
-          className="flex items-center justify-between gap-3 rounded-xl border border-status-danger/30 bg-status-danger/10 px-4 py-2.5 text-xs text-status-danger"
-        >
-          <span>{actionError}</span>
-          <button
-            type="button"
-            aria-label="关闭错误提示"
-            onClick={() => setActionError(null)}
-            className="rounded-full p-1 hover:opacity-80"
-          >
-            <X className="h-3.5 w-3.5" strokeWidth={1.75} aria-hidden="true" />
-          </button>
-        </div>
-      )}
-
-      {/* Unified member management panel */}
-      <section className="overflow-hidden rounded-xl border border-border bg-surface">
-        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border px-4 py-3">
-          <div className="flex items-center gap-2">
-            <Users
-              className="h-4 w-4 text-muted"
-              strokeWidth={1.75}
-              aria-hidden="true"
-            />
-            <h2 className="text-sm font-medium text-foreground">成员列表</h2>
+          <div className="flex items-center gap-3">
             {usersData && (
               <span className="text-xs tabular-nums text-subtle">
                 共 {usersData.total.toLocaleString()} 位成员
               </span>
             )}
-          </div>
 
-          <div
-            className="inline-flex flex-wrap items-center gap-0.5 rounded-full border border-border bg-background/60 p-0.5"
-            role="group"
-            aria-label="成员状态筛选"
-          >
-            {ADMIN_USER_FILTERS.map((key) => {
-              const active = filter === key;
-              return (
-                <button
-                  key={key}
-                  type="button"
-                  aria-pressed={active}
-                  onClick={() => handleFilterChange(key)}
-                  className={`rounded-full px-3 py-1 text-xs font-medium transition-colors duration-150 ease-[var(--ease-out)] ${
-                    active
-                      ? "bg-accent text-accent-foreground"
-                      : "text-muted hover:text-foreground"
-                  }`}
-                >
-                  {FILTER_LABELS[key]}
-                </button>
-              );
-            })}
+            <div className="inline-flex h-8 divide-x divide-border overflow-hidden rounded-md border border-border bg-background">
+              <button
+                type="button"
+                disabled={!usersData || usersLoading || offset <= 0}
+                onClick={() =>
+                  setOffset(Math.max(0, offset - MEMBERS_PAGE_SIZE))
+                }
+                className="px-2.5 text-xs font-medium text-foreground transition-colors duration-150 ease-[var(--ease-out)] hover:bg-surface-hover focus-visible:-outline-offset-2 disabled:opacity-40"
+              >
+                上一页
+              </button>
+              <button
+                type="button"
+                disabled={!usersData || usersLoading || !usersData.has_next}
+                onClick={() => {
+                  if (usersData) {
+                    setOffset(usersData.next_offset);
+                  }
+                }}
+                className="px-2.5 text-xs font-medium text-foreground transition-colors duration-150 ease-[var(--ease-out)] hover:bg-surface-hover focus-visible:-outline-offset-2 disabled:opacity-40"
+              >
+                下一页
+              </button>
+            </div>
           </div>
         </div>
 
-        <form
-          onSubmit={handleSearchSubmit}
-          className="flex flex-wrap items-center justify-between gap-2 border-b border-border bg-background/30 px-4 py-2.5"
-        >
-          <div className="relative min-w-[220px] flex-1 sm:max-w-md">
-            <Search
-              className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-subtle"
-              strokeWidth={1.75}
-              aria-hidden="true"
-            />
-            <input
-              id={searchInputId}
-              type="search"
-              aria-label="搜索成员"
-              value={searchInput}
-              onChange={(e) => setSearchInput(e.target.value)}
-              placeholder="搜索用户名或邮箱…"
-              className="h-9 w-full rounded-full border border-border bg-surface pl-9 pr-3 text-xs text-foreground placeholder:text-subtle transition-colors duration-150 ease-[var(--ease-out)] hover:bg-surface-hover focus:bg-surface-hover"
-            />
-          </div>
-
-          <div className="flex items-center gap-2">
+        {/* Flush inline dismissible status / error hairline strips */}
+        {actionNotice && (
+          <div
+            role="status"
+            className="flex items-center justify-between gap-3 bg-surface/60 px-4 py-2.5 text-xs text-foreground sm:px-6"
+          >
+            <div className="flex items-center gap-2">
+              <CheckCircle2
+                className="h-3.5 w-3.5 shrink-0 text-foreground"
+                strokeWidth={1.75}
+                aria-hidden="true"
+              />
+              <span>{actionNotice}</span>
+            </div>
             <button
-              type="submit"
-              disabled={usersLoading}
-              className="h-8 shrink-0 rounded-full border border-border bg-surface px-3.5 text-xs font-medium text-foreground transition-colors duration-150 ease-[var(--ease-out)] hover:bg-surface-hover disabled:opacity-60"
+              type="button"
+              aria-label="关闭提示"
+              onClick={() => setActionNotice(null)}
+              className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-muted transition-colors duration-150 ease-[var(--ease-out)] hover:bg-surface-hover hover:text-foreground"
             >
-              搜索
+              <X className="h-3.5 w-3.5" strokeWidth={1.75} aria-hidden="true" />
             </button>
-            {(searchInput || appliedQuery) && (
-              <button
-                type="button"
-                onClick={handleClearSearch}
-                className="h-8 shrink-0 rounded-full border border-border bg-surface px-3 text-xs text-muted transition-colors duration-150 ease-[var(--ease-out)] hover:bg-surface-hover hover:text-foreground"
-              >
-                重置
-              </button>
-            )}
-            {usersData && (
-              <>
-                <button
-                  type="button"
-                  disabled={usersLoading || offset <= 0}
-                  onClick={() =>
-                    setOffset(Math.max(0, offset - MEMBERS_PAGE_SIZE))
-                  }
-                  className="h-8 rounded-full border border-border bg-surface px-3 text-xs font-medium text-foreground transition-colors duration-150 ease-[var(--ease-out)] hover:bg-surface-hover disabled:opacity-45"
-                >
-                  上一页
-                </button>
-                <button
-                  type="button"
-                  disabled={usersLoading || !usersData.has_next}
-                  onClick={() => setOffset(usersData.next_offset)}
-                  className="h-8 rounded-full border border-border bg-surface px-3 text-xs font-medium text-foreground transition-colors duration-150 ease-[var(--ease-out)] hover:bg-surface-hover disabled:opacity-45"
-                >
-                  下一页
-                </button>
-              </>
-            )}
           </div>
-        </form>
+        )}
 
+        {actionError && (
+          <div
+            role="alert"
+            className="flex items-center justify-between gap-3 bg-status-danger/10 px-4 py-2.5 text-xs text-status-danger sm:px-6"
+          >
+            <span>{actionError}</span>
+            <button
+              type="button"
+              aria-label="关闭错误提示"
+              onClick={() => setActionError(null)}
+              className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-status-danger transition-colors duration-150 ease-[var(--ease-out)] hover:bg-status-danger/15"
+            >
+              <X className="h-3.5 w-3.5" strokeWidth={1.75} aria-hidden="true" />
+            </button>
+          </div>
+        )}
+
+        {/* Flush High-Density 7-Column Data Table */}
         <AdminMembersList
           data={usersData}
           offset={offset}
@@ -1122,7 +1141,7 @@ export default function AdminMembersTab({
             setDeleteTarget(member);
           }}
         />
-      </section>
+      </div>
 
       <BanMemberDialog
         member={banTarget}
@@ -1145,6 +1164,6 @@ export default function AdminMembersTab({
         }}
         onConfirm={() => void handleConfirmDelete()}
       />
-    </div>
+    </section>
   );
 }

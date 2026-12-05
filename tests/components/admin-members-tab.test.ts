@@ -201,6 +201,60 @@ describe("AdminMembersTab & AdminConsole integration", () => {
     expect(deleteHtml).toContain("SpamBot_9");
     expect(deleteHtml).toContain("此操作不可撤销");
     expect(deleteHtml).toContain("确认删除");
+    expect(banHtml).toContain("h-9");
+    expect(banHtml).toContain("rounded-md");
+    expect(deleteHtml).toContain("h-9");
+    expect(deleteHtml).toContain("rounded-md");
+  });
+
+  it("renders flush edge-to-edge table in embedded mode with pixel-aligned 136px action slots", () => {
+    const peerAdmin: AdminUserSummary = {
+      id: 2,
+      username: "ops_lead",
+      role: "admin",
+      mustChangePassword: false,
+      hasEmail: true,
+      emailMasked: "op***@example.com",
+      disabledAt: null,
+      disabledReason: null,
+      historyPaused: false,
+      createdAt: "2026-10-02T00:00:00.000Z",
+      bookmarkCount: 3,
+      likeCount: 1,
+      activeSessionCount: 1,
+    };
+
+    const embeddedHtml = renderToStaticMarkup(
+      createElement(AdminMembersList, {
+        data: {
+          items: [...SAMPLE_MEMBERS, peerAdmin],
+          total: 26,
+          has_next: false,
+          next_offset: 24,
+        },
+        offset: 0,
+        pageSize: 24,
+        loading: false,
+        error: null,
+        selfId: 1,
+        pendingUserId: null,
+        embedded: true,
+        onRetry: () => {},
+        onPageChange: () => {},
+        onForceLogout: () => {},
+        onOpenBan: () => {},
+        onUnban: () => {},
+        onOpenDelete: () => {},
+      })
+    );
+
+    expect(embeddedHtml).not.toContain("共 26 位成员");
+    expect(embeddedHtml).not.toContain("rounded-lg border border-border bg-surface");
+    expect(embeddedHtml).toContain("<colgroup>");
+    expect(embeddedHtml).toContain("w-[164px] sm:w-[172px]");
+    expect(embeddedHtml).toContain("w-[136px]");
+    expect(embeddedHtml).toContain("当前会话");
+    expect(embeddedHtml).toContain("ops_lead");
   });
 
   it("mounts AdminMembersTab inside AdminConsole members tab while preserving membersSlot and catalogSlot", () => {
@@ -224,7 +278,7 @@ describe("AdminMembersTab & AdminConsole integration", () => {
     expect(customSlotHtml).toContain("CUSTOM_MEMBERS_OVERRIDE");
   });
 
-  it("uses Radix Switch/Dialog, zero setInterval polling, and clean Chinese copy without engineering jargon", () => {
+  it("uses Radix Switch/Dialog, zero-box flush layout, zero setInterval polling, and clean Chinese copy without engineering jargon", () => {
     const src = readFileSync(
       resolve(process.cwd(), "src/components/AdminMembersTab.tsx"),
       "utf8"
@@ -234,6 +288,9 @@ describe("AdminMembersTab & AdminConsole integration", () => {
     expect(src).toContain("@radix-ui/react-dialog");
     expect(src).toContain("AdminStatusPill");
     expect(src).toContain("@/lib/admin-client");
+    expect(src).not.toContain("rounded-xl");
+    expect(src).not.toContain("focus:outline-none");
+    expect(src).not.toContain(" · ");
     expect(src).not.toMatch(/\bfunction\s+MemberBadge\b/);
     expect(src).not.toMatch(/\bfunction\s+requestAdminJson\b/);
     expect(src).not.toMatch(/\bfunction\s+formatDateTime\b/);
