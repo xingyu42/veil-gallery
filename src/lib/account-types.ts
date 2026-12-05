@@ -123,6 +123,31 @@ export interface AdminSyncStateItem {
   summary: Record<string, unknown>;
 }
 
+export interface AdminActivityPoint {
+  date: string;
+  users: number;
+  bookmarks: number;
+  likes: number;
+  views: number;
+}
+
+export interface AdminCategoryShare {
+  category: string;
+  count: number;
+}
+
+export interface AdminCatalogBreakdown {
+  displayableEnriched: number;
+  displayableUnenriched: number;
+  hidden: number;
+}
+
+export interface AdminOverviewCharts {
+  activitySeries: AdminActivityPoint[];
+  topCategories: AdminCategoryShare[];
+  catalogBreakdown: AdminCatalogBreakdown;
+}
+
 export interface AdminOverviewResponse {
   checkedAt: string;
   services: {
@@ -146,6 +171,7 @@ export interface AdminOverviewResponse {
     tagsTotal: number;
   };
   syncStates: AdminSyncStateItem[];
+  charts?: AdminOverviewCharts;
 }
 
 export interface AdminAuditLogItem {

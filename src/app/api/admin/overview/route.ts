@@ -1,5 +1,8 @@
 import { NextRequest } from "next/server";
 import {
+  type AdminActivityPoint,
+  type AdminCategoryShare,
+  type AdminOverviewCharts,
   type AdminOverviewResponse,
   type AdminServiceProbe,
   type AdminSyncStateItem,
@@ -145,6 +148,46 @@ const EMPTY_METRICS: AdminOverviewResponse["metrics"] = {
   tagsTotal: 0,
 };
 
+function createEmptyCharts(): AdminOverviewCharts {
+  return {
+    activitySeries: [],
+    topCategories: [],
+    catalogBreakdown: {
+      displayableEnriched: 0,
+      displayableUnenriched: 0,
+      hidden: 0,
+    },
+  };
+}
+
+function mapActivityRows(rows: DbRow[]): AdminActivityPoint[] {
+  const result: AdminActivityPoint[] = [];
+  for (const row of rows) {
+    const date = typeof row.day === "string" ? row.day.trim() : "";
+    if (!date) continue;
+    result.push({
+      date,
+      users: Math.max(0, Number(row.users ?? 0)),
+      bookmarks: Math.max(0, Number(row.bookmarks ?? 0)),
+      likes: Math.max(0, Number(row.likes ?? 0)),
+      views: Math.max(0, Number(row.views ?? 0)),
+    });
+  }
+  return result;
+}
+
+function mapCategoryRows(rows: DbRow[]): AdminCategoryShare[] {
+  const result: AdminCategoryShare[] = [];
+  for (const row of rows) {
+    const category =
+      typeof row.category === "string" ? row.category.trim() : "";
+    const count = Math.max(0, Number(row.count ?? 0));
+    if (!category || count <= 0) continue;
+    result.push({ category, count });
+  }
+  return result;
+}
+
 function mapMetricsRow(
   row: DbRow | undefined
 ): AdminOverviewResponse["metrics"] {
@@ -193,39 +236,113 @@ export async function GET(req: NextRequest) {
       },
       metrics: { ...EMPTY_METRICS },
       syncStates: [],
+      charts: createEmptyCharts(),
     };
     return ctx.json(degradedPayload, 200);
   }
 
   try {
-    const [metricsRows, syncRows] = await Promise.all([
-      ctx.db.query(
-        `SELECT
-           (SELECT COUNT(*)::int FROM users) AS users_total,
-           (SELECT COUNT(*)::int FROM users WHERE created_at >= (date_trunc('day', NOW() AT TIME ZONE 'Asia/Shanghai') AT TIME ZONE 'Asia/Shanghai')) AS users_today,
-           (SELECT COUNT(*)::int FROM users WHERE disabled_at IS NOT NULL) AS users_disabled,
-           (SELECT COUNT(*)::int FROM users WHERE email_verified_at IS NOT NULL) AS users_verified_email,
-           (SELECT COUNT(*)::int FROM user_sessions WHERE expires_at > NOW()) AS active_sessions,
-           (SELECT COUNT(*)::int FROM user_bookmarks) AS bookmarks_total,
-           (SELECT COUNT(*)::int FROM user_likes) AS likes_total,
-           (SELECT COUNT(*)::int FROM user_view_history) AS view_history_total,
-           (SELECT COUNT(*)::int FROM galleries WHERE ${DISPLAYABLE_GALLERY_SQL}) AS galleries_displayable,
-           (SELECT COUNT(*)::int FROM galleries WHERE enriched_at IS NOT NULL) AS galleries_enriched,
-           (SELECT COUNT(*)::int FROM galleries WHERE hidden_at IS NOT NULL) AS galleries_hidden,
-           (SELECT COUNT(*)::int FROM tags) AS tags_total`
-      ),
-      ctx.db.query(
-        `SELECT key, value, updated_at
-         FROM sync_state
-         ORDER BY key ASC`
-      ),
-    ]);
+    const [metricsRows, syncRows, activityRows, categoryRows] =
+      await Promise.all([
+        ctx.db.query(
+          `SELECT
+             (SELECT COUNT(*)::int FROM users) AS users_total,
+             (SELECT COUNT(*)::int FROM users WHERE created_at >= (date_trunc('day', NOW() AT TIME ZONE 'Asia/Shanghai') AT TIME ZONE 'Asia/Shanghai')) AS users_today,
+             (SELECT COUNT(*)::int FROM users WHERE disabled_at IS NOT NULL) AS users_disabled,
+             (SELECT COUNT(*)::int FROM users WHERE email_verified_at IS NOT NULL) AS users_verified_email,
+             (SELECT COUNT(*)::int FROM user_sessions WHERE expires_at > NOW()) AS active_sessions,
+             (SELECT COUNT(*)::int FROM user_bookmarks) AS bookmarks_total,
+             (SELECT COUNT(*)::int FROM user_likes) AS likes_total,
+             (SELECT COUNT(*)::int FROM user_view_history) AS view_history_total,
+             (SELECT COUNT(*)::int FROM galleries WHERE ${DISPLAYABLE_GALLERY_SQL}) AS galleries_displayable,
+             (SELECT COUNT(*)::int FROM galleries WHERE enriched_at IS NOT NULL) AS galleries_enriched,
+             (SELECT COUNT(*)::int FROM galleries WHERE ${DISPLAYABLE_GALLERY_SQL} AND enriched_at IS NOT NULL) AS galleries_displayable_enriched,
+             (SELECT COUNT(*)::int FROM galleries WHERE hidden_at IS NOT NULL) AS galleries_hidden,
+             (SELECT COUNT(*)::int FROM tags) AS tags_total`
+        ),
+        ctx.db.query(
+          `SELECT key, value, updated_at
+           FROM sync_state
+           ORDER BY key ASC`
+        ),
+        ctx.db.query(
+          `WITH bounds AS (
+             SELECT (date_trunc('day', NOW() AT TIME ZONE 'Asia/Shanghai') - INTERVAL '13 days') AS start_local,
+                    date_trunc('day', NOW() AT TIME ZONE 'Asia/Shanghai') AS end_local
+           ),
+           days AS (
+             SELECT generate_series(bounds.start_local, bounds.end_local, INTERVAL '1 day') AS day_local
+             FROM bounds
+           ),
+           u AS (
+             SELECT date_trunc('day', created_at AT TIME ZONE 'Asia/Shanghai') AS day_local, COUNT(*)::int AS cnt
+             FROM users, bounds
+             WHERE created_at >= (bounds.start_local AT TIME ZONE 'Asia/Shanghai')
+             GROUP BY 1
+           ),
+           b AS (
+             SELECT date_trunc('day', created_at AT TIME ZONE 'Asia/Shanghai') AS day_local, COUNT(*)::int AS cnt
+             FROM user_bookmarks, bounds
+             WHERE created_at >= (bounds.start_local AT TIME ZONE 'Asia/Shanghai')
+             GROUP BY 1
+           ),
+           l AS (
+             SELECT date_trunc('day', created_at AT TIME ZONE 'Asia/Shanghai') AS day_local, COUNT(*)::int AS cnt
+             FROM user_likes, bounds
+             WHERE created_at >= (bounds.start_local AT TIME ZONE 'Asia/Shanghai')
+             GROUP BY 1
+           ),
+           v AS (
+             SELECT date_trunc('day', last_viewed_at AT TIME ZONE 'Asia/Shanghai') AS day_local, COUNT(*)::int AS cnt
+             FROM user_view_history, bounds
+             WHERE last_viewed_at >= (bounds.start_local AT TIME ZONE 'Asia/Shanghai')
+             GROUP BY 1
+           )
+           SELECT
+             to_char(days.day_local, 'YYYY-MM-DD') AS day,
+             COALESCE(u.cnt, 0)::int AS users,
+             COALESCE(b.cnt, 0)::int AS bookmarks,
+             COALESCE(l.cnt, 0)::int AS likes,
+             COALESCE(v.cnt, 0)::int AS views
+           FROM days
+           LEFT JOIN u ON u.day_local = days.day_local
+           LEFT JOIN b ON b.day_local = days.day_local
+           LEFT JOIN l ON l.day_local = days.day_local
+           LEFT JOIN v ON v.day_local = days.day_local
+           ORDER BY days.day_local ASC`
+        ),
+        ctx.db.query(
+          `SELECT BTRIM(category) AS category, COUNT(*)::int AS count
+           FROM galleries
+           WHERE ${DISPLAYABLE_GALLERY_SQL}
+             AND category IS NOT NULL
+             AND BTRIM(category) <> ''
+           GROUP BY BTRIM(category)
+           ORDER BY count DESC, category ASC
+           LIMIT 8`
+        ),
+      ]);
 
     const syncStates: AdminSyncStateItem[] = syncRows.map((row) => ({
       key: String(row.key ?? ""),
       updatedAt: toIsoString(row.updated_at),
       summary: summarizeSyncValue(row.value),
     }));
+
+    const metricsRow = metricsRows[0];
+    const metrics = mapMetricsRow(metricsRow);
+    const displayableEnriched =
+      metricsRow?.galleries_displayable_enriched !== undefined &&
+      metricsRow?.galleries_displayable_enriched !== null
+        ? Math.min(
+            metrics.galleriesDisplayable,
+            Math.max(0, Number(metricsRow.galleries_displayable_enriched))
+          )
+        : Math.min(metrics.galleriesDisplayable, metrics.galleriesEnriched);
+    const displayableUnenriched = Math.max(
+      0,
+      metrics.galleriesDisplayable - displayableEnriched
+    );
 
     const payload: AdminOverviewResponse = {
       checkedAt: new Date().toISOString(),
@@ -235,8 +352,17 @@ export async function GET(req: NextRequest) {
         emailEnabled,
         registrationPaused,
       },
-      metrics: mapMetricsRow(metricsRows[0]),
+      metrics,
       syncStates,
+      charts: {
+        activitySeries: mapActivityRows(activityRows),
+        topCategories: mapCategoryRows(categoryRows),
+        catalogBreakdown: {
+          displayableEnriched,
+          displayableUnenriched,
+          hidden: metrics.galleriesHidden,
+        },
+      },
     };
 
     return ctx.json(payload, 200);

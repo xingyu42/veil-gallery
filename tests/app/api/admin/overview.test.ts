@@ -159,6 +159,18 @@ describe("GET /api/admin/overview", () => {
             },
           ];
         }
+        if (/generate_series/i.test(sql)) {
+          return [
+            { day: "2026-12-05", users: 1, bookmarks: 4, likes: 3, views: 12 },
+            { day: "2026-12-06", users: 3, bookmarks: 8, likes: 5, views: 20 },
+          ];
+        }
+        if (/GROUP\s+BY\s+BTRIM\(category\)/i.test(sql)) {
+          return [
+            { category: "XingYan", count: 420 },
+            { category: "MyGirl", count: 280 },
+          ];
+        }
         return [
           {
             users_total: 42,
@@ -171,6 +183,7 @@ describe("GET /api/admin/overview", () => {
             view_history_total: 340,
             galleries_displayable: 1150,
             galleries_enriched: 900,
+            galleries_displayable_enriched: 896,
             galleries_hidden: 4,
             tags_total: 500,
           },
@@ -214,6 +227,21 @@ describe("GET /api/admin/overview", () => {
       galleriesEnriched: 900,
       galleriesHidden: 4,
       tagsTotal: 500,
+    });
+    expect(body.charts).toEqual({
+      activitySeries: [
+        { date: "2026-12-05", users: 1, bookmarks: 4, likes: 3, views: 12 },
+        { date: "2026-12-06", users: 3, bookmarks: 8, likes: 5, views: 20 },
+      ],
+      topCategories: [
+        { category: "XingYan", count: 420 },
+        { category: "MyGirl", count: 280 },
+      ],
+      catalogBreakdown: {
+        displayableEnriched: 896,
+        displayableUnenriched: 254,
+        hidden: 4,
+      },
     });
 
     // Compacts staleCandidateIds array into staleCandidateCount rather than sending huge arrays
@@ -263,6 +291,15 @@ describe("GET /api/admin/overview", () => {
       latencyMs: null,
     });
     expect(body.services.registrationPaused).toBe(false);
+    expect(body.charts).toEqual({
+      activitySeries: [],
+      topCategories: [],
+      catalogBreakdown: {
+        displayableEnriched: 0,
+        displayableUnenriched: 0,
+        hidden: 0,
+      },
+    });
 
     // Configured Redis throwing on ping
     mocks.getRedis.mockReturnValue({
@@ -272,6 +309,8 @@ describe("GET /api/admin/overview", () => {
       query: vi.fn(async (sql: string) => {
         if (/^\s*SELECT\s+1\b/i.test(sql)) return [{ ok: 1 }];
         if (/FROM\s+sync_state/i.test(sql)) return [];
+        if (/generate_series/i.test(sql)) return [];
+        if (/GROUP\s+BY\s+BTRIM\(category\)/i.test(sql)) return [];
         return [{}];
       }),
     });

@@ -319,6 +319,21 @@ describe("AdminPage (/admin), AdminConsole & Header stealth link", () => {
               summary: { total: 1200, maxSyncedId: 4050 },
             },
           ],
+          charts: {
+            activitySeries: [
+              { date: "2026-12-05", users: 2, bookmarks: 6, likes: 4, views: 18 },
+              { date: "2026-12-06", users: 5, bookmarks: 11, likes: 9, views: 25 },
+            ],
+            topCategories: [
+              { category: "XingYan", count: 420 },
+              { category: "MyGirl", count: 310 },
+            ],
+            catalogBreakdown: {
+              displayableEnriched: 950,
+              displayableUnenriched: 250,
+              hidden: 3,
+            },
+          },
         },
         loading: false,
         error: null,
@@ -336,6 +351,14 @@ describe("AdminPage (/admin), AdminConsole & Header stealth link", () => {
     expect(overviewHtml).toContain("tabular-nums");
     expect(overviewHtml).toContain("1,200");
     expect(overviewHtml).toContain("galleries_cursor");
+    expect(overviewHtml).toContain("近 14 天活跃趋势");
+    expect(overviewHtml).toContain("<svg");
+    expect(overviewHtml).toContain("图集富化与可见度");
+    expect(overviewHtml).toContain("79.2%");
+    expect(overviewHtml).toContain("热门分类分布");
+    expect(overviewHtml).toContain("XingYan");
+    expect(overviewHtml).toContain("成员质量与互动构成");
+    expect(overviewHtml).not.toContain(" · ");
 
     const auditHtml = renderToStaticMarkup(
       createElement(AdminAuditSection, {

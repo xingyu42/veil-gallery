@@ -35,6 +35,12 @@ import { formatUtc8DateTime, requestAdminJson } from "@/lib/admin-client";
 import { changeMePassword } from "@/lib/me-client";
 import AdminCatalogTab from "./AdminCatalogTab";
 import AdminMembersTab from "./AdminMembersTab";
+import {
+  AdminActivityTrendChart,
+  AdminCatalogCoverageCard,
+  AdminCategoryBreakdownChart,
+  AdminMemberHealthCard,
+} from "./AdminOverviewCharts";
 import AdminStatusPill from "./AdminStatusPill";
 import { useAuth } from "./AuthProvider";
 import PasswordInput from "./PasswordInput";
@@ -55,37 +61,25 @@ const TAB_LABELS: Record<AdminTab, string> = {
   audit: "操作日志",
 };
 
-function MetricCard({
-  label,
-  value,
-  hint,
-}: {
-  label: string;
-  value: number;
-  hint?: string;
-}) {
-  return (
-    <div className="rounded-xl border border-border bg-surface p-4">
-      <div className="text-xs text-muted">{label}</div>
-      <div className="mt-1.5 text-xl font-semibold tracking-tight tabular-nums text-foreground">
-        {value.toLocaleString()}
-      </div>
-      {hint && <div className="mt-1 text-[11px] text-subtle">{hint}</div>}
-    </div>
-  );
-}
+const SYNC_STATE_LABELS: Record<string, string> = {
+  galleries_cursor: "图集游标",
+  tags_cursor: "标签游标",
+  site_controls: "站点开关",
+  search_capabilities: "检索能力",
+  enrichment_cursor: "富化游标",
+};
 
-function formatSyncSummary(summary: Record<string, unknown>): string {
-  const entries = Object.entries(summary);
-  if (entries.length === 0) return "—";
-  return entries
-    .map(([key, val]) => {
-      if (val && typeof val === "object") {
-        return `${key}: ${JSON.stringify(val)}`;
-      }
-      return `${key}: ${String(val)}`;
-    })
-    .join(" · ");
+function formatSyncEntryValue(val: unknown): string {
+  if (val === null || val === undefined) return "—";
+  if (typeof val === "boolean") return val ? "是" : "否";
+  if (typeof val === "number") return val.toLocaleString();
+  if (typeof val === "string") return val;
+  if (typeof val === "object") {
+    const entries = Object.entries(val as Record<string, unknown>);
+    if (entries.length === 0) return "—";
+    return entries.map(([k, v]) => `${k}=${String(v)}`).join(" ");
+  }
+  return String(val);
 }
 
 export function AdminOverviewSection({
@@ -110,7 +104,7 @@ export function AdminOverviewSection({
           <button
             type="button"
             onClick={onRetry}
-            className="rounded-full bg-surface px-3 py-1 text-xs font-medium text-foreground hover:bg-surface-hover"
+            className="rounded-full border border-border bg-surface px-3 py-1 text-xs font-medium text-foreground hover:bg-surface-hover"
           >
             重试
           </button>
@@ -121,33 +115,34 @@ export function AdminOverviewSection({
         <div
           role="status"
           aria-label="正在加载后台概览"
-          className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4"
+          className="space-y-4"
         >
-          {[0, 1, 2, 3].map((idx) => (
-            <div
-              key={idx}
-              className="h-24 animate-pulse rounded-xl bg-surface"
-            />
-          ))}
+          <div className="h-[76px] animate-pulse rounded-xl border border-border bg-surface" />
+          <div className="h-[112px] animate-pulse rounded-xl border border-border bg-surface" />
+          <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
+            <div className="h-[320px] animate-pulse rounded-xl border border-border bg-surface lg:col-span-8" />
+            <div className="h-[320px] animate-pulse rounded-xl border border-border bg-surface lg:col-span-4" />
+          </div>
         </div>
       ) : overview ? (
         <>
-          <section className="space-y-3">
+          {/* Tier 1: Compact Service Telemetry Strip */}
+          <section className="space-y-2.5">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <h2 className="text-sm font-medium text-foreground">
+              <h2 className="text-xs font-medium text-muted">
                 服务健康与运行状态
               </h2>
-              <span className="text-xs tabular-nums text-subtle">
+              <span className="font-mono text-[11px] tabular-nums text-subtle">
                 最近检查：{formatUtc8DateTime(overview.checkedAt)}
               </span>
             </div>
 
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
-              <div className="rounded-xl border border-border bg-surface p-4">
+            <div className="grid grid-cols-1 divide-y divide-border overflow-hidden rounded-xl border border-border bg-surface sm:grid-cols-2 sm:divide-y-0 lg:grid-cols-4 lg:divide-x">
+              <div className="flex flex-col justify-between gap-2 px-4 py-3.5 sm:border-b sm:border-border lg:border-b-0">
                 <div className="flex items-center justify-between gap-2">
                   <div className="flex items-center gap-2 text-xs text-muted">
                     <Database
-                      className="h-3.5 w-3.5"
+                      className="h-3.5 w-3.5 shrink-0"
                       strokeWidth={1.75}
                       aria-hidden="true"
                     />
@@ -170,23 +165,25 @@ export function AdminOverviewSection({
                     }
                   />
                 </div>
-                <div className="mt-2.5 text-sm font-medium tabular-nums text-foreground">
-                  {overview.services.db.latencyMs !== null
-                    ? `${overview.services.db.latencyMs} ms`
-                    : "—"}
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-mono text-xs font-medium tabular-nums text-foreground">
+                    {overview.services.db.latencyMs !== null
+                      ? `${overview.services.db.latencyMs} ms`
+                      : "—"}
+                  </span>
+                  {overview.services.db.error && (
+                    <span className="truncate text-[11px] text-status-danger">
+                      {overview.services.db.error}
+                    </span>
+                  )}
                 </div>
-                {overview.services.db.error && (
-                  <p className="mt-1 truncate text-[11px] text-status-danger">
-                    {overview.services.db.error}
-                  </p>
-                )}
               </div>
 
-              <div className="rounded-xl border border-border bg-surface p-4">
+              <div className="flex flex-col justify-between gap-2 px-4 py-3.5 sm:border-b sm:border-l sm:border-border lg:border-b-0 lg:border-l-0">
                 <div className="flex items-center justify-between gap-2">
                   <div className="flex items-center gap-2 text-xs text-muted">
                     <Server
-                      className="h-3.5 w-3.5"
+                      className="h-3.5 w-3.5 shrink-0"
                       strokeWidth={1.75}
                       aria-hidden="true"
                     />
@@ -209,23 +206,25 @@ export function AdminOverviewSection({
                     }
                   />
                 </div>
-                <div className="mt-2.5 text-sm font-medium tabular-nums text-foreground">
-                  {overview.services.redis.latencyMs !== null
-                    ? `${overview.services.redis.latencyMs} ms`
-                    : "—"}
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-mono text-xs font-medium tabular-nums text-foreground">
+                    {overview.services.redis.latencyMs !== null
+                      ? `${overview.services.redis.latencyMs} ms`
+                      : "—"}
+                  </span>
+                  {overview.services.redis.error && (
+                    <span className="truncate text-[11px] text-status-danger">
+                      {overview.services.redis.error}
+                    </span>
+                  )}
                 </div>
-                {overview.services.redis.error && (
-                  <p className="mt-1 truncate text-[11px] text-status-danger">
-                    {overview.services.redis.error}
-                  </p>
-                )}
               </div>
 
-              <div className="rounded-xl border border-border bg-surface p-4">
+              <div className="flex flex-col justify-between gap-2 px-4 py-3.5">
                 <div className="flex items-center justify-between gap-2">
                   <div className="flex items-center gap-2 text-xs text-muted">
                     <Mail
-                      className="h-3.5 w-3.5"
+                      className="h-3.5 w-3.5 shrink-0"
                       strokeWidth={1.75}
                       aria-hidden="true"
                     />
@@ -238,18 +237,18 @@ export function AdminOverviewSection({
                     }
                   />
                 </div>
-                <div className="mt-2.5 text-xs text-muted">
+                <div className="truncate text-xs text-subtle">
                   {overview.services.emailEnabled
                     ? "支持邮箱绑定与找回密码"
                     : "未配置发信环境变量"}
                 </div>
               </div>
 
-              <div className="rounded-xl border border-border bg-surface p-4">
+              <div className="flex flex-col justify-between gap-2 px-4 py-3.5 sm:border-l sm:border-border lg:border-l-0">
                 <div className="flex items-center justify-between gap-2">
                   <div className="flex items-center gap-2 text-xs text-muted">
                     <UserCheck
-                      className="h-3.5 w-3.5"
+                      className="h-3.5 w-3.5 shrink-0"
                       strokeWidth={1.75}
                       aria-hidden="true"
                     />
@@ -266,7 +265,7 @@ export function AdminOverviewSection({
                     }
                   />
                 </div>
-                <div className="mt-2.5 text-xs text-muted">
+                <div className="truncate text-xs text-subtle">
                   {overview.services.registrationPaused
                     ? "当前禁止新成员注册"
                     : "允许新成员自由注册"}
@@ -275,94 +274,202 @@ export function AdminOverviewSection({
             </div>
           </section>
 
-          <section className="space-y-3">
-            <h2 className="text-sm font-medium text-foreground">
-              成员、互动与目录指标
-            </h2>
-            <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-6">
-              <MetricCard
-                label="成员总数"
-                value={overview.metrics.usersTotal}
-              />
-              <MetricCard
-                label="今日新增 (UTC+8)"
-                value={overview.metrics.usersToday}
-              />
-              <MetricCard
-                label="已停用成员"
-                value={overview.metrics.usersDisabled}
-              />
-              <MetricCard
-                label="已验证邮箱"
-                value={overview.metrics.usersVerifiedEmail}
-              />
-              <MetricCard
-                label="有效会话"
-                value={overview.metrics.activeSessions}
-              />
-              <MetricCard
-                label="收藏总数"
-                value={overview.metrics.bookmarksTotal}
-              />
-              <MetricCard
-                label="点赞总数"
-                value={overview.metrics.likesTotal}
-              />
-              <MetricCard
-                label="观看历史记录"
-                value={overview.metrics.viewHistoryTotal}
-              />
-              <MetricCard
-                label="可展示图集"
-                value={overview.metrics.galleriesDisplayable}
-              />
-              <MetricCard
-                label="已富化图集"
-                value={overview.metrics.galleriesEnriched}
-              />
-              <MetricCard
-                label="已屏蔽图集"
-                value={overview.metrics.galleriesHidden}
-              />
-              <MetricCard label="全量标签" value={overview.metrics.tagsTotal} />
+          {/* Tier 2: 4-Pillar Hero KPI Strip */}
+          <section
+            aria-label="核心站点指标"
+            className="grid grid-cols-2 divide-y divide-border overflow-hidden rounded-xl border border-border bg-surface lg:grid-cols-4 lg:divide-x lg:divide-y-0"
+          >
+            <div className="p-5">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs text-muted">成员总数</span>
+                {overview.metrics.usersToday > 0 && (
+                  <span className="rounded-full bg-foreground/10 px-2 py-0.5 font-mono text-[10px] font-medium tabular-nums text-foreground">
+                    今日 +{overview.metrics.usersToday.toLocaleString()}
+                  </span>
+                )}
+              </div>
+              <div className="mt-2 text-2xl font-semibold tracking-tight tabular-nums text-foreground">
+                {overview.metrics.usersTotal.toLocaleString()}
+              </div>
+              <div className="mt-2.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] tabular-nums text-subtle">
+                <span>
+                  已验邮箱{" "}
+                  <strong className="font-medium text-muted">
+                    {overview.metrics.usersVerifiedEmail.toLocaleString()}
+                  </strong>
+                </span>
+                <span>
+                  已停用{" "}
+                  <strong className="font-medium text-muted">
+                    {overview.metrics.usersDisabled.toLocaleString()}
+                  </strong>
+                </span>
+              </div>
+            </div>
+
+            <div className="border-l border-border p-5 lg:border-l-0">
+              <div className="text-xs text-muted">可展示图集</div>
+              <div className="mt-2 text-2xl font-semibold tracking-tight tabular-nums text-foreground">
+                {overview.metrics.galleriesDisplayable.toLocaleString()}
+              </div>
+              <div className="mt-2.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] tabular-nums text-subtle">
+                <span>
+                  已富化{" "}
+                  <strong className="font-medium text-muted">
+                    {overview.metrics.galleriesEnriched.toLocaleString()}
+                  </strong>
+                </span>
+                <span>
+                  已屏蔽{" "}
+                  <strong className="font-medium text-muted">
+                    {overview.metrics.galleriesHidden.toLocaleString()}
+                  </strong>
+                </span>
+              </div>
+            </div>
+
+            <div className="p-5">
+              <div className="text-xs text-muted">收藏总数</div>
+              <div className="mt-2 text-2xl font-semibold tracking-tight tabular-nums text-foreground">
+                {overview.metrics.bookmarksTotal.toLocaleString()}
+              </div>
+              <div className="mt-2.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] tabular-nums text-subtle">
+                <span>
+                  公开点赞{" "}
+                  <strong className="font-medium text-muted">
+                    {overview.metrics.likesTotal.toLocaleString()}
+                  </strong>
+                </span>
+                <span>
+                  观看历史{" "}
+                  <strong className="font-medium text-muted">
+                    {overview.metrics.viewHistoryTotal.toLocaleString()}
+                  </strong>
+                </span>
+              </div>
+            </div>
+
+            <div className="border-l border-border p-5 lg:border-l-0">
+              <div className="text-xs text-muted">有效会话</div>
+              <div className="mt-2 text-2xl font-semibold tracking-tight tabular-nums text-foreground">
+                {overview.metrics.activeSessions.toLocaleString()}
+              </div>
+              <div className="mt-2.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] tabular-nums text-subtle">
+                <span>
+                  全量标签{" "}
+                  <strong className="font-medium text-muted">
+                    {overview.metrics.tagsTotal.toLocaleString()}
+                  </strong>
+                </span>
+                <span>
+                  今日新增{" "}
+                  <strong className="font-medium text-muted">
+                    {overview.metrics.usersToday.toLocaleString()}
+                  </strong>
+                </span>
+              </div>
             </div>
           </section>
 
-          <section className="space-y-3">
-            <h2 className="text-sm font-medium text-foreground">
-              目录同步状态（sync_state）
-            </h2>
+          {/* Tier 3: Charts Bento Row A (Activity Trend + Catalog Coverage) */}
+          <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
+            <div className="lg:col-span-8">
+              <AdminActivityTrendChart
+                series={overview.charts?.activitySeries ?? []}
+              />
+            </div>
+            <div className="lg:col-span-4">
+              <AdminCatalogCoverageCard
+                metrics={overview.metrics}
+                breakdown={overview.charts?.catalogBreakdown}
+              />
+            </div>
+          </div>
+
+          {/* Tier 4: Charts Bento Row B (Top Categories + Member & Interaction Health) */}
+          <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
+            <div className="lg:col-span-7">
+              <AdminCategoryBreakdownChart
+                categories={overview.charts?.topCategories ?? []}
+                displayableTotal={overview.metrics.galleriesDisplayable}
+              />
+            </div>
+            <div className="lg:col-span-5">
+              <AdminMemberHealthCard metrics={overview.metrics} />
+            </div>
+          </div>
+
+          {/* Tier 5: Humanized sync_state Panel */}
+          <section className="overflow-hidden rounded-xl border border-border bg-surface">
+            <div className="flex items-center justify-between gap-2 border-b border-border px-4 py-3">
+              <h2 className="text-sm font-medium text-foreground">
+                目录同步状态
+              </h2>
+              <span className="font-mono text-[11px] text-subtle">
+                sync_state
+              </span>
+            </div>
+
             {overview.syncStates.length === 0 ? (
-              <div className="rounded-xl border border-border bg-surface px-4 py-8 text-center text-xs text-muted">
+              <div className="px-4 py-10 text-center text-xs text-muted">
                 暂无同步游标记录
               </div>
             ) : (
-              <div className="overflow-x-auto rounded-xl border border-border bg-surface">
+              <div className="overflow-x-auto">
                 <table className="w-full min-w-[640px] border-collapse text-left text-xs">
                   <thead>
-                    <tr className="border-b border-border text-muted">
+                    <tr className="border-b border-border bg-background/40 text-[11px] text-muted">
                       <th className="px-4 py-2.5 font-medium">状态键</th>
                       <th className="px-4 py-2.5 font-medium">更新时间</th>
-                      <th className="px-4 py-2.5 font-medium">摘要</th>
+                      <th className="px-4 py-2.5 font-medium">状态摘要</th>
                     </tr>
                   </thead>
-                  <tbody>
-                    {overview.syncStates.map((item) => (
-                      <tr
-                        key={item.key}
-                        className="border-b border-border/60 last:border-b-0"
-                      >
-                        <td className="px-4 py-2.5 font-mono text-foreground">
-                          {item.key}
-                        </td>
-                        <td className="px-4 py-2.5 tabular-nums text-muted">
-                          {formatUtc8DateTime(item.updatedAt)}
-                        </td>
-                        <td className="px-4 py-2.5 font-mono text-[11px] tabular-nums text-muted">
-                          {formatSyncSummary(item.summary)}
-                        </td>
-                      </tr>
-                    ))}
+                  <tbody className="divide-y divide-border/60">
+                    {overview.syncStates.map((item) => {
+                      const label = SYNC_STATE_LABELS[item.key];
+                      const entries = Object.entries(item.summary);
+                      return (
+                        <tr
+                          key={item.key}
+                          className="transition-colors duration-150 ease-[var(--ease-out)] hover:bg-surface-hover/50"
+                        >
+                          <td className="whitespace-nowrap px-4 py-2.5">
+                            <div className="flex items-center gap-2">
+                              <span className="font-mono text-foreground">
+                                {item.key}
+                              </span>
+                              {label && (
+                                <span className="rounded bg-background/70 px-1.5 py-0.5 text-[10px] text-subtle">
+                                  {label}
+                                </span>
+                              )}
+                            </div>
+                          </td>
+                          <td className="whitespace-nowrap px-4 py-2.5 font-mono text-[11px] tabular-nums text-muted">
+                            {formatUtc8DateTime(item.updatedAt)}
+                          </td>
+                          <td className="px-4 py-2.5">
+                            {entries.length === 0 ? (
+                              <span className="text-subtle">—</span>
+                            ) : (
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                {entries.map(([k, v]) => (
+                                  <span
+                                    key={k}
+                                    className="inline-flex items-center gap-1 rounded-md border border-border/70 bg-background/50 px-2 py-0.5 font-mono text-[11px] tabular-nums text-muted"
+                                  >
+                                    <span className="text-subtle">{k}</span>
+                                    <span className="text-foreground">
+                                      {formatSyncEntryValue(v)}
+                                    </span>
+                                  </span>
+                                ))}
+                              </div>
+                            )}
+                          </td>
+                        </tr>
+                      );
+                    })}
                   </tbody>
                 </table>
               </div>
@@ -390,9 +497,9 @@ export function AdminAuditSection({
   onRetry: () => void;
 }) {
   return (
-    <>
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex items-center gap-2">
+    <section className="overflow-hidden rounded-xl border border-border bg-surface">
+      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border px-4 py-3.5">
+        <div className="flex flex-wrap items-center gap-2.5">
           <FileText
             className="h-4 w-4 text-muted"
             strokeWidth={1.75}
@@ -412,7 +519,7 @@ export function AdminAuditSection({
               type="button"
               disabled={loading || offset <= 0}
               onClick={() => onPageChange(Math.max(0, offset - AUDIT_PAGE_SIZE))}
-              className="rounded-full bg-surface px-3 py-1.5 text-xs font-medium text-foreground transition-colors hover:bg-surface-hover disabled:opacity-50"
+              className="rounded-full border border-border bg-background/60 px-3 py-1 text-xs font-medium text-foreground transition-colors duration-150 ease-[var(--ease-out)] hover:bg-surface-hover disabled:opacity-45"
             >
               上一页
             </button>
@@ -420,7 +527,7 @@ export function AdminAuditSection({
               type="button"
               disabled={loading || !auditLogs.has_next}
               onClick={() => onPageChange(auditLogs.next_offset)}
-              className="rounded-full bg-surface px-3 py-1.5 text-xs font-medium text-foreground transition-colors hover:bg-surface-hover disabled:opacity-50"
+              className="rounded-full border border-border bg-background/60 px-3 py-1 text-xs font-medium text-foreground transition-colors duration-150 ease-[var(--ease-out)] hover:bg-surface-hover disabled:opacity-45"
             >
               下一页
             </button>
@@ -431,13 +538,13 @@ export function AdminAuditSection({
       {error && (
         <div
           role="alert"
-          className="flex items-center justify-between gap-3 rounded-xl border border-status-danger/30 bg-status-danger/10 px-4 py-3 text-xs text-status-danger"
+          className="flex items-center justify-between gap-3 border-b border-status-danger/30 bg-status-danger/10 px-4 py-3 text-xs text-status-danger"
         >
           <span>{error}</span>
           <button
             type="button"
             onClick={onRetry}
-            className="rounded-full bg-surface px-3 py-1 text-xs font-medium text-foreground hover:bg-surface-hover"
+            className="rounded-full border border-border bg-surface px-3 py-1 text-xs font-medium text-foreground hover:bg-surface-hover"
           >
             重试
           </button>
@@ -448,21 +555,24 @@ export function AdminAuditSection({
         <div
           role="status"
           aria-label="正在加载操作日志"
-          className="space-y-2"
+          className="space-y-2 p-4"
         >
           {[0, 1, 2, 3].map((idx) => (
-            <div key={idx} className="h-12 animate-pulse rounded-xl bg-surface" />
+            <div
+              key={idx}
+              className="h-10 animate-pulse rounded-lg bg-background/60"
+            />
           ))}
         </div>
       ) : auditLogs && auditLogs.items.length === 0 ? (
-        <div className="rounded-xl border border-border bg-surface px-4 py-14 text-center text-xs text-muted">
+        <div className="px-4 py-14 text-center text-xs text-muted">
           暂无后台操作日志
         </div>
       ) : auditLogs ? (
-        <div className="overflow-x-auto rounded-xl border border-border bg-surface">
+        <div className="overflow-x-auto">
           <table className="w-full min-w-[720px] border-collapse text-left text-xs">
             <thead>
-              <tr className="border-b border-border text-muted">
+              <tr className="border-b border-border bg-background/40 text-[11px] text-muted">
                 <th className="px-4 py-2.5 font-medium">时间</th>
                 <th className="px-4 py-2.5 font-medium">操作人</th>
                 <th className="px-4 py-2.5 font-medium">动作</th>
@@ -470,20 +580,22 @@ export function AdminAuditSection({
                 <th className="px-4 py-2.5 font-medium">摘要</th>
               </tr>
             </thead>
-            <tbody>
+            <tbody className="divide-y divide-border/60">
               {auditLogs.items.map((log) => (
                 <tr
                   key={log.id}
-                  className="border-b border-border/60 last:border-b-0"
+                  className="transition-colors duration-150 ease-[var(--ease-out)] hover:bg-surface-hover/50"
                 >
-                  <td className="whitespace-nowrap px-4 py-2.5 tabular-nums text-muted">
+                  <td className="whitespace-nowrap px-4 py-2.5 font-mono text-[11px] tabular-nums text-muted">
                     {formatUtc8DateTime(log.createdAt)}
                   </td>
                   <td className="whitespace-nowrap px-4 py-2.5 font-medium text-foreground">
                     {log.actorUsername}
                   </td>
-                  <td className="whitespace-nowrap px-4 py-2.5 font-mono text-[11px] text-muted">
-                    {log.action}
+                  <td className="whitespace-nowrap px-4 py-2.5">
+                    <span className="inline-flex rounded-md border border-border/70 bg-background/50 px-2 py-0.5 font-mono text-[11px] text-muted">
+                      {log.action}
+                    </span>
                   </td>
                   <td className="whitespace-nowrap px-4 py-2.5 font-mono text-[11px] text-muted">
                     {log.targetId
@@ -497,7 +609,7 @@ export function AdminAuditSection({
           </table>
         </div>
       ) : null}
-    </>
+    </section>
   );
 }
 
@@ -677,28 +789,30 @@ export default function AdminConsole({
   const isRefreshing = overviewLoading || auditLoading;
 
   return (
-    <div className="space-y-5">
-      {/* Top Bar */}
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex items-center gap-2.5">
-          <Shield
-            className="h-5 w-5 text-muted"
-            strokeWidth={1.75}
-            aria-hidden="true"
-          />
-          <h1 className="text-lg font-semibold tracking-tight text-foreground sm:text-xl">
-            管理后台
-          </h1>
-          <span className="rounded-full bg-surface px-2.5 py-0.5 text-xs font-medium text-muted">
-            {activeUser.username}
-          </span>
+    <div className="space-y-6">
+      {/* Masthead */}
+      <header className="flex flex-wrap items-center justify-between gap-4">
+        <div className="flex items-center gap-3">
+          <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-border bg-surface text-foreground">
+            <Shield className="h-4 w-4" strokeWidth={1.75} aria-hidden="true" />
+          </div>
+          <div>
+            <div className="flex items-center gap-2.5">
+              <h1 className="text-xl font-semibold tracking-tight text-foreground">
+                管理后台
+              </h1>
+              <span className="rounded-md border border-border bg-surface px-2 py-0.5 font-mono text-[11px] text-muted">
+                {activeUser.username}
+              </span>
+            </div>
+          </div>
         </div>
 
         <button
           type="button"
           onClick={handleManualRefresh}
           disabled={isRefreshing}
-          className="inline-flex h-9 items-center gap-1.5 rounded-full bg-surface px-3.5 text-xs font-medium text-foreground transition-colors duration-150 ease-[var(--ease-out)] hover:bg-surface-hover active:scale-95 disabled:opacity-60"
+          className="inline-flex h-9 items-center gap-1.5 rounded-full border border-border bg-surface px-3.5 text-xs font-medium text-foreground transition-colors duration-150 ease-[var(--ease-out)] hover:bg-surface-hover active:scale-95 disabled:opacity-60"
         >
           <RefreshCw
             className={`h-3.5 w-3.5 text-muted ${
@@ -709,7 +823,7 @@ export default function AdminConsole({
           />
           <span>刷新数据</span>
         </button>
-      </div>
+      </header>
 
       {/* Password update confirmation notice */}
       {pwNotice && !activeUser.mustChangePassword && (
@@ -820,16 +934,16 @@ export default function AdminConsole({
 
       {/* 4-Tab Workbench */}
       <Tabs.Root value={activeTab} onValueChange={handleTabChange}>
-        <div className="mb-4 border-b border-border/70 pb-1">
+        <div className="mb-6 border-b border-border">
           <Tabs.List
             aria-label="管理后台栏目"
-            className="flex min-w-0 items-center gap-5 overflow-x-auto whitespace-nowrap text-[13px] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+            className="flex min-w-0 items-center gap-6 overflow-x-auto whitespace-nowrap text-[13px] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
           >
             {ADMIN_TABS.map((tab) => (
               <Tabs.Trigger
                 key={tab}
                 value={tab}
-                className="relative py-2 text-muted transition-colors duration-150 ease-[var(--ease-out)] hover:text-foreground data-[state=active]:font-medium data-[state=active]:text-foreground data-[state=active]:after:absolute data-[state=active]:after:inset-x-0 data-[state=active]:after:bottom-0 data-[state=active]:after:h-[1.5px] data-[state=active]:after:bg-foreground"
+                className="relative pb-2.5 pt-1 text-muted transition-colors duration-150 ease-[var(--ease-out)] hover:text-foreground data-[state=active]:font-medium data-[state=active]:text-foreground data-[state=active]:after:absolute data-[state=active]:after:inset-x-0 data-[state=active]:after:bottom-0 data-[state=active]:after:h-[2px] data-[state=active]:after:bg-foreground"
               >
                 {TAB_LABELS[tab]}
               </Tabs.Trigger>
@@ -838,7 +952,7 @@ export default function AdminConsole({
         </div>
 
         {/* Tab 1: Overview */}
-        <Tabs.Content value="overview" className="space-y-6 outline-none">
+        <Tabs.Content value="overview" className="space-y-5 outline-none">
           {activeTab === "overview" && (
             <AdminOverviewSection
               overview={overview}
