@@ -1,8 +1,9 @@
 import { NextRequest } from "next/server";
-import type {
-  AdminOverviewResponse,
-  AdminServiceProbe,
-  AdminSyncStateItem,
+import {
+  type AdminOverviewResponse,
+  type AdminServiceProbe,
+  type AdminSyncStateItem,
+  toIsoString,
 } from "@/lib/account-types";
 import { requireAdminContext } from "@/lib/admin-auth";
 import { authUnavailableResponse, isEmailEnabled } from "@/lib/auth-http";
@@ -10,22 +11,9 @@ import type { DbClient, DbRow } from "@/lib/db";
 import { sanitizeDbErrorMessage } from "@/lib/db-error";
 import { getRedis } from "@/lib/redis";
 import { DISPLAYABLE_GALLERY_SQL } from "@/lib/search-sql";
+import { isRegistrationPaused } from "@/lib/site-controls";
 
 export const runtime = "nodejs";
-
-function toIsoString(value: unknown): string {
-  if (value instanceof Date) {
-    return value.toISOString();
-  }
-  if (typeof value === "string") {
-    const parsed = Date.parse(value);
-    if (Number.isFinite(parsed)) {
-      return new Date(parsed).toISOString();
-    }
-    return value;
-  }
-  return new Date(0).toISOString();
-}
 
 function parseSyncValueObject(raw: unknown): Record<string, unknown> {
   let obj: unknown = raw;
@@ -190,6 +178,9 @@ export async function GET(req: NextRequest) {
     probeDb(ctx.db),
     probeRedis(),
   ]);
+  const registrationPaused = await isRegistrationPaused(
+    dbProbe.ok ? ctx.db : null
+  );
 
   if (!dbProbe.ok) {
     const degradedPayload: AdminOverviewResponse = {
@@ -198,7 +189,7 @@ export async function GET(req: NextRequest) {
         db: dbProbe,
         redis: redisProbe,
         emailEnabled,
-        registrationPaused: false,
+        registrationPaused,
       },
       metrics: { ...EMPTY_METRICS },
       syncStates: [],
@@ -218,7 +209,7 @@ export async function GET(req: NextRequest) {
            (SELECT COUNT(*)::int FROM user_bookmarks) AS bookmarks_total,
            (SELECT COUNT(*)::int FROM user_likes) AS likes_total,
            (SELECT COUNT(*)::int FROM user_view_history) AS view_history_total,
-           (SELECT COUNT(*)::int FROM galleries WHERE (${DISPLAYABLE_GALLERY_SQL}) AND hidden_at IS NULL) AS galleries_displayable,
+           (SELECT COUNT(*)::int FROM galleries WHERE ${DISPLAYABLE_GALLERY_SQL}) AS galleries_displayable,
            (SELECT COUNT(*)::int FROM galleries WHERE enriched_at IS NOT NULL) AS galleries_enriched,
            (SELECT COUNT(*)::int FROM galleries WHERE hidden_at IS NOT NULL) AS galleries_hidden,
            (SELECT COUNT(*)::int FROM tags) AS tags_total`
@@ -230,19 +221,11 @@ export async function GET(req: NextRequest) {
       ),
     ]);
 
-    let registrationPaused = false;
-    const syncStates: AdminSyncStateItem[] = syncRows.map((row) => {
-      const key = String(row.key ?? "");
-      if (key === "site_controls") {
-        const parsed = parseSyncValueObject(row.value);
-        registrationPaused = Boolean(parsed.registrationPaused);
-      }
-      return {
-        key,
-        updatedAt: toIsoString(row.updated_at),
-        summary: summarizeSyncValue(row.value),
-      };
-    });
+    const syncStates: AdminSyncStateItem[] = syncRows.map((row) => ({
+      key: String(row.key ?? ""),
+      updatedAt: toIsoString(row.updated_at),
+      summary: summarizeSyncValue(row.value),
+    }));
 
     const payload: AdminOverviewResponse = {
       checkedAt: new Date().toISOString(),

@@ -379,6 +379,11 @@ describe("AdminPage (/admin), AdminConsole & Header stealth link", () => {
     );
     expect(consoleSrc).toContain("@radix-ui/react-tabs");
     expect(consoleSrc).toContain("PasswordInput");
+    expect(consoleSrc).toContain("AdminStatusPill");
+    expect(consoleSrc).toContain("@/lib/admin-client");
+    expect(consoleSrc).not.toMatch(/\bfunction\s+StatusPill\b/);
+    expect(consoleSrc).not.toMatch(/\bfunction\s+fetchAdminJson\b/);
+    expect(consoleSrc).not.toMatch(/\bfunction\s+formatDateTime\b/);
     expect(consoleSrc).toContain("/api/admin/overview");
     expect(consoleSrc).toContain("/api/admin/audit-logs");
     expect(consoleSrc).toContain("changeMePassword");

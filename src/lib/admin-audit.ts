@@ -1,6 +1,7 @@
-import type {
-  AdminAuditLogItem,
-  AdminAuditLogsResponse,
+import {
+  type AdminAuditLogItem,
+  type AdminAuditLogsResponse,
+  toIsoString,
 } from "./account-types";
 import type { DbClient, DbRow } from "./db";
 
@@ -14,20 +15,6 @@ export interface RecordAdminAuditLogInput {
   targetId?: string | number | null;
   summary: string;
   metadata?: Record<string, unknown>;
-}
-
-function toIsoString(value: unknown): string {
-  if (value instanceof Date) {
-    return value.toISOString();
-  }
-  if (typeof value === "string") {
-    const parsed = Date.parse(value);
-    if (Number.isFinite(parsed)) {
-      return new Date(parsed).toISOString();
-    }
-    return value;
-  }
-  return new Date(0).toISOString();
 }
 
 function parseMetadataObject(raw: unknown): Record<string, unknown> {

@@ -269,11 +269,19 @@ describe("AdminCatalogTab", () => {
       "utf8"
     );
     expect(src).toContain("@radix-ui/react-dialog");
+    expect(src).toContain("AdminStatusPill");
+    expect(src).toContain("@/lib/admin-client");
+    expect(src).not.toMatch(/\bfunction\s+CatalogPill\b/);
+    expect(src).not.toMatch(/\bfunction\s+requestCatalogJson\b/);
     expect(src).toContain("/api/admin/galleries");
     expect(src).toContain("/api/admin/popular");
     expect(src).not.toMatch(/\bsetInterval\b/);
+    expect(src).not.toMatch(/\bfocus:outline-none\b/);
     expect(src).not.toMatch(
       /Neon|Postgres|Redis|API|源站|数据库|索引|Cookie|已上传图片|接口/
     );
+
+    const sectionHtml = renderToStaticMarkup(createElement(AdminCatalogTab));
+    expect(sectionHtml).not.toMatch(/<input[^>]*\bfocus:outline-none\b/);
   });
 });

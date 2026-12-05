@@ -31,6 +31,8 @@ import type {
   AdminPopularResponse,
   AdminPopularWindow,
 } from "@/lib/account-types";
+import { requestAdminJson } from "@/lib/admin-client";
+import AdminStatusPill from "./AdminStatusPill";
 
 const GALLERY_PAGE_SIZE = 24;
 const POPULAR_LIMIT = 50;
@@ -60,61 +62,6 @@ const POPULAR_WINDOW_LABELS: Record<AdminPopularWindow, string> = {
   month: "本月榜",
   all: "总榜",
 };
-
-async function requestCatalogJson<T>(
-  url: string,
-  init: RequestInit = {}
-): Promise<{ ok: true; data: T } | { ok: false; error: string }> {
-  try {
-    const res = await fetch(url, {
-      credentials: "same-origin",
-      cache: "no-store",
-      ...init,
-    });
-    const body = (await res.json().catch(() => null)) as
-      | (T & { error?: string })
-      | null;
-    if (!res.ok) {
-      return {
-        ok: false,
-        error:
-          typeof body?.error === "string" && body.error
-            ? body.error
-            : `操作失败 (${res.status})`,
-      };
-    }
-    return { ok: true, data: (body ?? {}) as T };
-  } catch (error) {
-    if (error instanceof DOMException && error.name === "AbortError") {
-      return { ok: false, error: "" };
-    }
-    return { ok: false, error: "网络请求失败，请稍后重试" };
-  }
-}
-
-function CatalogPill({
-  tone,
-  label,
-}: {
-  tone: "ok" | "warning" | "danger" | "neutral";
-  label: string;
-}) {
-  const cls =
-    tone === "ok"
-      ? "bg-foreground/10 text-foreground"
-      : tone === "warning"
-        ? "bg-status-warning/15 text-status-warning"
-        : tone === "danger"
-          ? "bg-status-danger/15 text-status-danger"
-          : "bg-background text-muted";
-  return (
-    <span
-      className={`inline-flex items-center rounded-full px-2 py-0.5 text-[11px] font-medium ${cls}`}
-    >
-      {label}
-    </span>
-  );
-}
 
 export function AdminHideGalleryDialog({
   target,
@@ -180,7 +127,7 @@ export function AdminHideGalleryDialog({
               maxLength={200}
               disabled={submitting}
               placeholder="例如：缺图、坏图或内容不适"
-              className="h-9 w-full rounded-lg border border-border bg-surface px-3 text-xs text-foreground placeholder:text-subtle focus:border-foreground/40 focus:outline-none"
+              className="h-9 w-full rounded-lg border border-border bg-surface px-3 text-xs text-foreground placeholder:text-subtle transition-colors duration-150 ease-[var(--ease-out)] hover:bg-surface-hover focus:bg-surface-hover focus:border-foreground/40"
             />
           </div>
 
@@ -408,7 +355,7 @@ export function AdminCatalogSection({
             onChange={(e) => onQueryInputChange(e.target.value)}
             placeholder="输入图集 ID、标题或模特关键词…"
             aria-label="检索图集"
-            className="h-9 w-full rounded-full border border-border bg-surface pl-9 pr-3 text-xs text-foreground placeholder:text-subtle focus:border-foreground/40 focus:outline-none"
+            className="h-9 w-full rounded-full border border-border bg-surface pl-9 pr-3 text-xs text-foreground placeholder:text-subtle transition-colors duration-150 ease-[var(--ease-out)] hover:bg-surface-hover focus:bg-surface-hover focus:border-foreground/40"
           />
         </div>
 
@@ -548,9 +495,9 @@ export function AdminCatalogSection({
                     <td className="whitespace-nowrap px-4 py-2.5">
                       <div className="flex items-center gap-1.5">
                         {isHidden && (
-                          <CatalogPill tone="danger" label="已屏蔽" />
+                          <AdminStatusPill tone="danger" label="已屏蔽" />
                         )}
-                        <CatalogPill
+                        <AdminStatusPill
                           tone={item.enrichedAt ? "ok" : "warning"}
                           label={item.enrichedAt ? "已富化" : "未富化"}
                         />
@@ -768,7 +715,7 @@ export function AdminPopularSection({
                       <div className="flex items-center gap-2">
                         <span className="truncate">{item.title}</span>
                         {item.hidden && (
-                          <CatalogPill tone="danger" label="已屏蔽" />
+                          <AdminStatusPill tone="danger" label="已屏蔽" />
                         )}
                       </div>
                     </td>
@@ -891,9 +838,9 @@ export default function AdminCatalogTab({
       });
       if (nextQuery) sp.set("q", nextQuery);
 
-      const res = await requestCatalogJson<AdminGalleriesResponse>(
+      const res = await requestAdminJson<AdminGalleriesResponse>(
         `/api/admin/galleries?${sp.toString()}`,
-        { method: "GET", signal: controller.signal }
+        { method: "GET", signal: controller.signal, fallbackError: "操作失败" }
       );
       if (controller.signal.aborted) return;
 
@@ -916,9 +863,9 @@ export default function AdminCatalogTab({
     setPopularLoading(true);
     setPopularError(null);
 
-    const res = await requestCatalogJson<AdminPopularResponse>(
+    const res = await requestAdminJson<AdminPopularResponse>(
       `/api/admin/popular?window=${nextWindow}&limit=${POPULAR_LIMIT}`,
-      { method: "GET", signal: controller.signal }
+      { method: "GET", signal: controller.signal, fallbackError: "操作失败" }
     );
     if (controller.signal.aborted) return;
 
@@ -983,10 +930,13 @@ export default function AdminCatalogTab({
     setGalleriesError(null);
     setCatalogNotice(null);
 
-    const res = await requestCatalogJson<{
+    const res = await requestAdminJson<{
       ok: boolean;
       gallery: AdminGallerySummary;
-    }>(`/api/admin/galleries/${galleryId}/refresh`, { method: "POST" });
+    }>(`/api/admin/galleries/${galleryId}/refresh`, {
+      method: "POST",
+      fallbackError: "操作失败",
+    });
 
     setCatalogBusy(galleryId, false);
     if (!res.ok) {
@@ -1033,12 +983,13 @@ export default function AdminCatalogTab({
     setCatalogNotice(null);
 
     const trimmedReason = hideReason.trim();
-    const res = await requestCatalogJson<{ ok: boolean; hidden: boolean }>(
+    const res = await requestAdminJson<{ ok: boolean; hidden: boolean }>(
       `/api/admin/galleries/${hideTarget.id}/hide`,
       {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(trimmedReason ? { reason: trimmedReason } : {}),
+        fallbackError: "操作失败",
       }
     );
 
@@ -1087,9 +1038,9 @@ export default function AdminCatalogTab({
       setGalleriesError(null);
       setCatalogNotice(null);
 
-      const res = await requestCatalogJson<{ ok: boolean; hidden: boolean }>(
+      const res = await requestAdminJson<{ ok: boolean; hidden: boolean }>(
         `/api/admin/galleries/${galleryId}/hide`,
-        { method: "DELETE" }
+        { method: "DELETE", fallbackError: "操作失败" }
       );
 
       setCatalogBusy(galleryId, false);
@@ -1135,9 +1086,9 @@ export default function AdminCatalogTab({
       setPopularNotice(null);
 
       const targetId = removeTarget.galleryId;
-      const res = await requestCatalogJson<{ ok: boolean }>(
+      const res = await requestAdminJson<{ ok: boolean }>(
         `/api/admin/popular/${targetId}?window=${targetWindow}`,
-        { method: "DELETE" }
+        { method: "DELETE", fallbackError: "操作失败" }
       );
 
       setRemoveSubmitting(false);
@@ -1172,11 +1123,12 @@ export default function AdminCatalogTab({
     setPopularError(null);
     setPopularNotice(null);
 
-    const res = await requestCatalogJson<{
+    const res = await requestAdminJson<{
       galleryId: number;
       likeCount: number;
     }>(`/api/admin/popular/${galleryId}/recalibrate-likes`, {
       method: "POST",
+      fallbackError: "操作失败",
     });
 
     setPopularBusy(galleryId, false);

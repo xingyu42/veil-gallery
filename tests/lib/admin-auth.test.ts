@@ -110,6 +110,13 @@ describe("admin-auth", () => {
       expect(sessionDown.response.status).toBe(503);
     }
 
+    mocks.getSession.mockRejectedValueOnce(new Error("unexpected session error"));
+    const unexpectedErr = await requireAdminContext(makeReq());
+    expect(unexpectedErr.ok).toBe(false);
+    if (!unexpectedErr.ok) {
+      expect(unexpectedErr.response.status).toBe(503);
+    }
+
     mocks.getSession.mockResolvedValueOnce({
       user: ADMIN_USER,
       tokenHash: "admin-hash",

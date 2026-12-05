@@ -382,4 +382,146 @@ describe("/api/admin/galleries/*", () => {
       })
     );
   });
+
+  it("recovers full metadata via upsertGalleryEnrichmentFromDetail for a gallery hidden as a placeholder before sync", async () => {
+    const actualHidden = await vi.importActual<typeof import("@/lib/gallery-hidden")>(
+      "@/lib/gallery-hidden"
+    );
+    const actualEnrichment = await vi.importActual<
+      typeof import("@/lib/search-enrichment")
+    >("@/lib/search-enrichment");
+
+    const rows = new Map<
+      number,
+      {
+        id: number;
+        title: string;
+        category: string | null;
+        image_count: number;
+        uploaded_images: number;
+        cover_image_id: number | null;
+        updated_at: string;
+        enriched_at: string | null;
+        hidden_at: string | null;
+      }
+    >();
+
+    const db: DbClient = {
+      query: vi.fn(async (sql: string, params: unknown[] = []): Promise<DbRow[]> => {
+        if (/INSERT\s+INTO\s+galleries[\s\S]*hidden_at/i.test(sql) && /VALUES\s*\(/i.test(sql) && params.length === 2) {
+          const id = Number(params[0]);
+          const title = String(params[1]);
+          // Simulate PostgreSQL DEFAULT NOW() if updated_at is omitted from INSERT.
+          const hasEpochUpdatedAt = /'1970-01-01T00:00:00\.000Z'::timestamptz/i.test(sql);
+          const placeholderUpdatedAt = hasEpochUpdatedAt
+            ? "1970-01-01T00:00:00.000Z"
+            : new Date().toISOString();
+          if (!rows.has(id)) {
+            rows.set(id, {
+              id,
+              title,
+              category: null,
+              image_count: 0,
+              uploaded_images: 0,
+              cover_image_id: null,
+              updated_at: placeholderUpdatedAt,
+              enriched_at: null,
+              hidden_at: "2026-12-06T00:00:00.000Z",
+            });
+          }
+          return [];
+        }
+        if (/INSERT\s+INTO\s+galleries/i.test(sql) && /ON\s+CONFLICT\s*\(\s*id\s*\)\s+DO\s+UPDATE/i.test(sql)) {
+          const id = Number(params[0]);
+          const existing = rows.get(id);
+          const incomingUpdatedAt = String(params[14]);
+          if (existing) {
+            const incomingMs = Date.parse(incomingUpdatedAt);
+            const existingMs = Date.parse(existing.updated_at);
+            const fresher = incomingMs >= existingMs;
+            const strictlyFresher = incomingMs > existingMs;
+            const existingDisplayable =
+              existing.uploaded_images > 0 && existing.cover_image_id !== null;
+            const canUpdateDisplay =
+              strictlyFresher || (existingDisplayable && fresher);
+            if (existing.enriched_at === null || fresher) {
+              rows.set(id, {
+                id,
+                title: fresher ? String(params[1]) : existing.title,
+                category: fresher
+                  ? (params[5] as string | null)
+                  : existing.category,
+                image_count: canUpdateDisplay
+                  ? Number(params[6])
+                  : existing.image_count,
+                uploaded_images: canUpdateDisplay
+                  ? Number(params[7])
+                  : existing.uploaded_images,
+                cover_image_id: canUpdateDisplay
+                  ? (params[9] as number | null)
+                  : existing.cover_image_id,
+                updated_at:
+                  incomingMs > existingMs ? incomingUpdatedAt : existing.updated_at,
+                enriched_at: fresher ? "2026-12-06T02:00:00.000Z" : existing.enriched_at,
+                hidden_at: existing.hidden_at,
+              });
+            }
+          }
+          return [];
+        }
+        if (/SELECT[\s\S]*FROM\s+galleries\s+g/i.test(sql)) {
+          const row = rows.get(Number(params[0]));
+          return row ? [{ ...row, like_count: 0 }] : [];
+        }
+        return [];
+      }),
+    };
+
+    await actualHidden.hideGallery(db, 447);
+    expect(rows.get(447)).toMatchObject({
+      id: 447,
+      title: "Gallery #447",
+      uploaded_images: 0,
+      cover_image_id: null,
+      updated_at: "1970-01-01T00:00:00.000Z",
+      hidden_at: "2026-12-06T00:00:00.000Z",
+    });
+
+    const detail = {
+      id: 447,
+      title: "Recovered Gallery Title",
+      series_number: "Vol.447",
+      category: "XingYan",
+      image_count: 70,
+      uploaded_images: 70,
+      status: "ready",
+      updated_at: "2026-10-10T12:00:00.000Z",
+      cover: { image_id: 9001, width: 1200, height: 1800, orientation: "portrait" as const },
+      tags: ["丝袜"],
+      images: [],
+    };
+    mocks.getDb.mockReturnValue(db);
+    mocks.getGallery.mockResolvedValueOnce(detail);
+    mocks.upsertGalleryEnrichmentFromDetail.mockImplementationOnce((d, client, opts) =>
+      actualEnrichment.upsertGalleryEnrichmentFromDetail(d, client, opts)
+    );
+
+    const res = await refreshGallery(
+      makeMutateReq("POST", "/api/admin/galleries/447/refresh"),
+      { params: Promise.resolve({ id: "447" }) }
+    );
+    expect(res.status).toBe(200);
+    const body = await res.json();
+    expect(body.gallery).toMatchObject({
+      id: 447,
+      title: "Recovered Gallery Title",
+      category: "XingYan",
+      imageCount: 70,
+      uploadedImages: 70,
+      coverImageId: 9001,
+      hiddenAt: "2026-12-06T00:00:00.000Z",
+      updatedAt: "2026-10-10T12:00:00.000Z",
+    });
+    expect(body.gallery.enrichedAt).not.toBeNull();
+  });
 });

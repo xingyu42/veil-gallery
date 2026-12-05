@@ -5,9 +5,10 @@ import {
   parseMePaging,
 } from "@/lib/account-types";
 import { requireAdminContext } from "@/lib/admin-auth";
-import { escapeSqlLike, mapAdminUserSummaryRow } from "@/lib/admin-users";
+import { mapAdminUserSummaryRow } from "@/lib/admin-users";
 import { authUnavailableResponse } from "@/lib/auth-http";
 import { sanitizeDbErrorMessage } from "@/lib/db-error";
+import { escapeLikePattern } from "@/lib/search-sql";
 
 export const runtime = "nodejs";
 
@@ -28,7 +29,7 @@ export async function GET(req: NextRequest) {
   const filterParams: unknown[] = [];
 
   if (rawQuery.length > 0) {
-    filterParams.push(`%${escapeSqlLike(rawQuery.toLowerCase())}%`);
+    filterParams.push(`%${escapeLikePattern(rawQuery.toLowerCase())}%`);
     const idx = filterParams.length;
     conditions.push(
       `(u.username ILIKE $${idx} ESCAPE '\\' OR u.username_lower LIKE $${idx} ESCAPE '\\' OR COALESCE(u.email_lower, '') LIKE $${idx} ESCAPE '\\')`

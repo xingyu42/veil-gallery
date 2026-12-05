@@ -33,6 +33,11 @@ export async function POST(req: NextRequest) {
     return authRateLimitResponse(rl, "注册过于频繁，请稍后再试");
   }
 
+  const db = getDb();
+  if (await isRegistrationPaused(db ?? undefined)) {
+    return authJson({ error: "当前暂停新用户注册，请稍后再试" }, 403);
+  }
+
   const body = await parseJsonObject(req);
   if (!body) {
     return authJson({ error: "请求格式错误" }, 400);
@@ -48,13 +53,8 @@ export async function POST(req: NextRequest) {
     return authJson({ error: passwordResult.error }, 400);
   }
 
-  const db = getDb();
   if (!db) {
     return authUnavailableResponse();
-  }
-
-  if (await isRegistrationPaused(db)) {
-    return authJson({ error: "当前暂停新用户注册，请稍后再试" }, 403);
   }
 
   try {

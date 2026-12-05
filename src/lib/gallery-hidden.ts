@@ -91,8 +91,8 @@ export async function hideGallery(
   }
 
   await db.query(
-    `INSERT INTO galleries (id, title, search_title, uploaded_images, cover_image_id, hidden_at)
-     VALUES ($1, $2, '', 0, NULL, NOW())
+    `INSERT INTO galleries (id, title, search_title, uploaded_images, cover_image_id, updated_at, hidden_at)
+     VALUES ($1, $2, '', 0, NULL, '1970-01-01T00:00:00.000Z'::timestamptz, NOW())
      ON CONFLICT (id) DO UPDATE
      SET hidden_at = COALESCE(galleries.hidden_at, NOW())`,
     [id, `Gallery #${id}`]

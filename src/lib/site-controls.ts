@@ -14,7 +14,7 @@ const DEFAULT_SITE_CONTROLS: SiteControls = {
   registrationPaused: false,
 };
 
-function parseSiteControlsValue(raw: unknown): SiteControls | null {
+export function parseSiteControlsValue(raw: unknown): SiteControls | null {
   let obj: unknown = raw;
   if (typeof raw === "string") {
     try {

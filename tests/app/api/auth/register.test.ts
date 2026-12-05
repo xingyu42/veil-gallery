@@ -249,5 +249,45 @@ describe("POST /api/auth/register", () => {
     expect(mocks.isRegistrationPaused).toHaveBeenCalledWith(db);
     expect(mocks.hashPassword).not.toHaveBeenCalled();
     expect(db.query).not.toHaveBeenCalled();
+
+    // Paused check runs after rate-limit, BEFORE body validation (400) and BEFORE getDb() 503
+    mocks.isRegistrationPaused.mockResolvedValueOnce(true);
+    const badJsonWhilePaused = await POST(makeRegisterRequest("{invalid-json"));
+    expect(badJsonWhilePaused.status).toBe(403);
+    await expect(badJsonWhilePaused.json()).resolves.toEqual({
+      error: "当前暂停新用户注册，请稍后再试",
+    });
+
+    mocks.isRegistrationPaused.mockResolvedValueOnce(true);
+    const invalidPayloadWhilePaused = await POST(
+      makeRegisterRequest({ username: "admin", password: "123" })
+    );
+    expect(invalidPayloadWhilePaused.status).toBe(403);
+
+    mocks.getDb.mockReturnValueOnce(null);
+    mocks.isRegistrationPaused.mockResolvedValueOnce(true);
+    const nullDbCachedPaused = await POST(
+      makeRegisterRequest({ username: "Alice_01", password: "password123" })
+    );
+    expect(nullDbCachedPaused.status).toBe(403);
+    expect(mocks.isRegistrationPaused).toHaveBeenLastCalledWith(undefined);
+
+    // IP rate-limit still executes before isRegistrationPaused
+    mocks.isRegistrationPaused.mockClear();
+    mocks.checkAuthRegisterRateLimit.mockResolvedValueOnce({
+      allowed: false,
+      limit: 5,
+      remaining: 0,
+      resetMs: 10_000,
+    });
+    mocks.isRegistrationPaused.mockResolvedValueOnce(true);
+    const rateLimitedFirst = await POST(
+      makeRegisterRequest(
+        { username: "Alice_01", password: "password123" },
+        { ip: "203.0.113.11" }
+      )
+    );
+    expect(rateLimitedFirst.status).toBe(429);
+    expect(mocks.isRegistrationPaused).not.toHaveBeenCalled();
   });
 });

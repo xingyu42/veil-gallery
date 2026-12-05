@@ -11,6 +11,7 @@ import type { GalleryListItem } from "./types";
 
 const PV_ZSET = "gallery:pv";
 const INFO_HASH = "gallery:info";
+const HIDDEN_SET_KEY = "gallery:hidden";
 const LIKES_CACHE_PREFIX = "gallery:likes:";
 const LIKE_WINDOW_LOCK_PREFIX = "like:window_lock:";
 
@@ -267,17 +268,44 @@ export async function getPopularGalleries(opts?: {
 
     if (!ids.length) return emptyPage(total);
 
-    const snapshots = await redis.hmget<
-      Record<string, InfoHash | string | null>
-    >(INFO_HASH, ...ids.map(String));
+    const hiddenIds = new Set<number>();
+    if (typeof (redis as { smismember?: unknown }).smismember === "function") {
+      try {
+        const flags = await redis.smismember(HIDDEN_SET_KEY, ids.map(String));
+        if (Array.isArray(flags)) {
+          for (let i = 0; i < ids.length; i++) {
+            if (Number(flags[i]) === 1) {
+              hiddenIds.add(ids[i]!);
+            }
+          }
+        }
+      } catch (error) {
+        console.warn(
+          "[gallery-views] hidden check failed:",
+          sanitizeDbErrorMessage(error)
+        );
+      }
+    }
+
+    const visibleIds =
+      hiddenIds.size > 0 ? ids.filter((id) => !hiddenIds.has(id)) : ids;
+    const snapshots =
+      visibleIds.length > 0
+        ? await redis.hmget<Record<string, InfoHash | string | null>>(
+            INFO_HASH,
+            ...visibleIds.map(String)
+          )
+        : {};
 
     const items: GalleryListItem[] = [];
     let scanned = 0;
     for (let i = 0; i < ids.length && items.length < n; i++) {
       scanned = i + 1;
+      const id = ids[i]!;
+      if (hiddenIds.has(id)) continue;
       const item = mapInfoToListItem(
-        ids[i],
-        parseInfoHash(snapshots?.[String(ids[i])])
+        id,
+        parseInfoHash(snapshots?.[String(id)])
       );
       if (item) items.push(item);
     }

@@ -67,51 +67,33 @@ export async function POST(
 
     const { target } = resolved;
 
-    const cteSql = rollbackLikes
-      ? `WITH banned_user AS (
-           UPDATE users
-           SET disabled_at = NOW(),
-               disabled_reason = $2,
-               updated_at = NOW()
-           WHERE id = $1 AND role <> 'admin'
-           RETURNING id, username
-         ),
-         deleted_sessions AS (
-           DELETE FROM user_sessions
-           WHERE user_id = $1
-             AND EXISTS (SELECT 1 FROM banned_user)
-           RETURNING token_hash
-         ),
-         deleted_likes AS (
-           DELETE FROM user_likes
-           WHERE user_id = $1
-             AND EXISTS (SELECT 1 FROM banned_user)
-           RETURNING gallery_id, created_at
-         )
-         SELECT
-           EXISTS (SELECT 1 FROM banned_user) AS user_banned,
-           (SELECT json_agg(token_hash) FROM deleted_sessions) AS token_hashes,
-           (SELECT json_agg(json_build_object('gallery_id', gallery_id, 'created_at', created_at)) FROM deleted_likes) AS likes`
-      : `WITH banned_user AS (
-           UPDATE users
-           SET disabled_at = NOW(),
-               disabled_reason = $2,
-               updated_at = NOW()
-           WHERE id = $1 AND role <> 'admin'
-           RETURNING id, username
-         ),
-         deleted_sessions AS (
-           DELETE FROM user_sessions
-           WHERE user_id = $1
-             AND EXISTS (SELECT 1 FROM banned_user)
-           RETURNING token_hash
-         )
-         SELECT
-           EXISTS (SELECT 1 FROM banned_user) AS user_banned,
-           (SELECT json_agg(token_hash) FROM deleted_sessions) AS token_hashes,
-           NULL::json AS likes`;
-
-    const rows = await ctx.db.query(cteSql, [target.id, reason]);
+    const rows = await ctx.db.query(
+      `WITH banned_user AS (
+         UPDATE users
+         SET disabled_at = NOW(),
+             disabled_reason = $2,
+             updated_at = NOW()
+         WHERE id = $1 AND role <> 'admin'
+         RETURNING id, username
+       ),
+       deleted_sessions AS (
+         DELETE FROM user_sessions
+         WHERE user_id = $1
+           AND EXISTS (SELECT 1 FROM banned_user)
+         RETURNING token_hash
+       ),
+       deleted_likes AS (
+         DELETE FROM user_likes
+         WHERE user_id = $1 AND $3::boolean
+           AND EXISTS (SELECT 1 FROM banned_user)
+         RETURNING gallery_id, created_at
+       )
+       SELECT
+         EXISTS (SELECT 1 FROM banned_user) AS user_banned,
+         (SELECT json_agg(token_hash) FROM deleted_sessions) AS token_hashes,
+         (SELECT json_agg(json_build_object('gallery_id', gallery_id, 'created_at', created_at)) FROM deleted_likes) AS likes`,
+      [target.id, reason, rollbackLikes]
+    );
     const row = rows[0];
     if (row && row.user_banned === false) {
       return ctx.json({ error: "不能停用管理员或当前账号" }, 400);

@@ -11,6 +11,7 @@ import {
 } from "@/lib/auth-http";
 import type { DbClient } from "@/lib/db";
 import { sanitizeDbErrorMessage } from "@/lib/db-error";
+import { isGalleryHidden } from "@/lib/gallery-hidden";
 import {
   applyGalleryLikeScore,
   type GalleryLikeSnapshot,
@@ -86,6 +87,10 @@ export async function PUT(req: NextRequest, context: RouteContext) {
   const { user, withRefreshedCookie, galleryId, db } = auth;
 
   try {
+    if (await isGalleryHidden(galleryId, db)) {
+      return withRefreshedCookie(authJson({ error: "图集不存在" }, 404));
+    }
+
     const insertedRows = await db.query(
       `INSERT INTO user_likes (user_id, gallery_id)
        VALUES ($1, $2)

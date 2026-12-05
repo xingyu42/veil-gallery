@@ -2,6 +2,8 @@ import {
   type AdminUserSummary,
   type UserRole,
   parsePositiveIntId,
+  toIsoString,
+  toOptionalIso,
 } from "./account-types";
 import type { AdminContext } from "./admin-auth";
 import { formatEmailMasked } from "./auth-crypto";
@@ -14,24 +16,6 @@ export interface AdminTargetUser {
   username: string;
   role: UserRole;
   disabledAt: string | null;
-}
-
-export function toIsoString(value: unknown): string {
-  if (value instanceof Date) {
-    return value.toISOString();
-  }
-  if (typeof value === "string") {
-    const parsed = Date.parse(value);
-    if (Number.isFinite(parsed)) {
-      return new Date(parsed).toISOString();
-    }
-    return value;
-  }
-  return new Date(0).toISOString();
-}
-
-export function escapeSqlLike(term: string): string {
-  return term.replace(/[\\%_]/g, "\\$&");
 }
 
 export function mapAdminUserSummaryRow(row: DbRow): AdminUserSummary {
@@ -48,10 +32,7 @@ export function mapAdminUserSummaryRow(row: DbRow): AdminUserSummary {
     mustChangePassword: Boolean(row.must_change_password),
     hasEmail,
     emailMasked,
-    disabledAt:
-      row.disabled_at === null || row.disabled_at === undefined
-        ? null
-        : toIsoString(row.disabled_at),
+    disabledAt: toOptionalIso(row.disabled_at),
     disabledReason:
       typeof row.disabled_reason === "string" && row.disabled_reason.length > 0
         ? row.disabled_reason
@@ -85,10 +66,7 @@ export async function findAdminTargetUser(
     id: Number(row.id),
     username: String(row.username ?? ""),
     role: row.role === "admin" ? "admin" : "member",
-    disabledAt:
-      row.disabled_at === null || row.disabled_at === undefined
-        ? null
-        : toIsoString(row.disabled_at),
+    disabledAt: toOptionalIso(row.disabled_at),
   };
 }
 

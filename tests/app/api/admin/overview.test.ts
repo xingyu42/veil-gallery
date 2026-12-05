@@ -110,15 +110,22 @@ describe("GET /api/admin/overview", () => {
 
     const redis = {
       ping: vi.fn().mockResolvedValue("PONG"),
+      get: vi.fn().mockResolvedValue(null),
+      set: vi.fn().mockResolvedValue("OK"),
     };
     mocks.getRedis.mockReturnValue(redis);
 
     const queries: string[] = [];
     const db: DbClient = {
-      query: vi.fn(async (sql: string): Promise<DbRow[]> => {
+      query: vi.fn(async (sql: string, params: unknown[] = []): Promise<DbRow[]> => {
         queries.push(sql);
         if (/^\s*SELECT\s+1\b/i.test(sql)) {
           return [{ ok: 1 }];
+        }
+        if (/SELECT\s+value\s+FROM\s+sync_state\s+WHERE\s+key\s*=\s*\$1/i.test(sql)) {
+          return params[0] === "site_controls"
+            ? [{ value: { registrationPaused: true } }]
+            : [];
         }
         if (/FROM\s+sync_state/i.test(sql)) {
           return [
@@ -222,6 +229,7 @@ describe("GET /api/admin/overview", () => {
     expect(metricsSql).toBeDefined();
     expect(metricsSql).toContain("Asia/Shanghai");
     expect(metricsSql).toMatch(/hidden_at\s+IS\s+NULL/i);
+    expect(metricsSql).not.toMatch(/hidden_at\s+IS\s+NULL\)\s+AND\s+hidden_at\s+IS\s+NULL/i);
     expect(metricsSql).toMatch(/hidden_at\s+IS\s+NOT\s+NULL/i);
     expect(JSON.stringify(body)).not.toContain("re_test_secret");
   });
@@ -275,5 +283,20 @@ describe("GET /api/admin/overview", () => {
       configured: true,
     });
     expect(redisErrBody.services.db.ok).toBe(true);
+
+    // Degraded DB still resolves registrationPaused accurately from Redis site:controls cache
+    mocks.getRedis.mockReturnValue({
+      ping: vi.fn().mockResolvedValue("PONG"),
+      get: vi.fn().mockResolvedValue(JSON.stringify({ registrationPaused: true })),
+    });
+    mocks.getDb.mockReturnValue({
+      query: vi.fn().mockRejectedValue(new Error("db offline")),
+    });
+    const degradedWithRedisRes = await GET(makeReq());
+    expect(degradedWithRedisRes.status).toBe(200);
+    const degradedWithRedisBody = await degradedWithRedisRes.json();
+    expect(degradedWithRedisBody.services.db.ok).toBe(false);
+    expect(degradedWithRedisBody.services.redis.ok).toBe(true);
+    expect(degradedWithRedisBody.services.registrationPaused).toBe(true);
   });
 });
