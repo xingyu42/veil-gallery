@@ -30,9 +30,12 @@ vi.mock("next/headers", () => ({
 
 import {
   adminNotFoundResponse,
+  createAdminMethodGuard,
+  handleAdminUnsupportedMethod,
   requireAdminContext,
   resolveServerAdmin,
 } from "@/lib/admin-auth";
+import * as adminCatchAllRoute from "@/app/api/admin/[...slug]/route";
 
 const ADMIN_USER: AuthUser = {
   id: 1,
@@ -137,6 +140,9 @@ describe("admin-auth", () => {
       refreshedCookieValue: "renewed-admin-token",
     });
     const okCtx = await requireAdminContext(makeReq());
+    expect(mocks.getSession).toHaveBeenLastCalledWith(expect.any(Request), {
+      authoritative: true,
+    });
     expect(okCtx.ok).toBe(true);
     if (okCtx.ok) {
       expect(okCtx.user).toEqual(ADMIN_USER);
@@ -187,5 +193,124 @@ describe("admin-auth", () => {
       refreshedCookieValue: null,
     });
     expect(await resolveServerAdmin()).toEqual(ADMIN_USER);
+    expect(mocks.resolveSessionByToken).toHaveBeenLastCalledWith("admin-tok", {
+      authoritative: true,
+    });
+  });
+
+  it("handles unsupported admin HTTP methods with stealth 404 (no Allow) for non-admins and 204/405 + Allow for admins", async () => {
+    const db: DbClient = { query: vi.fn() };
+    mocks.getDb.mockReturnValue(db);
+
+    const guard = createAdminMethodGuard(["GET", "PATCH"]);
+
+    // Visitor OPTIONS -> stealth 404 with NO Allow header
+    mocks.getSession.mockResolvedValueOnce({
+      user: null,
+      tokenHash: null,
+      refreshedCookieValue: null,
+    });
+    const visitorOptions = await guard(
+      new NextRequest("http://localhost:3000/api/admin/settings/registration", {
+        method: "OPTIONS",
+      })
+    );
+    expect(visitorOptions.status).toBe(404);
+    expect(visitorOptions.headers.get("Allow")).toBeNull();
+    expect(visitorOptions.headers.get("Cache-Control")).toBe("private, no-store");
+    await expect(visitorOptions.json()).resolves.toEqual({ error: "Not Found" });
+
+    // Non-admin Member PUT -> stealth 404 with NO Allow header
+    mocks.getSession.mockResolvedValueOnce({
+      user: MEMBER_USER,
+      tokenHash: "member-hash",
+      refreshedCookieValue: null,
+    });
+    const memberPut = await guard(
+      new NextRequest("http://localhost:3000/api/admin/settings/registration", {
+        method: "PUT",
+      })
+    );
+    expect(memberPut.status).toBe(404);
+    expect(memberPut.headers.get("Allow")).toBeNull();
+
+    // Non-admin HEAD -> stealth 404 with empty body and NO Allow header
+    mocks.getSession.mockResolvedValueOnce({
+      user: null,
+      tokenHash: null,
+      refreshedCookieValue: null,
+    });
+    const visitorHead = await guard(
+      new NextRequest("http://localhost:3000/api/admin/settings/registration", {
+        method: "HEAD",
+      })
+    );
+    expect(visitorHead.status).toBe(404);
+    expect(visitorHead.headers.get("Allow")).toBeNull();
+    expect(visitorHead.headers.get("Cache-Control")).toBe("private, no-store");
+    expect(await visitorHead.text()).toBe("");
+
+    // Authenticated Admin OPTIONS -> 204 + Allow
+    mocks.getSession.mockResolvedValueOnce({
+      user: ADMIN_USER,
+      tokenHash: "admin-hash",
+      refreshedCookieValue: "renewed-admin-token",
+    });
+    const adminOptions = await handleAdminUnsupportedMethod(
+      new NextRequest("http://localhost:3000/api/admin/settings/registration", {
+        method: "OPTIONS",
+      }),
+      ["GET", "PATCH"]
+    );
+    expect(adminOptions.status).toBe(204);
+    expect(adminOptions.headers.get("Allow")).toBe("GET, PATCH");
+    expect(adminOptions.headers.get("Cache-Control")).toBe("private, no-store");
+    expect(adminOptions.headers.get("set-cookie")).toContain(
+      `${SESSION_COOKIE_NAME}=renewed-admin-token`
+    );
+
+    // Authenticated Admin PUT -> 405 + Allow
+    mocks.getSession.mockResolvedValueOnce({
+      user: ADMIN_USER,
+      tokenHash: "admin-hash",
+      refreshedCookieValue: null,
+    });
+    const adminPut = await guard(
+      new NextRequest("http://localhost:3000/api/admin/settings/registration", {
+        method: "PUT",
+      })
+    );
+    expect(adminPut.status).toBe(405);
+    expect(adminPut.headers.get("Allow")).toBe("GET, PATCH");
+    expect(adminPut.headers.get("Cache-Control")).toBe("private, no-store");
+    await expect(adminPut.json()).resolves.toEqual({
+      error: "Method Not Allowed",
+    });
+
+    // Catch-all /api/admin/[...slug] returns identical stealth 404 for all 7 HTTP methods with no Allow header
+    const methods = [
+      "GET",
+      "POST",
+      "PUT",
+      "PATCH",
+      "DELETE",
+      "HEAD",
+      "OPTIONS",
+    ] as const;
+    for (const method of methods) {
+      const res = await adminCatchAllRoute[method](
+        new NextRequest("http://localhost:3000/api/admin/nonexistent/path", {
+          method,
+        })
+      );
+      expect(res.status).toBe(404);
+      expect(res.headers.get("Allow")).toBeNull();
+      expect(res.headers.get("Cache-Control")).toBe("private, no-store");
+      if (method === "HEAD") {
+        expect(await res.text()).toBe("");
+      } else {
+        await expect(res.json()).resolves.toEqual({ error: "Not Found" });
+      }
+    }
   });
 });

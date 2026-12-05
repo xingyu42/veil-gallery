@@ -20,7 +20,7 @@ export async function POST(req: NextRequest) {
   const originError = guardSameOrigin(req);
   if (originError) return originError;
 
-  const ctx = await requireMemberContext(req);
+  const ctx = await requireMemberContext(req, { authoritative: true });
   if (!ctx.ok) return ctx.response;
 
   try {

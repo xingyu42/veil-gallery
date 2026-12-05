@@ -112,5 +112,9 @@ describe("auth-http requireMemberContext & requireAccountDb", () => {
     if (!dbFail.ok) {
       expect(dbFail.response.status).toBe(503);
     }
+
+    mocks.getSession.mockClear();
+    await requireMemberContext(req, { requireDb: false, authoritative: true });
+    expect(mocks.getSession).toHaveBeenCalledWith(req, { authoritative: true });
   });
 });

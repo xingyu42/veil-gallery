@@ -2,7 +2,13 @@ import { NextRequest } from "next/server";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { AuthUser } from "@/lib/account-types";
 import { hashPassword, hashSessionToken, verifyPassword } from "@/lib/auth-crypto";
-import { AccountDbUnavailableError, SESSION_COOKIE_NAME } from "@/lib/auth-session";
+import {
+  AccountDbUnavailableError,
+  SESSION_COOKIE_NAME,
+  SESSION_REVOKED_MARKER,
+  USER_SESSION_VERSION_PREFIX,
+  resetSessionCacheBypassForTests,
+} from "@/lib/auth-session";
 import type { DbClient, DbRow } from "@/lib/db";
 
 const mocks = vi.hoisted(() => ({
@@ -67,6 +73,7 @@ function makeReq(
 
 beforeEach(() => {
   vi.clearAllMocks();
+  resetSessionCacheBypassForTests();
   mocks.getSession.mockResolvedValue({
     user: MEMBER,
     tokenHash: hashSessionToken("current-device-token"),
@@ -120,17 +127,22 @@ describe("POST /api/me/password", () => {
     expect(badNewPw.status).toBe(400);
   });
 
-  it("rejects wrong currentPassword (403), updates hash, revokes ONLY other device sessions & caches, and keeps current session active", async () => {
+  it("rejects wrong currentPassword (403), atomically updates hash & revokes ONLY other device sessions with tombstones, and refreshes current session cache without tombstoning it", async () => {
     const oldHash = await hashPassword("OldPassword1!");
     const currentHash = hashSessionToken("current-device-token");
     const otherHash = hashSessionToken("other-device-token");
     let updatedHash = oldHash;
 
     const store = new Map<string, unknown>([
-      [`auth:sess:${currentHash}`, JSON.stringify({ userId: 31 })],
-      [`auth:sess:${otherHash}`, JSON.stringify({ userId: 31 })],
+      [`auth:sess:${currentHash}`, JSON.stringify({ userId: 31, sessionVersion: 1 })],
+      [`auth:sess:${otherHash}`, JSON.stringify({ userId: 31, sessionVersion: 1 })],
     ]);
     const redis = {
+      get: vi.fn(async (key: string) => store.get(key) ?? null),
+      set: vi.fn(async (key: string, val: unknown) => {
+        store.set(key, val);
+        return "OK";
+      }),
       del: vi.fn(async (...keys: string[]) => {
         let count = 0;
         for (const k of keys) {
@@ -145,15 +157,18 @@ describe("POST /api/me/password", () => {
     const db: DbClient = {
       query: vi.fn(async (sql: string, params: unknown[] = []): Promise<DbRow[]> => {
         queries.push({ sql, params });
-        if (/SELECT\s+password_hash\s+FROM\s+users/i.test(sql)) {
-          return [{ password_hash: updatedHash }];
+        if (/SELECT\s+password_hash,\s*must_change_password,\s*disabled_at\s+FROM\s+users/i.test(sql)) {
+          return [{ password_hash: updatedHash, must_change_password: false, disabled_at: null }];
         }
-        if (/UPDATE\s+users\s+SET\s+password_hash/i.test(sql)) {
-          updatedHash = String(params[1] ?? "");
-          return [{ id: 31 }];
-        }
-        if (/DELETE\s+FROM\s+user_sessions/i.test(sql)) {
-          return [{ token_hash: otherHash }];
+        if (/WITH\s+locked_user\s+AS/i.test(sql)) {
+          updatedHash = String(params[2] ?? "");
+          return [
+            {
+              user_updated: true,
+              session_version: 2,
+              token_hashes: [otherHash],
+            },
+          ];
         }
         return [];
       }),
@@ -169,6 +184,7 @@ describe("POST /api/me/password", () => {
     expect(wrongPw.status).toBe(403);
     expect(updatedHash).toBe(oldHash);
     expect(redis.del).not.toHaveBeenCalled();
+    expect(redis.set).not.toHaveBeenCalled();
 
     const okRes = await POST(
       makeReq({
@@ -180,24 +196,65 @@ describe("POST /api/me/password", () => {
     expect(okRes.headers.get("Cache-Control")).toBe("private, no-store");
     expect(okRes.headers.get("set-cookie")).toBeNull();
     await expect(okRes.json()).resolves.toEqual({ ok: true });
+    expect(mocks.getSession).toHaveBeenLastCalledWith(expect.any(Request), {
+      authoritative: true,
+    });
 
     expect(await verifyPassword("NewStrongPassword2!", updatedHash)).toBe(true);
-    const updateQuery = queries.find((q) =>
-      /UPDATE\s+users\s+SET\s+password_hash/i.test(q.sql)
-    );
-    expect(updateQuery?.sql).toMatch(/must_change_password\s*=\s*FALSE/i);
-    expect(
-      queries.some(
-        (q) =>
-          /DELETE\s+FROM\s+user_sessions[\s\S]*token_hash\s*<>\s*\$2/i.test(q.sql) &&
-          q.params[0] === 31 &&
-          q.params[1] === currentHash
-      )
-    ).toBe(true);
-    expect(redis.del).toHaveBeenCalledWith(`auth:sess:${otherHash}`);
+    const cteQuery = queries.find((q) => /WITH\s+locked_user\s+AS/i.test(q.sql));
+    expect(cteQuery).toBeDefined();
+    expect(cteQuery!.sql).toMatch(/u\.password_hash\s*=\s*\$2[\s\S]*FOR\s+UPDATE/i);
+    expect(cteQuery!.sql).toMatch(/must_change_password\s*=\s*FALSE/i);
+    expect(cteQuery!.sql).toMatch(/session_version\s*=\s*session_version\s*\+\s*1/i);
+    expect(cteQuery!.sql).toMatch(/DELETE\s+FROM\s+user_sessions[\s\S]*token_hash\s*<>\s*\$4/i);
+    expect(cteQuery!.params).toEqual([31, oldHash, updatedHash, currentHash]);
+
     expect(redis.del).toHaveBeenCalledWith(`auth:sess:${currentHash}`);
-    expect(store.has(`auth:sess:${otherHash}`)).toBe(false);
     expect(store.has(`auth:sess:${currentHash}`)).toBe(false);
+    expect(store.get(`auth:sess:${otherHash}`)).toBe(SESSION_REVOKED_MARKER);
+    expect(store.get(`${USER_SESSION_VERSION_PREFIX}31`)).toBe("2");
+  });
+
+  it("rejects equivalent password when mustChangePassword is true (400) and rejects stale credentials when concurrent mutation fails FOR UPDATE guard (401)", async () => {
+    const tempHash = await hashPassword("TempAdminPass123!");
+    const queries: string[] = [];
+    let mustChange = true;
+    const db: DbClient = {
+      query: vi.fn(async (sql: string): Promise<DbRow[]> => {
+        queries.push(sql);
+        if (/SELECT\s+password_hash,\s*must_change_password,\s*disabled_at/i.test(sql)) {
+          return [{ password_hash: tempHash, must_change_password: mustChange, disabled_at: null }];
+        }
+        // Concurrent credential/session change -> locked_user empty
+        return [{ user_updated: false, session_version: null, token_hashes: null }];
+      }),
+    };
+    mocks.getDb.mockReturnValue(db);
+
+    const samePwRes = await POST(
+      makeReq({
+        currentPassword: "TempAdminPass123!",
+        newPassword: "TempAdminPass123!",
+      })
+    );
+    expect(samePwRes.status).toBe(400);
+    await expect(samePwRes.json()).resolves.toEqual({
+      error: "新密码不能与当前临时密码相同",
+    });
+    expect(queries.some((sql) => /WITH\s+locked_user\s+AS/i.test(sql))).toBe(false);
+
+    mustChange = false;
+    const staleRes = await POST(
+      makeReq({
+        currentPassword: "TempAdminPass123!",
+        newPassword: "BrandNewPassword1!",
+      })
+    );
+    expect(staleRes.status).toBe(401);
+    expect(staleRes.headers.get("set-cookie")).toContain("Max-Age=0");
+    await expect(staleRes.json()).resolves.toEqual({
+      error: "登录状态或凭据已变更，请重新登录",
+    });
   });
 
   it("returns calm 503 when database is unavailable", async () => {

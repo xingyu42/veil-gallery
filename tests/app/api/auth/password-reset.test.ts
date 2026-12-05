@@ -10,7 +10,7 @@ import {
 
 const mocks = vi.hoisted(() => ({
   getDb: vi.fn(),
-  revokeAllUserSessions: vi.fn(),
+  evictSessionCaches: vi.fn(),
   checkAuthEmailCooldownRateLimit: vi.fn(),
   checkAuthEmailHourEmailRateLimit: vi.fn(),
   checkAuthEmailHourIpRateLimit: vi.fn(),
@@ -26,7 +26,7 @@ vi.mock("@/lib/auth-session", async (importOriginal) => {
   const original = await importOriginal<typeof import("@/lib/auth-session")>();
   return {
     ...original,
-    revokeAllUserSessions: mocks.revokeAllUserSessions,
+    evictSessionCaches: mocks.evictSessionCaches,
   };
 });
 
@@ -117,7 +117,7 @@ beforeEach(() => {
   process.env.RESEND_API_KEY = "re_test_key";
   process.env.EMAIL_FROM = "Veil Gallery <noreply@mail.example.com>";
   allowAllLimits();
-  mocks.revokeAllUserSessions.mockResolvedValue(undefined);
+  mocks.evictSessionCaches.mockResolvedValue(undefined);
   mocks.sendVerificationCodeEmail.mockResolvedValue(undefined);
 });
 
@@ -337,13 +337,27 @@ describe("POST /api/auth/password-reset/confirm", () => {
           if (attempts >= 5) consumed = true;
           return [{ attempts }];
         }
-        if (/WITH\s+consumed\s+AS/i.test(sql)) {
+        if (/WITH\s+locked_user\s+AS/i.test(sql)) {
           if (consumed) {
-            return [{ code_consumed: false, user_updated: false }];
+            return [
+              {
+                code_consumed: false,
+                user_updated: false,
+                session_version: null,
+                token_hashes: null,
+              },
+            ];
           }
           consumed = true;
           savedPasswordHash = String(params[2] ?? "");
-          return [{ code_consumed: true, user_updated: true }];
+          return [
+            {
+              code_consumed: true,
+              user_updated: true,
+              session_version: 3,
+              token_hashes: ["reset-h1", "reset-h2"],
+            },
+          ];
         }
         return [];
       }),
@@ -388,7 +402,7 @@ describe("POST /api/auth/password-reset/confirm", () => {
     await expect(lockedRes.json()).resolves.toEqual({
       error: "尝试次数过多，请重新获取验证码",
     });
-    expect(mocks.revokeAllUserSessions).not.toHaveBeenCalled();
+    expect(mocks.evictSessionCaches).not.toHaveBeenCalled();
 
     // Locked code cannot be used even with the right code -> generic 400
     const afterLock = await resetConfirmPOST(
@@ -425,13 +439,19 @@ describe("POST /api/auth/password-reset/confirm", () => {
 
     // 1 user lookup + 1 code lookup + 1 atomic CTE = 3 queries total
     expect(queries).toHaveLength(3);
-    expect(queries[2]!.sql).toMatch(/WITH\s+consumed\s+AS/i);
+    expect(queries[2]!.sql).toMatch(/WITH\s+locked_user\s+AS/i);
+    expect(queries[2]!.sql).toMatch(/email_lower\s*=\s*\$5[\s\S]*email_verified_at\s+IS\s+NOT\s+NULL[\s\S]*disabled_at\s+IS\s+NULL[\s\S]*FOR\s+UPDATE/i);
     expect(queries[2]!.sql).toMatch(/UPDATE\s+verification_codes/i);
     expect(queries[2]!.sql).toMatch(/UPDATE\s+users[\s\S]*password_hash/i);
     expect(queries[2]!.sql).toMatch(/must_change_password\s*=\s*FALSE/i);
+    expect(queries[2]!.sql).toMatch(/session_version\s*=\s*session_version\s*\+\s*1/i);
+    expect(queries[2]!.sql).toMatch(/DELETE\s+FROM\s+user_sessions/i);
     expect(queries[2]!.sql).toMatch(/AND\s+EXISTS\s*\(\s*SELECT\s+1\s+FROM\s+consumed\s*\)/i);
     expect(await verifyPassword("NewStrongPassword1!", savedPasswordHash)).toBe(true);
-    expect(mocks.revokeAllUserSessions).toHaveBeenCalledWith(db, 12);
+    expect(mocks.evictSessionCaches).toHaveBeenCalledWith(
+      ["reset-h1", "reset-h2"],
+      { userId: 12, minSessionVersion: 3 }
+    );
 
     // Replay with same code -> 400
     const replay = await resetConfirmPOST(
@@ -442,6 +462,42 @@ describe("POST /api/auth/password-reset/confirm", () => {
       })
     );
     expect(replay.status).toBe(400);
+  });
+
+  it("rejects password reset if account email was rebound or account was disabled before atomic CTE commit", async () => {
+    const validHash = hashVerificationCode("112233");
+    mocks.getDb.mockReturnValue({
+      query: vi.fn(async (sql: string): Promise<DbRow[]> => {
+        if (/SELECT\s+id\s+FROM\s+users/i.test(sql)) {
+          return [{ id: 12 }];
+        }
+        if (/SELECT\s+id,\s*code_hash,\s*attempts,\s*expires_at\s+FROM\s+verification_codes/i.test(sql)) {
+          return [
+            {
+              id: 700,
+              code_hash: validHash,
+              attempts: 0,
+              expires_at: new Date(Date.now() + 10 * 60_000).toISOString(),
+            },
+          ];
+        }
+        // locked_user did not match because email was rebound or account disabled concurrently
+        return [{ code_consumed: false, user_updated: false }];
+      }),
+    });
+
+    const res = await resetConfirmPOST(
+      makeReq("http://localhost:3000/api/auth/password-reset/confirm", {
+        email: "old-bound@qq.com",
+        code: "112233",
+        newPassword: "NewStrongPassword1!",
+      })
+    );
+    expect(res.status).toBe(400);
+    await expect(res.json()).resolves.toEqual({
+      error: "验证码无效或已过期，请重新获取",
+    });
+    expect(mocks.evictSessionCaches).not.toHaveBeenCalled();
   });
 
   it("returns calm 503 when database is unavailable", async () => {

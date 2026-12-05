@@ -79,6 +79,9 @@ describe("POST /api/auth/logout-all", () => {
     expect(res.status).toBe(200);
     expect(res.headers.get("Cache-Control")).toBe("private, no-store");
     expect(res.headers.get("set-cookie")).toContain("Max-Age=0");
+    expect(mocks.getSession).toHaveBeenCalledWith(expect.any(Request), {
+      authoritative: true,
+    });
     expect(mocks.revokeAllUserSessions).toHaveBeenCalledWith(db, 19);
     await expect(res.json()).resolves.toEqual({ ok: true });
   });

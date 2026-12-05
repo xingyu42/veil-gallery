@@ -34,7 +34,10 @@ export async function POST(req: NextRequest) {
     return authJson({ error: "邮箱功能暂未开启" }, 404);
   }
 
-  const ctx = await requireMemberContext(req, { requireDb: false });
+  const ctx = await requireMemberContext(req, {
+    requireDb: false,
+    authoritative: true,
+  });
   if (!ctx.ok) return ctx.response;
 
   const body = await parseJsonObject(req);
@@ -79,9 +82,11 @@ export async function POST(req: NextRequest) {
          LIMIT 1
        ),
        target_user AS (
-         SELECT 1 AS hit
+         SELECT id
          FROM users
          WHERE id = $1
+           AND disabled_at IS NULL
+         FOR UPDATE
        ),
        consumed AS (
          UPDATE verification_codes
@@ -101,10 +106,20 @@ export async function POST(req: NextRequest) {
              email_lower = $3,
              email_verified_at = NOW(),
              updated_at = NOW()
-         WHERE id = $1
+         WHERE id IN (SELECT id FROM target_user)
            AND EXISTS (SELECT 1 FROM consumed)
            AND NOT EXISTS (SELECT 1 FROM conflict)
          RETURNING id, username, role, must_change_password, email, email_lower, email_verified_at, history_paused, created_at
+       ),
+       expired_old_codes AS (
+         UPDATE verification_codes
+         SET consumed_at = NOW()
+         WHERE user_id = $1
+           AND purpose IN ('reset_password', 'bind_email')
+           AND consumed_at IS NULL
+           AND id <> $4
+           AND EXISTS (SELECT 1 FROM updated_user)
+         RETURNING id
        )
        SELECT
          EXISTS (SELECT 1 FROM conflict) AS has_conflict,

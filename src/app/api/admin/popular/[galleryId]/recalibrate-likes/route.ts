@@ -1,7 +1,7 @@
 import { NextRequest } from "next/server";
 import { parsePositiveIntId } from "@/lib/account-types";
 import { recordAdminAuditLog } from "@/lib/admin-audit";
-import { requireAdminContext } from "@/lib/admin-auth";
+import { createAdminMethodGuard, requireAdminContext } from "@/lib/admin-auth";
 import { authUnavailableResponse, guardSameOrigin } from "@/lib/auth-http";
 import { sanitizeDbErrorMessage } from "@/lib/db-error";
 import { invalidateGalleryLikeCount } from "@/lib/gallery-views";
@@ -58,3 +58,11 @@ export async function POST(req: NextRequest, context: RouteContext) {
     return authUnavailableResponse();
   }
 }
+
+const unsupportedMethod = createAdminMethodGuard(["POST"]);
+export const GET = unsupportedMethod;
+export const PUT = unsupportedMethod;
+export const PATCH = unsupportedMethod;
+export const DELETE = unsupportedMethod;
+export const HEAD = unsupportedMethod;
+export const OPTIONS = unsupportedMethod;

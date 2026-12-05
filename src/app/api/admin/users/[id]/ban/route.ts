@@ -1,6 +1,6 @@
 import { NextRequest } from "next/server";
 import { recordAdminAuditLog } from "@/lib/admin-audit";
-import { requireAdminContext } from "@/lib/admin-auth";
+import { createAdminMethodGuard, requireAdminContext } from "@/lib/admin-auth";
 import {
   extractRollbackLikes,
   extractSessionHashes,
@@ -72,9 +72,10 @@ export async function POST(
          UPDATE users
          SET disabled_at = NOW(),
              disabled_reason = $2,
+             session_version = session_version + 1,
              updated_at = NOW()
          WHERE id = $1 AND role <> 'admin'
-         RETURNING id, username
+         RETURNING id, username, session_version
        ),
        deleted_sessions AS (
          DELETE FROM user_sessions
@@ -90,6 +91,7 @@ export async function POST(
        )
        SELECT
          EXISTS (SELECT 1 FROM banned_user) AS user_banned,
+         (SELECT session_version FROM banned_user) AS session_version,
          (SELECT json_agg(token_hash) FROM deleted_sessions) AS token_hashes,
          (SELECT json_agg(json_build_object('gallery_id', gallery_id, 'created_at', created_at)) FROM deleted_likes) AS likes`,
       [target.id, reason, rollbackLikes]
@@ -100,11 +102,20 @@ export async function POST(
     }
 
     const tokenHashes = extractSessionHashes(row?.token_hashes);
+    const parsedVersion = Number(row?.session_version);
+    const minSessionVersion =
+      Number.isSafeInteger(parsedVersion) && parsedVersion >= 1
+        ? parsedVersion
+        : undefined;
     const likeEntries = rollbackLikes
       ? extractRollbackLikes(target.id, row?.likes)
       : [];
 
-    await evictSessionCaches(tokenHashes);
+    await evictSessionCaches(tokenHashes, {
+      userId: target.id,
+      minSessionVersion,
+      userDisabled: true,
+    });
     if (rollbackLikes && likeEntries.length > 0) {
       await rollbackGalleryLikeScores(likeEntries, { recordWindowLock: false });
     }
@@ -130,3 +141,11 @@ export async function POST(
     return authUnavailableResponse();
   }
 }
+
+const unsupportedMethod = createAdminMethodGuard(["POST"]);
+export const GET = unsupportedMethod;
+export const PUT = unsupportedMethod;
+export const PATCH = unsupportedMethod;
+export const DELETE = unsupportedMethod;
+export const HEAD = unsupportedMethod;
+export const OPTIONS = unsupportedMethod;

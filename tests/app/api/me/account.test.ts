@@ -2,7 +2,14 @@ import { NextRequest } from "next/server";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { AuthUser } from "@/lib/account-types";
 import { hashPassword, hashSessionToken } from "@/lib/auth-crypto";
-import { AccountDbUnavailableError, SESSION_COOKIE_NAME } from "@/lib/auth-session";
+import {
+  AccountDbUnavailableError,
+  SESSION_COOKIE_NAME,
+  SESSION_REVOKED_MARKER,
+  USER_DISABLED_MARKER,
+  USER_SESSION_VERSION_PREFIX,
+  resetSessionCacheBypassForTests,
+} from "@/lib/auth-session";
 import type { DbClient, DbRow } from "@/lib/db";
 
 const mocks = vi.hoisted(() => ({
@@ -76,6 +83,7 @@ function makeReq(
 
 beforeEach(() => {
   vi.clearAllMocks();
+  resetSessionCacheBypassForTests();
   mocks.getSession.mockResolvedValue({
     user: MEMBER,
     tokenHash: hashSessionToken("cur-session"),
@@ -120,8 +128,8 @@ describe("DELETE /api/me/account", () => {
     const pwHash = await hashPassword("Pass123456!");
     const db: DbClient = {
       query: vi.fn(async (sql: string): Promise<DbRow[]> => {
-        if (/SELECT\s+password_hash(?:,\s*role)?\s+FROM\s+users/i.test(sql)) {
-          return [{ password_hash: pwHash }];
+        if (/SELECT\s+password_hash,\s*role,\s*disabled_at\s+FROM\s+users/i.test(sql)) {
+          return [{ password_hash: pwHash, role: "member", disabled_at: null }];
         }
         return [];
       }),
@@ -133,7 +141,7 @@ describe("DELETE /api/me/account", () => {
     expect(mocks.rollbackGalleryLikeScores).not.toHaveBeenCalled();
   });
 
-  it("executes single atomic CTE deletion, rolls back like scores with recordWindowLock: false, evicts all session caches, and clears cookie", async () => {
+  it("executes single atomic CTE deletion with FOR UPDATE password/session re-check, rolls back like scores, writes tombstones, and clears cookie", async () => {
     const pwHash = await hashPassword("Pass123456!");
     const currentHash = hashSessionToken("cur-session");
     const otherHash = hashSessionToken("other-session");
@@ -143,6 +151,11 @@ describe("DELETE /api/me/account", () => {
       [`auth:sess:${otherHash}`, "{}"],
     ]);
     const redis = {
+      get: vi.fn(async (key: string) => store.get(key) ?? null),
+      set: vi.fn(async (key: string, val: unknown) => {
+        store.set(key, val);
+        return "OK";
+      }),
       del: vi.fn(async (...keys: string[]) => {
         let count = 0;
         for (const k of keys) {
@@ -157,10 +170,10 @@ describe("DELETE /api/me/account", () => {
     const db: DbClient = {
       query: vi.fn(async (sql: string, params: unknown[] = []): Promise<DbRow[]> => {
         queries.push({ sql, params });
-        if (/SELECT\s+password_hash(?:,\s*role)?\s+FROM\s+users/i.test(sql)) {
-          return [{ password_hash: pwHash }];
+        if (/SELECT\s+password_hash,\s*role,\s*disabled_at\s+FROM\s+users/i.test(sql)) {
+          return [{ password_hash: pwHash, role: "member", disabled_at: null }];
         }
-        if (/WITH\s+deleted_likes\s+AS/i.test(sql)) {
+        if (/WITH\s+locked_user\s+AS/i.test(sql)) {
           return [
             {
               likes: [
@@ -183,13 +196,18 @@ describe("DELETE /api/me/account", () => {
     expect(res.headers.get("Cache-Control")).toBe("private, no-store");
     expect(res.headers.get("set-cookie")).toContain("Max-Age=0");
     await expect(res.json()).resolves.toEqual({ ok: true });
+    expect(mocks.getSession).toHaveBeenLastCalledWith(expect.any(Request), {
+      authoritative: true,
+    });
 
-    const cteCall = queries.find((q) => /WITH\s+deleted_likes\s+AS/i.test(q.sql));
+    const cteCall = queries.find((q) => /WITH\s+locked_user\s+AS/i.test(q.sql));
     expect(cteCall).toBeDefined();
+    expect(cteCall!.sql).toMatch(/u\.role\s*<>\s*'admin'/i);
+    expect(cteCall!.sql).toMatch(/u\.password_hash\s*=\s*\$2[\s\S]*FOR\s+UPDATE/i);
     expect(cteCall!.sql).toMatch(/DELETE\s+FROM\s+user_likes/i);
     expect(cteCall!.sql).toMatch(/DELETE\s+FROM\s+user_sessions/i);
     expect(cteCall!.sql).toMatch(/DELETE\s+FROM\s+users/i);
-    expect(cteCall!.params).toEqual([41]);
+    expect(cteCall!.params).toEqual([41, pwHash, currentHash]);
 
     expect(mocks.rollbackGalleryLikeScores).toHaveBeenCalledWith(
       [
@@ -198,23 +216,29 @@ describe("DELETE /api/me/account", () => {
       ],
       { recordWindowLock: false }
     );
-    expect(redis.del).toHaveBeenCalledWith(
-      `auth:sess:${currentHash}`,
-      `auth:sess:${otherHash}`
-    );
-    expect(store.size).toBe(0);
+    expect(store.get(`auth:sess:${currentHash}`)).toBe(SESSION_REVOKED_MARKER);
+    expect(store.get(`auth:sess:${otherHash}`)).toBe(SESSION_REVOKED_MARKER);
+    expect(store.get(`${USER_SESSION_VERSION_PREFIX}41`)).toBe(USER_DISABLED_MARKER);
   });
 
-  it("handles zero likes cleanly (null json_agg) and returns 503 when database is unavailable", async () => {
+  it("handles zero likes cleanly, aborts with 401 when concurrent credential change fails FOR UPDATE guard, and returns 503 when database is unavailable", async () => {
     const pwHash = await hashPassword("Pass123456!");
     const currentHash = hashSessionToken("cur-session");
-    const redis = { del: vi.fn().mockResolvedValue(1) };
+    const store = new Map<string, unknown>();
+    const redis = {
+      get: vi.fn(async (key: string) => store.get(key) ?? null),
+      set: vi.fn(async (key: string, val: unknown) => {
+        store.set(key, val);
+        return "OK";
+      }),
+      del: vi.fn().mockResolvedValue(1),
+    };
     mocks.getRedis.mockReturnValue(redis);
 
     mocks.getDb.mockReturnValueOnce({
       query: vi.fn(async (sql: string): Promise<DbRow[]> => {
         if (/SELECT\s+password_hash/i.test(sql)) {
-          return [{ password_hash: pwHash }];
+          return [{ password_hash: pwHash, role: "member", disabled_at: null }];
         }
         return [{ likes: null, token_hashes: null, user_deleted: true }];
       }),
@@ -226,7 +250,25 @@ describe("DELETE /api/me/account", () => {
     expect(mocks.rollbackGalleryLikeScores).toHaveBeenCalledWith([], {
       recordWindowLock: false,
     });
-    expect(redis.del).toHaveBeenCalledWith(`auth:sess:${currentHash}`);
+    expect(store.get(`auth:sess:${currentHash}`)).toBe(SESSION_REVOKED_MARKER);
+
+    // Concurrent password change / session revocation -> user_deleted: false -> 401 and NO rollback
+    mocks.rollbackGalleryLikeScores.mockClear();
+    mocks.getDb.mockReturnValueOnce({
+      query: vi.fn(async (sql: string): Promise<DbRow[]> => {
+        if (/SELECT\s+password_hash/i.test(sql)) {
+          return [{ password_hash: pwHash, role: "member", disabled_at: null }];
+        }
+        return [{ likes: null, token_hashes: null, user_deleted: false }];
+      }),
+    });
+    const staleRes = await DELETE(makeReq({ currentPassword: "Pass123456!" }));
+    expect(staleRes.status).toBe(401);
+    expect(staleRes.headers.get("set-cookie")).toContain("Max-Age=0");
+    await expect(staleRes.json()).resolves.toEqual({
+      error: "登录状态或凭据已变更，请重新登录",
+    });
+    expect(mocks.rollbackGalleryLikeScores).not.toHaveBeenCalled();
 
     mocks.getDb.mockReturnValueOnce(null);
     const unavailable = await DELETE(makeReq({ currentPassword: "Pass123456!" }));

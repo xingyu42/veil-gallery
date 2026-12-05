@@ -7,6 +7,7 @@ import type { DbClient, DbRow } from "@/lib/db";
 const mocks = vi.hoisted(() => ({
   getSession: vi.fn(),
   getDb: vi.fn(),
+  clearUserDisabledCache: vi.fn(),
   recordAdminAuditLog: vi.fn(),
 }));
 
@@ -15,6 +16,7 @@ vi.mock("@/lib/auth-session", async (importOriginal) => {
   return {
     ...original,
     getSession: mocks.getSession,
+    clearUserDisabledCache: mocks.clearUserDisabledCache,
   };
 });
 
@@ -65,6 +67,7 @@ function makeReq(
 
 beforeEach(() => {
   vi.clearAllMocks();
+  mocks.clearUserDisabledCache.mockResolvedValue(undefined);
   mocks.recordAdminAuditLog.mockResolvedValue(undefined);
 });
 
@@ -118,7 +121,7 @@ describe("POST /api/admin/users/[id]/unban", () => {
             },
           ];
         }
-        return [{ id: 12, username: "BannedMember" }];
+        return [{ id: 12, username: "BannedMember", session_version: 4 }];
       }),
     };
     mocks.getDb.mockReturnValue(db);
@@ -141,6 +144,7 @@ describe("POST /api/admin/users/[id]/unban", () => {
     expect(updateSql).toBeDefined();
     expect(updateSql!.sql).toMatch(/disabled_at\s*=\s*NULL/i);
     expect(updateSql!.sql).toMatch(/disabled_reason\s*=\s*NULL/i);
+    expect(mocks.clearUserDisabledCache).toHaveBeenCalledWith(12, 4);
     expect(mocks.recordAdminAuditLog).toHaveBeenCalledWith(
       db,
       expect.objectContaining({

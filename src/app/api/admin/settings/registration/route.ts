@@ -1,6 +1,6 @@
 import { NextRequest } from "next/server";
 import { recordAdminAuditLog } from "@/lib/admin-audit";
-import { requireAdminContext } from "@/lib/admin-auth";
+import { createAdminMethodGuard, requireAdminContext } from "@/lib/admin-auth";
 import {
   authUnavailableResponse,
   guardJsonMutation,
@@ -68,3 +68,10 @@ export async function PATCH(req: NextRequest) {
     return authUnavailableResponse();
   }
 }
+
+const unsupportedMethod = createAdminMethodGuard(["GET", "PATCH"]);
+export const POST = unsupportedMethod;
+export const PUT = unsupportedMethod;
+export const DELETE = unsupportedMethod;
+export const HEAD = unsupportedMethod;
+export const OPTIONS = unsupportedMethod;

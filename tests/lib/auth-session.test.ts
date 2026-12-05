@@ -27,16 +27,23 @@ import {
   AccountDbUnavailableError,
   buildSessionCookieOptions,
   clearSessionCookieOptions,
+  clearUserDisabledCache,
   createSession,
   evictSessionCaches,
   getSession,
   invalidateUserSessionCaches,
   mapUserRowToAuthUser,
+  markSessionsRevoked,
+  resetSessionCacheBypassForTests,
   resolveSessionByToken,
   revokeAllUserSessions,
   revokeOtherUserSessions,
   revokeSessionByHash,
   SESSION_COOKIE_NAME,
+  SESSION_REVOKED_MARKER,
+  SessionCreationRejectedError,
+  USER_DISABLED_MARKER,
+  USER_SESSION_VERSION_PREFIX,
 } from "@/lib/auth-session";
 
 function makeReq(cookieValue?: string): NextRequest {
@@ -72,6 +79,7 @@ function makeRedis(overrides: Record<string, unknown> = {}) {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  resetSessionCacheBypassForTests();
 });
 
 describe("auth-session", () => {
@@ -100,14 +108,20 @@ describe("auth-session", () => {
     const tokenHash = hashSessionToken(token);
     const future = new Date(Date.now() + 25 * 86_400_000).toISOString();
     const redis = makeRedis({
-      get: vi.fn().mockResolvedValue({
-        userId: 7,
-        username: "Alice_01",
-        hasEmail: true,
-        emailMasked: "al***@qq.com",
-        historyPaused: false,
-        createdAt: "2026-10-01T00:00:00.000Z",
-        expiresAt: future,
+      get: vi.fn(async (key: string) => {
+        if (key === `auth:sess:${tokenHash}`) {
+          return {
+            userId: 7,
+            username: "Alice_01",
+            hasEmail: true,
+            emailMasked: "al***@qq.com",
+            historyPaused: false,
+            createdAt: "2026-10-01T00:00:00.000Z",
+            expiresAt: future,
+            sessionVersion: 1,
+          };
+        }
+        return null;
       }),
     });
     const db: DbClient = { query: vi.fn() };
@@ -117,6 +131,7 @@ describe("auth-session", () => {
     const res = await getSession(makeReq(token));
 
     expect(redis.get).toHaveBeenCalledWith(`auth:sess:${tokenHash}`);
+    expect(redis.get).toHaveBeenCalledWith(`${USER_SESSION_VERSION_PREFIX}7`);
     expect(db.query).not.toHaveBeenCalled();
     expect(res).toEqual({
       user: makeUser(),
@@ -127,16 +142,25 @@ describe("auth-session", () => {
     // Cached admin session preserves role & mustChangePassword
     const adminToken = "admin-cached-token";
     const adminHash = hashSessionToken(adminToken);
-    redis.get.mockResolvedValueOnce({
-      userId: 1,
-      username: "admin",
-      role: "admin",
-      mustChangePassword: true,
-      hasEmail: false,
-      emailMasked: null,
-      historyPaused: false,
-      createdAt: "2026-10-01T00:00:00.000Z",
-      expiresAt: future,
+    redis.get.mockImplementation(async (key: string) => {
+      if (key === `auth:sess:${adminHash}`) {
+        return {
+          userId: 1,
+          username: "admin",
+          role: "admin",
+          mustChangePassword: true,
+          hasEmail: false,
+          emailMasked: null,
+          historyPaused: false,
+          createdAt: "2026-10-01T00:00:00.000Z",
+          expiresAt: future,
+          sessionVersion: 2,
+        };
+      }
+      if (key === `${USER_SESSION_VERSION_PREFIX}1`) {
+        return "2";
+      }
+      return null;
     });
     const adminRes = await resolveSessionByToken(adminToken);
     expect(adminRes.user).toEqual(
@@ -226,7 +250,7 @@ describe("auth-session", () => {
     expect(redis.set).toHaveBeenCalledWith(
       `auth:sess:${tokenHash}`,
       expect.any(String),
-      { ex: 600 }
+      { ex: 600, nx: true }
     );
 
     // Redis miss + DB unavailable -> throws AccountDbUnavailableError
@@ -295,7 +319,13 @@ describe("auth-session", () => {
     const db: DbClient = {
       query: vi.fn(async (sql: string, params: unknown[] = []): Promise<DbRow[]> => {
         queries.push({ sql, params });
-        if (/RETURNING\s+token_hash/i.test(sql) || /SELECT\s+token_hash/i.test(sql)) {
+        if (/WITH\s+locked_user\s+AS/i.test(sql)) {
+          return [{ token_hash: params[0], expires_at: params[2], session_version: 3 }];
+        }
+        if (/WITH\s+bumped_user\s+AS/i.test(sql)) {
+          return [{ session_version: 4, token_hashes: ["h1", "h2"] }];
+        }
+        if (/SELECT\s+token_hash/i.test(sql)) {
           return [{ token_hash: "h1" }, { token_hash: "h2" }];
         }
         return [];
@@ -307,13 +337,15 @@ describe("auth-session", () => {
 
     expect(created.token).toMatch(/^[A-Za-z0-9_-]{43}$/);
     expect(created.tokenHash).toBe(hashSessionToken(created.token));
+    expect(queries[0]!.sql).toMatch(/WITH\s+locked_user\s+AS/i);
+    expect(queries[0]!.sql).toMatch(/FOR\s+UPDATE/i);
     expect(queries[0]!.sql).toMatch(/INSERT\s+INTO\s+user_sessions/i);
     expect(queries[0]!.params[0]).toBe(created.tokenHash);
     expect(queries[0]!.params).not.toContain(created.token);
     expect(redis.set).toHaveBeenCalledWith(
       `auth:sess:${created.tokenHash}`,
       expect.any(String),
-      { ex: 600 }
+      { ex: 600, nx: true }
     );
     expect(mocks.after).toHaveBeenCalledTimes(1);
     await (mocks.after.mock.calls[0]![0] as () => Promise<void>)();
@@ -322,10 +354,22 @@ describe("auth-session", () => {
     ).toBe(true);
 
     await revokeSessionByHash(db, created.tokenHash);
-    expect(redis.del).toHaveBeenCalledWith(`auth:sess:${created.tokenHash}`);
+    expect(redis.set).toHaveBeenCalledWith(
+      `auth:sess:${created.tokenHash}`,
+      SESSION_REVOKED_MARKER,
+      { ex: 600 }
+    );
 
     await revokeAllUserSessions(db, 7);
-    expect(redis.del).toHaveBeenCalledWith("auth:sess:h1", "auth:sess:h2");
+    expect(redis.set).toHaveBeenCalledWith("auth:sess:h1", SESSION_REVOKED_MARKER, {
+      ex: 600,
+    });
+    expect(redis.set).toHaveBeenCalledWith("auth:sess:h2", SESSION_REVOKED_MARKER, {
+      ex: 600,
+    });
+    expect(redis.set).toHaveBeenCalledWith(`${USER_SESSION_VERSION_PREFIX}7`, "4", {
+      ex: 660,
+    });
 
     await invalidateUserSessionCaches(db, 7);
     expect(redis.del).toHaveBeenLastCalledWith("auth:sess:h1", "auth:sess:h2");
@@ -346,11 +390,13 @@ describe("auth-session", () => {
     });
   });
 
-  it("revokes other device sessions while preserving keepTokenHash and supports direct cache eviction", async () => {
+  it("revokes other device sessions while preserving keepTokenHash and supports direct tombstone eviction", async () => {
     const redis = makeRedis();
     mocks.getRedis.mockReturnValue(redis);
     const db: DbClient = {
-      query: vi.fn().mockResolvedValue([{ token_hash: "other-1" }, { token_hash: "other-2" }]),
+      query: vi.fn().mockResolvedValue([
+        { session_version: 5, token_hashes: ["other-1", "other-2"] },
+      ]),
     };
 
     await revokeOtherUserSessions(db, 7, "keep-hash");
@@ -358,9 +404,243 @@ describe("auth-session", () => {
       expect.stringMatching(/DELETE\s+FROM\s+user_sessions[\s\S]*token_hash\s*<>\s*\$2/i),
       [7, "keep-hash"]
     );
-    expect(redis.del).toHaveBeenCalledWith("auth:sess:other-1", "auth:sess:other-2");
+    expect(redis.del).toHaveBeenCalledWith("auth:sess:keep-hash");
+    expect(redis.set).toHaveBeenCalledWith("auth:sess:other-1", SESSION_REVOKED_MARKER, {
+      ex: 600,
+    });
+    expect(redis.set).toHaveBeenCalledWith("auth:sess:other-2", SESSION_REVOKED_MARKER, {
+      ex: 600,
+    });
+    expect(redis.set).toHaveBeenCalledWith(`${USER_SESSION_VERSION_PREFIX}7`, "5", {
+      ex: 660,
+    });
 
     await evictSessionCaches(["h3", "h4"]);
-    expect(redis.del).toHaveBeenLastCalledWith("auth:sess:h3", "auth:sess:h4");
+    expect(redis.set).toHaveBeenCalledWith("auth:sess:h3", SESSION_REVOKED_MARKER, {
+      ex: 600,
+    });
+    expect(redis.set).toHaveBeenCalledWith("auth:sess:h4", SESSION_REVOKED_MARKER, {
+      ex: 600,
+    });
+  });
+
+  it("blocks revoked tombstones with zero DB hits and prevents concurrent stale DB reads from overwriting tombstones via NX", async () => {
+    const token = "revoked-race-token";
+    const tokenHash = hashSessionToken(token);
+    const store = new Map<string, unknown>();
+    const redis = {
+      get: vi.fn(async (key: string) => store.get(key) ?? null),
+      set: vi.fn(async (key: string, val: unknown, opts?: { ex?: number; nx?: boolean }) => {
+        if (opts?.nx && store.has(key)) {
+          return null;
+        }
+        store.set(key, val);
+        return "OK";
+      }),
+      del: vi.fn(async (...keys: string[]) => {
+        let count = 0;
+        for (const k of keys) {
+          if (store.delete(k)) count += 1;
+        }
+        return count;
+      }),
+    };
+    mocks.getRedis.mockReturnValue(redis);
+
+    let resolveDbRead!: (rows: DbRow[]) => void;
+    const db: DbClient = {
+      query: vi.fn(
+        () =>
+          new Promise<DbRow[]>((resolve) => {
+            resolveDbRead = resolve;
+          })
+      ),
+    };
+    mocks.getDb.mockReturnValue(db);
+
+    // Request A starts DB fallback read before revocation
+    const pendingRead = resolveSessionByToken(token);
+    await Promise.resolve();
+
+    // Concurrent revocation writes tombstone
+    await markSessionsRevoked([tokenHash]);
+    expect(store.get(`auth:sess:${tokenHash}`)).toBe(SESSION_REVOKED_MARKER);
+
+    // Stale DB read resolves and attempts NX backfill -> must NOT overwrite tombstone
+    resolveDbRead([
+      {
+        user_id: 7,
+        username: "Alice_01",
+        role: "member",
+        must_change_password: false,
+        has_email: false,
+        email: null,
+        history_paused: false,
+        created_at: "2026-10-01T00:00:00.000Z",
+        session_version: 1,
+        expires_at: new Date(Date.now() + 25 * 86_400_000).toISOString(),
+      },
+    ]);
+    await pendingRead;
+    expect(store.get(`auth:sess:${tokenHash}`)).toBe(SESSION_REVOKED_MARKER);
+
+    // Subsequent read sees tombstone and returns null with ZERO DB calls
+    (db.query as ReturnType<typeof vi.fn>).mockClear();
+    const afterRevoke = await resolveSessionByToken(token);
+    expect(afterRevoke).toEqual({
+      user: null,
+      tokenHash: null,
+      refreshedCookieValue: null,
+    });
+    expect(db.query).not.toHaveBeenCalled();
+  });
+
+  it("rejects cached sessions whose sessionVersion is behind auth:user-ver or when user is disabled, and treats missing sessionVersion as cache miss", async () => {
+    const token = "stale-version-token";
+    const tokenHash = hashSessionToken(token);
+    const future = new Date(Date.now() + 25 * 86_400_000).toISOString();
+    const store = new Map<string, unknown>([
+      [
+        `auth:sess:${tokenHash}`,
+        JSON.stringify({
+          userId: 7,
+          username: "Alice_01",
+          role: "member",
+          mustChangePassword: false,
+          hasEmail: false,
+          emailMasked: null,
+          historyPaused: false,
+          createdAt: "2026-10-01T00:00:00.000Z",
+          expiresAt: future,
+          sessionVersion: 2,
+        }),
+      ],
+      [`${USER_SESSION_VERSION_PREFIX}7`, "3"],
+    ]);
+    const redis = {
+      get: vi.fn(async (key: string) => store.get(key) ?? null),
+      set: vi.fn(async (key: string, val: unknown) => {
+        store.set(key, val);
+        return "OK";
+      }),
+      del: vi.fn(async (...keys: string[]) => {
+        let count = 0;
+        for (const k of keys) {
+          if (store.delete(k)) count += 1;
+        }
+        return count;
+      }),
+    };
+    const db: DbClient = { query: vi.fn().mockResolvedValue([]) };
+    mocks.getRedis.mockReturnValue(redis);
+    mocks.getDb.mockReturnValue(db);
+
+    const staleRes = await resolveSessionByToken(token);
+    expect(staleRes.user).toBeNull();
+    expect(db.query).not.toHaveBeenCalled();
+    expect(store.get(`auth:sess:${tokenHash}`)).toBe(SESSION_REVOKED_MARKER);
+
+    // Disabled user marker rejects cached session too
+    store.set(
+      `auth:sess:${tokenHash}`,
+      JSON.stringify({
+        userId: 7,
+        username: "Alice_01",
+        role: "member",
+        mustChangePassword: false,
+        hasEmail: false,
+        emailMasked: null,
+        historyPaused: false,
+        createdAt: "2026-10-01T00:00:00.000Z",
+        expiresAt: future,
+        sessionVersion: 99,
+      })
+    );
+    store.set(`${USER_SESSION_VERSION_PREFIX}7`, USER_DISABLED_MARKER);
+    const disabledRes = await resolveSessionByToken(token);
+    expect(disabledRes.user).toBeNull();
+    expect(store.get(`auth:sess:${tokenHash}`)).toBe(SESSION_REVOKED_MARKER);
+
+    // clearUserDisabledCache updates marker to current version on unban
+    await clearUserDisabledCache(7, 4);
+    expect(store.get(`${USER_SESSION_VERSION_PREFIX}7`)).toBe("4");
+
+    // Legacy cached payload without sessionVersion -> treated as miss -> falls back to DB
+    store.set(`auth:sess:${tokenHash}`, {
+      userId: 7,
+      username: "Alice_01",
+      expiresAt: future,
+    });
+    const missRes = await resolveSessionByToken(token);
+    expect(missRes.user).toBeNull();
+    expect(db.query).toHaveBeenCalledTimes(1);
+  });
+
+  it("activates process-local read-cache bypass when revocation Redis writes fail and supports authoritative DB lookups", async () => {
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const token = "bypass-token";
+    const tokenHash = hashSessionToken(token);
+    const future = new Date(Date.now() + 25 * 86_400_000).toISOString();
+
+    const redis = {
+      get: vi.fn().mockResolvedValue({
+        userId: 7,
+        username: "Alice_01",
+        role: "member",
+        mustChangePassword: false,
+        hasEmail: false,
+        emailMasked: null,
+        historyPaused: false,
+        createdAt: "2026-10-01T00:00:00.000Z",
+        expiresAt: future,
+        sessionVersion: 1,
+      }),
+      set: vi.fn().mockRejectedValue(new Error("redis write down")),
+      del: vi.fn().mockResolvedValue(1),
+    };
+    const db: DbClient = { query: vi.fn().mockResolvedValue([]) };
+    mocks.getRedis.mockReturnValue(redis);
+    mocks.getDb.mockReturnValue(db);
+
+    // Authoritative lookup bypasses Redis even before any failure
+    const authRes = await resolveSessionByToken(token, { authoritative: true });
+    expect(authRes.user).toBeNull();
+    expect(redis.get).not.toHaveBeenCalled();
+    expect(db.query).toHaveBeenCalledTimes(1);
+
+    // Revocation failure retries once (2 attempts) then activates local read-cache bypass
+    await markSessionsRevoked([tokenHash]);
+    expect(redis.set).toHaveBeenCalledTimes(2);
+    expect(warnSpy).toHaveBeenCalled();
+
+    // Subsequent non-authoritative lookup skips Redis and queries DB directly
+    redis.get.mockClear();
+    (db.query as ReturnType<typeof vi.fn>).mockClear();
+    const afterFailure = await resolveSessionByToken(token);
+    expect(afterFailure.user).toBeNull();
+    expect(redis.get).not.toHaveBeenCalled();
+    expect(db.query).toHaveBeenCalledTimes(1);
+
+    warnSpy.mockRestore();
+  });
+
+  it("throws SessionCreationRejectedError without writing Redis when createSession CTE rejects stale password/session version", async () => {
+    const redis = makeRedis();
+    mocks.getRedis.mockReturnValue(redis);
+    const db: DbClient = {
+      query: vi.fn().mockResolvedValue([]),
+    };
+
+    await expect(
+      createSession(db, makeUser(), {
+        expectedPasswordHash: "old-hash",
+        expectedSessionVersion: 2,
+      })
+    ).rejects.toThrow(SessionCreationRejectedError);
+    expect(redis.set).not.toHaveBeenCalled();
+    expect(db.query).toHaveBeenCalledWith(
+      expect.stringMatching(/password_hash\s*=\s*\$4[\s\S]*session_version\s*=\s*\$5[\s\S]*FOR\s+UPDATE/i),
+      [expect.any(String), 7, expect.any(String), "old-hash", 2]
+    );
   });
 });

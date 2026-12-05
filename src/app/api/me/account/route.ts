@@ -80,7 +80,10 @@ export async function DELETE(req: NextRequest) {
   const guardError = guardJsonMutation(req);
   if (guardError) return guardError;
 
-  const ctx = await requireMemberContext(req, { requireDb: false });
+  const ctx = await requireMemberContext(req, {
+    requireDb: false,
+    authoritative: true,
+  });
   if (!ctx.ok) return ctx.response;
 
   if (ctx.user.role === "admin") {
@@ -104,14 +107,14 @@ export async function DELETE(req: NextRequest) {
 
   try {
     const authRows = await db.query(
-      `SELECT password_hash, role
+      `SELECT password_hash, role, disabled_at
        FROM users
        WHERE id = $1
        LIMIT 1`,
       [ctx.user.id]
     );
     const currentUser = authRows[0];
-    if (!currentUser) {
+    if (!currentUser || currentUser.disabled_at != null) {
       return clearSessionCookie(authJson({ error: "请先登录" }, 401));
     }
     if (currentUser.role === "admin") {
@@ -120,46 +123,78 @@ export async function DELETE(req: NextRequest) {
       );
     }
 
-    const passwordErr = await checkCurrentPasswordMatch(
-      body.currentPassword,
+    const verifiedPasswordHash =
       typeof currentUser.password_hash === "string"
         ? currentUser.password_hash
-        : null
+        : null;
+    const passwordErr = await checkCurrentPasswordMatch(
+      body.currentPassword,
+      verifiedPasswordHash
     );
     if (passwordErr) {
       return passwordErr;
     }
+    if (!verifiedPasswordHash) {
+      return clearSessionCookie(authJson({ error: "请先登录" }, 401));
+    }
 
     const deletedRows = await db.query(
-      `WITH deleted_likes AS (
-         DELETE FROM user_likes WHERE user_id = $1 RETURNING gallery_id, created_at
+      `WITH locked_user AS (
+         SELECT u.id
+         FROM users u
+         WHERE u.id = $1
+           AND u.role <> 'admin'
+           AND u.disabled_at IS NULL
+           AND u.password_hash = $2
+           AND (
+             $3::text IS NULL
+             OR EXISTS (
+               SELECT 1
+               FROM user_sessions s
+               WHERE s.token_hash = $3
+                 AND s.user_id = u.id
+                 AND s.expires_at > NOW()
+             )
+           )
+         FOR UPDATE
+       ),
+       deleted_likes AS (
+         DELETE FROM user_likes
+         WHERE user_id IN (SELECT id FROM locked_user)
+         RETURNING gallery_id, created_at
        ),
        deleted_sessions AS (
-         DELETE FROM user_sessions WHERE user_id = $1 RETURNING token_hash
+         DELETE FROM user_sessions
+         WHERE user_id IN (SELECT id FROM locked_user)
+         RETURNING token_hash
        ),
        deleted_user AS (
-         DELETE FROM users WHERE id = $1 RETURNING id
+         DELETE FROM users
+         WHERE id IN (SELECT id FROM locked_user)
+         RETURNING id
        )
        SELECT
          (SELECT json_agg(json_build_object('gallery_id', gallery_id, 'created_at', created_at)) FROM deleted_likes) AS likes,
          (SELECT json_agg(token_hash) FROM deleted_sessions) AS token_hashes,
          EXISTS (SELECT 1 FROM deleted_user) AS user_deleted`,
-      [ctx.user.id]
+      [ctx.user.id, verifiedPasswordHash, ctx.tokenHash ?? null]
     );
 
     const row = deletedRows[0];
-    if (row && row.user_deleted === false) {
-      await evictSessionCaches(
-        extractSessionHashes(row.token_hashes, ctx.tokenHash)
+    if (!row || row.user_deleted !== true) {
+      return clearSessionCookie(
+        authJson({ error: "登录状态或凭据已变更，请重新登录" }, 401)
       );
-      return clearSessionCookie(authJson({ error: "请先登录" }, 401));
     }
 
-    const likeEntries = extractRollbackLikes(ctx.user.id, row?.likes);
-    const tokenHashes = extractSessionHashes(row?.token_hashes, ctx.tokenHash);
+    const likeEntries = extractRollbackLikes(ctx.user.id, row.likes);
+    const tokenHashes = extractSessionHashes(row.token_hashes, ctx.tokenHash);
 
     await rollbackGalleryLikeScores(likeEntries, { recordWindowLock: false });
-    await evictSessionCaches(tokenHashes);
+    await evictSessionCaches(tokenHashes, {
+      userId: ctx.user.id,
+      userDisabled: true,
+    });
 
     return clearSessionCookie(authJson({ ok: true }, 200));
   } catch (error) {

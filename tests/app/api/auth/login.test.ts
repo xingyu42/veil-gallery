@@ -36,6 +36,7 @@ vi.mock("@/lib/auth-crypto", async (importOriginal) => {
 });
 
 import { POST, runtime } from "@/app/api/auth/login/route";
+import { SessionCreationRejectedError } from "@/lib/auth-session";
 
 function makeLoginRequest(
   body: unknown,
@@ -264,6 +265,67 @@ describe("POST /api/auth/login", () => {
     expect(noDbRes.status).toBe(503);
     await expect(noDbRes.json()).resolves.toEqual({
       error: "账号服务暂时繁忙，请稍后再试",
+    });
+  });
+
+  it("re-verifies password hash and session_version during createSession and rejects concurrent password changes (401) or bans (403)", async () => {
+    const queries: string[] = [];
+    let recheckDisabledAt: string | null = null;
+    const db: DbClient = {
+      query: vi.fn(async (sql: string) => {
+        queries.push(sql);
+        if (/SELECT\s+disabled_at\s+FROM\s+users/i.test(sql)) {
+          return [{ disabled_at: recheckDisabledAt }];
+        }
+        return [
+          {
+            id: 5,
+            username: "Alice_01",
+            password_hash: "scrypt$16384$8$1$salt$hash",
+            role: "member",
+            must_change_password: false,
+            disabled_at: null,
+            session_version: 3,
+            email: null,
+            email_verified_at: null,
+            history_paused: false,
+            created_at: "2026-10-01T00:00:00.000Z",
+          },
+        ];
+      }),
+    };
+    mocks.getDb.mockReturnValue(db);
+
+    // Concurrent password change / session version bump -> 401 without cookie
+    mocks.createSession.mockRejectedValueOnce(new SessionCreationRejectedError());
+    const changedRes = await POST(
+      makeLoginRequest({ username: "Alice_01", password: "password123" })
+    );
+    expect(changedRes.status).toBe(401);
+    expect(changedRes.headers.get("set-cookie")).toBeNull();
+    await expect(changedRes.json()).resolves.toEqual({
+      error: "登录状态已变更，请重试",
+    });
+    expect(queries[0]).toMatch(/session_version/i);
+    expect(mocks.createSession).toHaveBeenCalledWith(
+      db,
+      expect.objectContaining({ id: 5 }),
+      {
+        expectedPasswordHash: "scrypt$16384$8$1$salt$hash",
+        expectedSessionVersion: 3,
+      }
+    );
+
+    // Concurrent ban during login -> 403 without cookie
+    recheckDisabledAt = "2026-12-06T00:00:00.000Z";
+    mocks.createSession.mockRejectedValueOnce(new SessionCreationRejectedError());
+    const bannedRes = await POST(
+      makeLoginRequest({ username: "Alice_01", password: "password123" })
+    );
+    expect(bannedRes.status).toBe(403);
+    expect(bannedRes.headers.get("set-cookie")).toBeNull();
+    await expect(bannedRes.json()).resolves.toEqual({
+      error: "该账号已被停用",
     });
   });
 });

@@ -552,8 +552,13 @@ describe("POST /api/me/email/verify", () => {
     expect(queries).toHaveLength(2);
     const cteQuery = queries[1]!;
     expect(cteQuery.sql).toMatch(/WITH\s+conflict\s+AS/i);
+    expect(cteQuery.sql).toMatch(/disabled_at\s+IS\s+NULL[\s\S]*FOR\s+UPDATE/i);
     expect(cteQuery.sql).toMatch(/AND\s+EXISTS\s*\(\s*SELECT\s+1\s+FROM\s+consumed\s*\)/i);
     expect(cteQuery.sql).toMatch(/AND\s+NOT\s+EXISTS\s*\(\s*SELECT\s+1\s+FROM\s+conflict\s*\)/i);
+    expect(cteQuery.sql).toMatch(/expired_old_codes\s+AS[\s\S]*purpose\s+IN\s*\(\s*'reset_password',\s*'bind_email'\s*\)[\s\S]*id\s*<>\s*\$4/i);
+    expect(mocks.getSession).toHaveBeenLastCalledWith(expect.any(Request), {
+      authoritative: true,
+    });
 
     // Success
     queries.length = 0;
@@ -631,14 +636,18 @@ describe("DELETE /api/me/email", () => {
     expect(unauth.status).toBe(401);
 
     const pwHash = await hashPassword("Pass123456!");
+    let allowUpdate = true;
     const queries: Array<{ sql: string; params: unknown[] }> = [];
     const db: DbClient = {
       query: vi.fn(async (sql: string, params: unknown[] = []): Promise<DbRow[]> => {
         queries.push({ sql, params });
-        if (/SELECT\s+id,\s*password_hash\s+FROM\s+users/i.test(sql)) {
-          return [{ id: 21, password_hash: pwHash }];
+        if (/SELECT\s+id,\s*password_hash,\s*disabled_at\s+FROM\s+users/i.test(sql)) {
+          return [{ id: 21, password_hash: pwHash, disabled_at: null }];
         }
-        if (/UPDATE\s+users/i.test(sql)) {
+        if (/WITH\s+locked_user\s+AS/i.test(sql)) {
+          if (!allowUpdate) {
+            return [];
+          }
           return [
             {
               id: 21,
@@ -678,6 +687,9 @@ describe("DELETE /api/me/email", () => {
     );
     expect(okRes.status).toBe(200);
     expect(okRes.headers.get("Cache-Control")).toBe("private, no-store");
+    expect(mocks.getSession).toHaveBeenLastCalledWith(expect.any(Request), {
+      authoritative: true,
+    });
     await expect(okRes.json()).resolves.toEqual({
       user: {
         id: 21,
@@ -692,9 +704,26 @@ describe("DELETE /api/me/email", () => {
     });
     // 1 SELECT password_hash + 1 atomic CTE statement = 2 queries total
     expect(queries).toHaveLength(2);
-    expect(queries[1]!.sql).toMatch(/WITH\s+updated_user\s+AS/i);
+    expect(queries[1]!.sql).toMatch(/WITH\s+locked_user\s+AS/i);
+    expect(queries[1]!.sql).toMatch(/u\.password_hash\s*=\s*\$2[\s\S]*FOR\s+UPDATE/i);
     expect(queries[1]!.sql).toMatch(/UPDATE\s+users[\s\S]*email\s*=\s*NULL[\s\S]*email_lower\s*=\s*NULL/i);
     expect(queries[1]!.sql).toMatch(/UPDATE\s+verification_codes[\s\S]*consumed_at\s*=\s*NOW\(\)/i);
+    expect(queries[1]!.params).toEqual([21, pwHash, "sess-hash-21"]);
     expect(mocks.invalidateUserSessionCaches).toHaveBeenCalledWith(db, 21);
+
+    // Concurrent password/session change fails FOR UPDATE guard -> 401 + clears cookie
+    allowUpdate = false;
+    mocks.invalidateUserSessionCaches.mockClear();
+    const staleRes = await unbindEmailDELETE(
+      makeJsonReq("http://localhost:3000/api/me/email", "DELETE", {
+        currentPassword: "Pass123456!",
+      })
+    );
+    expect(staleRes.status).toBe(401);
+    expect(staleRes.headers.get("set-cookie")).toContain("Max-Age=0");
+    await expect(staleRes.json()).resolves.toEqual({
+      error: "登录状态或凭据已变更，请重新登录",
+    });
+    expect(mocks.invalidateUserSessionCaches).not.toHaveBeenCalled();
   });
 });

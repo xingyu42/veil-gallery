@@ -1,6 +1,6 @@
 import { NextRequest } from "next/server";
 import { recordAdminAuditLog } from "@/lib/admin-audit";
-import { requireAdminContext } from "@/lib/admin-auth";
+import { createAdminMethodGuard, requireAdminContext } from "@/lib/admin-auth";
 import {
   extractRollbackLikes,
   extractSessionHashes,
@@ -79,7 +79,10 @@ export async function DELETE(
     const likeEntries = extractRollbackLikes(target.id, row?.likes);
 
     await rollbackGalleryLikeScores(likeEntries, { recordWindowLock: false });
-    await evictSessionCaches(tokenHashes);
+    await evictSessionCaches(tokenHashes, {
+      userId: target.id,
+      userDisabled: true,
+    });
 
     await recordAdminAuditLog(ctx.db, {
       actorUserId: ctx.user.id,
@@ -100,3 +103,11 @@ export async function DELETE(
     return authUnavailableResponse();
   }
 }
+
+const unsupportedMethod = createAdminMethodGuard(["DELETE"]);
+export const GET = unsupportedMethod;
+export const POST = unsupportedMethod;
+export const PUT = unsupportedMethod;
+export const PATCH = unsupportedMethod;
+export const HEAD = unsupportedMethod;
+export const OPTIONS = unsupportedMethod;

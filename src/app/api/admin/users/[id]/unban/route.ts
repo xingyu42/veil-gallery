@@ -1,8 +1,9 @@
 import { NextRequest } from "next/server";
 import { recordAdminAuditLog } from "@/lib/admin-audit";
-import { requireAdminContext } from "@/lib/admin-auth";
+import { createAdminMethodGuard, requireAdminContext } from "@/lib/admin-auth";
 import { resolveAdminUserActionTarget } from "@/lib/admin-users";
 import { authUnavailableResponse, guardSameOrigin } from "@/lib/auth-http";
+import { clearUserDisabledCache } from "@/lib/auth-session";
 import { sanitizeDbErrorMessage } from "@/lib/db-error";
 
 export const runtime = "nodejs";
@@ -37,12 +38,19 @@ export async function POST(
            disabled_reason = NULL,
            updated_at = NOW()
        WHERE id = $1 AND role <> 'admin'
-       RETURNING id, username`,
+       RETURNING id, username, session_version`,
       [target.id]
     );
     if (rows.length === 0) {
       return ctx.json({ error: "不能对管理员或当前账号执行此操作" }, 400);
     }
+
+    const parsedVersion = Number(rows[0]?.session_version);
+    const sessionVersion =
+      Number.isSafeInteger(parsedVersion) && parsedVersion >= 1
+        ? parsedVersion
+        : undefined;
+    await clearUserDisabledCache(target.id, sessionVersion);
 
     await recordAdminAuditLog(ctx.db, {
       actorUserId: ctx.user.id,
@@ -60,3 +68,11 @@ export async function POST(
     return authUnavailableResponse();
   }
 }
+
+const unsupportedMethod = createAdminMethodGuard(["POST"]);
+export const GET = unsupportedMethod;
+export const PUT = unsupportedMethod;
+export const PATCH = unsupportedMethod;
+export const DELETE = unsupportedMethod;
+export const HEAD = unsupportedMethod;
+export const OPTIONS = unsupportedMethod;

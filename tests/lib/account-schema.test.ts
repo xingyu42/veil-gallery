@@ -36,6 +36,7 @@ describe("account-schema", () => {
       "must_change_password",
       "disabled_at",
       "disabled_reason",
+      "session_version",
     ]) {
       expect(joined).toMatch(
         new RegExp(
@@ -44,6 +45,7 @@ describe("account-schema", () => {
         )
       );
     }
+    expect(joined).toMatch(/\bsession_version\s+BIGINT\s+NOT\s+NULL\s+DEFAULT\s+1\b/i);
 
     for (const idx of [
       "users_created_at_idx",

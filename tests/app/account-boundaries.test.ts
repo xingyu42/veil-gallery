@@ -138,4 +138,40 @@ describe("Account & Personal Library architectural boundaries", () => {
       );
     }
   });
+
+  it("exports all 7 standard HTTP methods on every /api/admin/**/route.ts and includes [...slug] catch-all for stealth-404 parity", () => {
+    const adminApiDir = resolve(ROOT, "src/app/api/admin");
+    const routeFiles = listFiles(adminApiDir).filter((file) =>
+      file.replace(/\\/g, "/").endsWith("/route.ts")
+    );
+
+    expect(routeFiles.length).toBeGreaterThanOrEqual(15);
+    expect(
+      existsSync(resolve(adminApiDir, "[...slug]/route.ts"))
+    ).toBe(true);
+
+    const requiredMethods = [
+      "GET",
+      "POST",
+      "PUT",
+      "PATCH",
+      "DELETE",
+      "HEAD",
+      "OPTIONS",
+    ] as const;
+
+    for (const file of routeFiles) {
+      const src = readFileSync(file, "utf8");
+      const rel = relative(ROOT, file).replace(/\\/g, "/");
+      for (const method of requiredMethods) {
+        const exportRe = new RegExp(
+          `export\\s+(?:async\\s+function|const)\\s+${method}\\b`
+        );
+        expect(
+          src,
+          `${rel} must explicitly export ${method} to prevent stealth-404 method fingerprinting`
+        ).toMatch(exportRe);
+      }
+    }
+  });
 });

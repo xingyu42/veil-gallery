@@ -109,6 +109,7 @@ describe("PATCH /api/me/settings", () => {
         historyPaused: false,
         createdAt: "2026-10-01T00:00:00.000Z",
         expiresAt: future,
+        sessionVersion: 1,
       },
     });
     mocks.getRedis.mockReturnValue(redis);
@@ -158,6 +159,7 @@ describe("PATCH /api/me/settings", () => {
         historyPaused: false,
         createdAt: "2026-10-01T00:00:00.000Z",
         expiresAt: future,
+        sessionVersion: 1,
       },
       [`auth:sess:${hash2}`]: {
         userId: 33,
@@ -167,6 +169,7 @@ describe("PATCH /api/me/settings", () => {
         historyPaused: false,
         createdAt: "2026-10-01T00:00:00.000Z",
         expiresAt: future,
+        sessionVersion: 1,
       },
     });
     mocks.getRedis.mockReturnValue(redis);
@@ -260,6 +263,7 @@ describe("PATCH /api/me/settings", () => {
         historyPaused: false,
         createdAt: "2026-10-01T00:00:00.000Z",
         expiresAt: future,
+        sessionVersion: 1,
       },
     });
     mocks.getRedis.mockReturnValue(redis);

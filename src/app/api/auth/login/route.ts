@@ -10,6 +10,7 @@ import {
   parseJsonObject,
 } from "@/lib/auth-http";
 import {
+  SessionCreationRejectedError,
   applySessionCookie,
   createSession,
   mapUserRowToAuthUser,
@@ -71,6 +72,7 @@ export async function POST(req: NextRequest) {
          role,
          must_change_password,
          disabled_at,
+         session_version,
          email,
          email_verified_at,
          history_paused,
@@ -95,7 +97,35 @@ export async function POST(req: NextRequest) {
     }
 
     const user = mapUserRowToAuthUser(row);
-    const session = await createSession(db, user);
+    const parsedSessionVersion =
+      row.session_version != null ? Number(row.session_version) : undefined;
+    const expectedSessionVersion =
+      parsedSessionVersion != null &&
+      Number.isSafeInteger(parsedSessionVersion) &&
+      parsedSessionVersion >= 1
+        ? parsedSessionVersion
+        : undefined;
+
+    let session;
+    try {
+      session = await createSession(db, user, {
+        expectedPasswordHash: String(row.password_hash ?? ""),
+        expectedSessionVersion,
+      });
+    } catch (error) {
+      if (error instanceof SessionCreationRejectedError) {
+        const recheckRows = await db.query(
+          `SELECT disabled_at FROM users WHERE id = $1 LIMIT 1`,
+          [user.id]
+        );
+        if (recheckRows[0]?.disabled_at != null) {
+          return authJson({ error: "该账号已被停用" }, 403);
+        }
+        return authJson({ error: "登录状态已变更，请重试" }, 401);
+      }
+      throw error;
+    }
+
     const res = authJson({ user }, 200);
     return applySessionCookie(res, session.token);
   } catch (error) {

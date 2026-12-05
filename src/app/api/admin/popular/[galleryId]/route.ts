@@ -1,7 +1,7 @@
 import { NextRequest } from "next/server";
 import { parsePositiveIntId } from "@/lib/account-types";
 import { recordAdminAuditLog } from "@/lib/admin-audit";
-import { requireAdminContext } from "@/lib/admin-auth";
+import { createAdminMethodGuard, requireAdminContext } from "@/lib/admin-auth";
 import { authUnavailableResponse, guardSameOrigin } from "@/lib/auth-http";
 import { sanitizeDbErrorMessage } from "@/lib/db-error";
 import {
@@ -69,3 +69,11 @@ export async function DELETE(req: NextRequest, context: RouteContext) {
     return authUnavailableResponse();
   }
 }
+
+const unsupportedMethod = createAdminMethodGuard(["DELETE"]);
+export const GET = unsupportedMethod;
+export const POST = unsupportedMethod;
+export const PUT = unsupportedMethod;
+export const PATCH = unsupportedMethod;
+export const HEAD = unsupportedMethod;
+export const OPTIONS = unsupportedMethod;

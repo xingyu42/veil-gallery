@@ -194,7 +194,10 @@ describe("DELETE /api/admin/users/[id]", () => {
       [{ userId: 18, galleryId: 300, createdAt: "2026-12-06T00:00:00.000Z" }],
       { recordWindowLock: false }
     );
-    expect(mocks.evictSessionCaches).toHaveBeenCalledWith(["sess-a", "sess-b"]);
+    expect(mocks.evictSessionCaches).toHaveBeenCalledWith(["sess-a", "sess-b"], {
+      userId: 18,
+      userDisabled: true,
+    });
     expect(mocks.recordAdminAuditLog).toHaveBeenCalledWith(
       db,
       expect.objectContaining({

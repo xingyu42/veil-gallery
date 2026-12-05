@@ -11,24 +11,47 @@ import {
 } from "@/lib/auth-http";
 import {
   clearSessionCookie,
+  deleteSessionCacheKeys,
   evictSessionCaches,
-  revokeAllUserSessions,
-  revokeOtherUserSessions,
 } from "@/lib/auth-session";
 import { checkCurrentPasswordMatch } from "@/lib/auth-verification";
 import { sanitizeDbErrorMessage } from "@/lib/db-error";
 
 export const runtime = "nodejs";
 
+function extractTokenHashes(raw: unknown): string[] {
+  let list: unknown[] = [];
+  if (Array.isArray(raw)) {
+    list = raw;
+  } else if (typeof raw === "string") {
+    try {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed)) {
+        list = parsed;
+      }
+    } catch {
+      list = [];
+    }
+  }
+  return list.filter(
+    (item): item is string => typeof item === "string" && item.length > 0
+  );
+}
+
 /**
  * Change the signed-in Member's password after verifying `currentPassword`,
- * revoking all other device sessions while keeping the current session logged in.
+ * atomically re-verifying the password hash & active session under `FOR UPDATE`,
+ * bumping `session_version`, and revoking all other device sessions while keeping
+ * the current session logged in.
  */
 export async function POST(req: NextRequest) {
   const guardError = guardJsonMutation(req);
   if (guardError) return guardError;
 
-  const ctx = await requireMemberContext(req, { requireDb: false });
+  const ctx = await requireMemberContext(req, {
+    requireDb: false,
+    authoritative: true,
+  });
   if (!ctx.ok) return ctx.response;
 
   const body = await parseJsonObject(req);
@@ -51,42 +74,109 @@ export async function POST(req: NextRequest) {
 
   try {
     const rows = await db.query(
-      `SELECT password_hash
+      `SELECT password_hash, must_change_password, disabled_at
        FROM users
        WHERE id = $1
        LIMIT 1`,
       [ctx.user.id]
     );
     const currentUser = rows[0];
-    if (!currentUser) {
+    if (!currentUser || currentUser.disabled_at != null) {
       return clearSessionCookie(authJson({ error: "请先登录" }, 401));
     }
 
-    const passwordErr = await checkCurrentPasswordMatch(
-      body.currentPassword,
+    const verifiedPasswordHash =
       typeof currentUser.password_hash === "string"
         ? currentUser.password_hash
-        : null
+        : null;
+    const passwordErr = await checkCurrentPasswordMatch(
+      body.currentPassword,
+      verifiedPasswordHash
     );
     if (passwordErr) {
       return passwordErr;
     }
+    if (!verifiedPasswordHash) {
+      return clearSessionCookie(authJson({ error: "请先登录" }, 401));
+    }
+
+    if (
+      Boolean(currentUser.must_change_password) &&
+      newPasswordCheck.password === body.currentPassword
+    ) {
+      return authJson({ error: "新密码不能与当前临时密码相同" }, 400);
+    }
 
     const nextHash = await hashPassword(newPasswordCheck.password);
-    await db.query(
-      `UPDATE users
-       SET password_hash = $2,
-           must_change_password = FALSE,
-           updated_at = NOW()
-       WHERE id = $1`,
-      [ctx.user.id, nextHash]
+    const cteRows = await db.query(
+      `WITH locked_user AS (
+         SELECT u.id
+         FROM users u
+         WHERE u.id = $1
+           AND u.disabled_at IS NULL
+           AND u.password_hash = $2
+           AND (
+             $4::text IS NULL
+             OR EXISTS (
+               SELECT 1
+               FROM user_sessions s
+               WHERE s.token_hash = $4
+                 AND s.user_id = u.id
+                 AND s.expires_at > NOW()
+             )
+           )
+         FOR UPDATE
+       ),
+       updated_user AS (
+         UPDATE users
+         SET password_hash = $3,
+             must_change_password = FALSE,
+             session_version = session_version + 1,
+             updated_at = NOW()
+         WHERE id IN (SELECT id FROM locked_user)
+         RETURNING id, session_version
+       ),
+       deleted_sessions AS (
+         DELETE FROM user_sessions
+         WHERE user_id IN (SELECT id FROM updated_user)
+           AND ($4::text IS NULL OR token_hash <> $4)
+         RETURNING token_hash
+       )
+       SELECT
+         EXISTS (SELECT 1 FROM updated_user) AS user_updated,
+         (SELECT session_version FROM updated_user) AS session_version,
+         (SELECT json_agg(token_hash) FROM deleted_sessions) AS token_hashes`,
+      [ctx.user.id, verifiedPasswordHash, nextHash, ctx.tokenHash ?? null]
     );
 
+    const row = cteRows[0];
+    if (!row || row.user_updated !== true) {
+      return clearSessionCookie(
+        authJson({ error: "登录状态或凭据已变更，请重新登录" }, 401)
+      );
+    }
+
+    const parsedVersion = Number(row.session_version);
+    const minSessionVersion =
+      Number.isSafeInteger(parsedVersion) && parsedVersion >= 1
+        ? parsedVersion
+        : undefined;
+    const deletedHashes = extractTokenHashes(row.token_hashes);
+
     if (ctx.tokenHash) {
-      await revokeOtherUserSessions(db, ctx.user.id, ctx.tokenHash);
-      await evictSessionCaches([ctx.tokenHash]);
+      await deleteSessionCacheKeys([ctx.tokenHash]);
+      await evictSessionCaches(
+        deletedHashes.filter((h) => h !== ctx.tokenHash),
+        {
+          userId: ctx.user.id,
+          minSessionVersion,
+        }
+      );
     } else {
-      await revokeAllUserSessions(db, ctx.user.id);
+      await evictSessionCaches(deletedHashes, {
+        userId: ctx.user.id,
+        minSessionVersion,
+      });
     }
 
     return ctx.withRefreshedCookie(authJson({ ok: true }, 200));

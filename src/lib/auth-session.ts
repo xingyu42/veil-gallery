@@ -18,9 +18,29 @@ export const SESSION_COOKIE_NAME = "vg_session";
 export const SESSION_TTL_SECONDS = 30 * 24 * 60 * 60; // 30 days
 export const SESSION_RENEW_THRESHOLD_SECONDS = 15 * 24 * 60 * 60; // 15 days
 export const SESSION_CACHE_TTL_SECONDS = 600; // 10 minutes
+export const SESSION_REVOKED_MARKER = "__REVOKED__";
+export const USER_SESSION_VERSION_PREFIX = "auth:user-ver:";
+export const USER_DISABLED_MARKER = "__DISABLED__";
+const USER_SESSION_VERSION_TTL_SECONDS = SESSION_CACHE_TTL_SECONDS + 60;
 const SESSION_RENEW_DEBOUNCE_SECONDS = 3600;
 const SESSION_CACHE_PREFIX = "auth:sess:";
 const SESSION_RENEW_LOCK_PREFIX = "auth:renew:";
+
+let bypassSessionReadCacheUntil = 0;
+
+/**
+ * Reset process-local session read-cache bypass window (test helper).
+ */
+export function resetSessionCacheBypassForTests(): void {
+  bypassSessionReadCacheUntil = 0;
+}
+
+function activateSessionCacheBypass(): void {
+  bypassSessionReadCacheUntil = Math.max(
+    bypassSessionReadCacheUntil,
+    Date.now() + SESSION_CACHE_TTL_SECONDS * 1000
+  );
+}
 
 export class AccountDbUnavailableError extends Error {
   constructor(message = ACCOUNT_UNAVAILABLE_MESSAGE) {
@@ -29,10 +49,35 @@ export class AccountDbUnavailableError extends Error {
   }
 }
 
+export class SessionCreationRejectedError extends Error {
+  constructor(
+    message = "Session creation rejected because account state changed"
+  ) {
+    super(message);
+    this.name = "SessionCreationRejectedError";
+  }
+}
+
 export interface SessionResolution {
   user: AuthUser | null;
   tokenHash: string | null;
   refreshedCookieValue: string | null;
+}
+
+export interface ResolveSessionOptions {
+  authoritative?: boolean;
+}
+
+export interface CreateSessionOptions {
+  expectedPasswordHash?: string;
+  expectedSessionVersion?: number;
+}
+
+export interface SessionRevocationOptions {
+  userId?: number;
+  minSessionVersion?: number;
+  userDisabled?: boolean;
+  clearDisabled?: boolean;
 }
 
 export interface CreatedSession {
@@ -51,10 +96,49 @@ interface CachedSessionPayload {
   historyPaused: boolean;
   createdAt: string;
   expiresAt: string;
+  sessionVersion: number;
 }
 
 function sessionCacheKey(tokenHash: string): string {
   return `${SESSION_CACHE_PREFIX}${tokenHash}`;
+}
+
+function userSessionVersionKey(userId: number): string {
+  return `${USER_SESSION_VERSION_PREFIX}${userId}`;
+}
+
+function parseStrictPositiveInt(raw: unknown): number | null {
+  if (typeof raw === "number") {
+    return Number.isSafeInteger(raw) && raw >= 1 ? raw : null;
+  }
+  if (typeof raw === "string") {
+    const trimmed = raw.trim();
+    if (!/^\d+$/.test(trimmed)) return null;
+    const parsed = Number(trimmed);
+    return Number.isSafeInteger(parsed) && parsed >= 1 ? parsed : null;
+  }
+  return null;
+}
+
+function parsePositiveSessionVersion(raw: unknown): number {
+  return parseStrictPositiveInt(raw) ?? 1;
+}
+
+function parseTokenHashesValue(raw: unknown): string[] {
+  let list: unknown[] = [];
+  if (Array.isArray(raw)) {
+    list = raw;
+  } else if (typeof raw === "string") {
+    try {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed)) {
+        list = parsed;
+      }
+    } catch {
+      list = [];
+    }
+  }
+  return list.filter((item): item is string => typeof item === "string" && item.length > 0);
 }
 
 /**
@@ -120,6 +204,9 @@ export function readSessionTokenFromRequest(req: Request): string | null {
 }
 
 function parseCachedSession(raw: unknown): CachedSessionPayload | null {
+  if (raw === SESSION_REVOKED_MARKER) {
+    return null;
+  }
   let obj: unknown = raw;
   if (typeof raw === "string") {
     try {
@@ -136,7 +223,10 @@ function parseCachedSession(raw: unknown): CachedSessionPayload | null {
     typeof rec.userId !== "number" ||
     !Number.isSafeInteger(rec.userId) ||
     typeof rec.username !== "string" ||
-    typeof rec.expiresAt !== "string"
+    typeof rec.expiresAt !== "string" ||
+    typeof rec.sessionVersion !== "number" ||
+    !Number.isSafeInteger(rec.sessionVersion) ||
+    rec.sessionVersion < 1
   ) {
     return null;
   }
@@ -150,13 +240,16 @@ function parseCachedSession(raw: unknown): CachedSessionPayload | null {
     historyPaused: Boolean(rec.historyPaused),
     createdAt: typeof rec.createdAt === "string" ? rec.createdAt : "",
     expiresAt: rec.expiresAt,
+    sessionVersion: rec.sessionVersion,
   };
 }
 
 async function writeSessionCache(
   tokenHash: string,
   user: AuthUser,
-  expiresAt: string
+  expiresAt: string,
+  sessionVersion: number,
+  options?: { onlyIfAbsent?: boolean }
 ): Promise<void> {
   const redis = getRedis();
   if (!redis) return;
@@ -177,12 +270,20 @@ async function writeSessionCache(
     historyPaused: user.historyPaused,
     createdAt: user.createdAt,
     expiresAt,
+    sessionVersion,
   };
 
   try {
-    await redis.set(sessionCacheKey(tokenHash), JSON.stringify(payload), {
-      ex: ttlSeconds,
-    });
+    if (options?.onlyIfAbsent) {
+      await redis.set(sessionCacheKey(tokenHash), JSON.stringify(payload), {
+        ex: ttlSeconds,
+        nx: true,
+      });
+    } else {
+      await redis.set(sessionCacheKey(tokenHash), JSON.stringify(payload), {
+        ex: ttlSeconds,
+      });
+    }
   } catch (error) {
     console.warn(
       "[auth-session] Failed to cache session in Redis:",
@@ -191,17 +292,147 @@ async function writeSessionCache(
   }
 }
 
-async function deleteSessionCaches(tokenHashes: readonly string[]): Promise<void> {
-  if (tokenHashes.length === 0) return;
+/**
+ * Delete Redis session cache entries directly (for non-revocation profile/settings updates
+ * or refreshing the kept current session after password change).
+ */
+export async function deleteSessionCacheKeys(
+  tokenHashes: readonly string[]
+): Promise<void> {
+  const uniqueHashes = Array.from(
+    new Set(tokenHashes.filter((h) => typeof h === "string" && h.length > 0))
+  );
+  if (uniqueHashes.length === 0) return;
   const redis = getRedis();
   if (!redis) return;
 
-  const keys = tokenHashes.map(sessionCacheKey);
+  const keys = uniqueHashes.map(sessionCacheKey);
   try {
     await redis.del(...keys);
   } catch (error) {
     console.warn(
       "[auth-session] Failed to delete session cache keys in Redis:",
+      sanitizeDbErrorMessage(error)
+    );
+  }
+}
+
+async function runRevocationWriteWithRetry(
+  op: () => Promise<void>,
+  label: string
+): Promise<void> {
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    try {
+      await op();
+      return;
+    } catch (error) {
+      if (attempt === 1) {
+        activateSessionCacheBypass();
+        console.warn(
+          `[auth-session] ${label} failed after retry; bypassing local session read cache:`,
+          sanitizeDbErrorMessage(error)
+        );
+      }
+    }
+  }
+}
+
+/**
+ * Mark sessions as revoked in Redis using `"__REVOKED__"` tombstones (preventing concurrent
+ * stale DB reads from re-populating them via `NX`) and optionally bump the user-level
+ * session version or disabled marker. Activates process-local read-cache bypass if Redis
+ * writes fail after a retry.
+ */
+export async function markSessionsRevoked(
+  tokenHashes: readonly string[],
+  options?: SessionRevocationOptions
+): Promise<void> {
+  const uniqueHashes = Array.from(
+    new Set(tokenHashes.filter((h) => typeof h === "string" && h.length > 0))
+  );
+  const userId =
+    options?.userId != null &&
+    Number.isSafeInteger(options.userId) &&
+    options.userId > 0
+      ? options.userId
+      : null;
+  const minSessionVersion = parseStrictPositiveInt(options?.minSessionVersion);
+  const userDisabled = options?.userDisabled === true;
+
+  if (
+    uniqueHashes.length === 0 &&
+    !(userId !== null && (userDisabled || minSessionVersion !== null))
+  ) {
+    return;
+  }
+
+  const redis = getRedis();
+  if (!redis) return;
+
+  await Promise.all(
+    uniqueHashes.map((tokenHash) =>
+      runRevocationWriteWithRetry(async () => {
+        await redis.set(sessionCacheKey(tokenHash), SESSION_REVOKED_MARKER, {
+          ex: SESSION_CACHE_TTL_SECONDS,
+        });
+      }, "Failed to write session revocation tombstone in Redis")
+    )
+  );
+
+  if (userId !== null) {
+    const versionKey = userSessionVersionKey(userId);
+    if (userDisabled) {
+      await runRevocationWriteWithRetry(async () => {
+        await redis.set(versionKey, USER_DISABLED_MARKER, {
+          ex: USER_SESSION_VERSION_TTL_SECONDS,
+        });
+      }, "Failed to write user disabled marker in Redis");
+    } else if (minSessionVersion !== null) {
+      await runRevocationWriteWithRetry(async () => {
+        const existing = await redis.get(versionKey);
+        if (existing === USER_DISABLED_MARKER) {
+          if (options?.clearDisabled) {
+            await redis.set(versionKey, String(minSessionVersion), {
+              ex: USER_SESSION_VERSION_TTL_SECONDS,
+            });
+          }
+          return;
+        }
+        const existingVer = parseStrictPositiveInt(existing);
+        if (existingVer === null || minSessionVersion > existingVer) {
+          await redis.set(versionKey, String(minSessionVersion), {
+            ex: USER_SESSION_VERSION_TTL_SECONDS,
+          });
+        }
+      }, "Failed to update user session version in Redis");
+    }
+  }
+}
+
+/**
+ * Clear or replace a user's `"__DISABLED__"` Redis marker after unbanning.
+ */
+export async function clearUserDisabledCache(
+  userId: number,
+  sessionVersion?: number
+): Promise<void> {
+  if (!Number.isSafeInteger(userId) || userId <= 0) return;
+  const redis = getRedis();
+  if (!redis) return;
+
+  const key = userSessionVersionKey(userId);
+  const parsedVersion = parseStrictPositiveInt(sessionVersion);
+  try {
+    if (parsedVersion !== null) {
+      await redis.set(key, String(parsedVersion), {
+        ex: USER_SESSION_VERSION_TTL_SECONDS,
+      });
+    } else {
+      await redis.del(key);
+    }
+  } catch (error) {
+    console.warn(
+      "[auth-session] Failed to clear user disabled marker in Redis:",
       sanitizeDbErrorMessage(error)
     );
   }
@@ -263,7 +494,8 @@ function scheduleExpiredSessionCleanup(db: DbClient): void {
  * - Throws `AccountDbUnavailableError` when a token is present, Redis misses, and Neon fails.
  */
 export async function resolveSessionByToken(
-  rawTokenInput: string | null | undefined
+  rawTokenInput: string | null | undefined,
+  options?: ResolveSessionOptions
 ): Promise<SessionResolution> {
   const rawToken =
     typeof rawTokenInput === "string" ? rawTokenInput.trim() : "";
@@ -273,15 +505,37 @@ export async function resolveSessionByToken(
 
   const tokenHash = hashSessionToken(rawToken);
   const redis = getRedis();
+  const skipReadCache =
+    options?.authoritative === true || Date.now() < bypassSessionReadCacheUntil;
 
-  if (redis) {
+  if (redis && !skipReadCache) {
     try {
       const rawCached = await redis.get(sessionCacheKey(tokenHash));
+      if (rawCached === SESSION_REVOKED_MARKER) {
+        return { user: null, tokenHash: null, refreshedCookieValue: null };
+      }
+
       const cached = parseCachedSession(rawCached);
       if (cached) {
         const expiresAtMs = Date.parse(cached.expiresAt);
         if (!Number.isFinite(expiresAtMs) || expiresAtMs <= Date.now()) {
-          await deleteSessionCaches([tokenHash]);
+          await deleteSessionCacheKeys([tokenHash]);
+          return { user: null, tokenHash: null, refreshedCookieValue: null };
+        }
+
+        const rawUserVer = await redis.get(userSessionVersionKey(cached.userId));
+        const parsedUserVer = parseStrictPositiveInt(rawUserVer);
+        if (
+          rawUserVer === USER_DISABLED_MARKER ||
+          (parsedUserVer !== null && parsedUserVer > cached.sessionVersion)
+        ) {
+          try {
+            await redis.set(sessionCacheKey(tokenHash), SESSION_REVOKED_MARKER, {
+              ex: SESSION_CACHE_TTL_SECONDS,
+            });
+          } catch {
+            // Best-effort tombstone backfill for stale session.
+          }
           return { user: null, tokenHash: null, refreshedCookieValue: null };
         }
 
@@ -310,7 +564,6 @@ export async function resolveSessionByToken(
               if (db) {
                 const renewedExpiry = await renewSessionInDb(db, tokenHash);
                 if (renewedExpiry) {
-                  await writeSessionCache(tokenHash, user, renewedExpiry);
                   refreshedCookieValue = rawToken;
                 }
               }
@@ -347,6 +600,7 @@ export async function resolveSessionByToken(
          u.email,
          u.history_paused,
          u.created_at,
+         u.session_version,
          s.expires_at
        FROM user_sessions s
        JOIN users u ON u.id = s.user_id
@@ -366,6 +620,7 @@ export async function resolveSessionByToken(
 
   const row = rows[0]!;
   const user = mapUserRowToAuthUser(row);
+  const sessionVersion = parsePositiveSessionVersion(row.session_version);
   let effectiveExpiresAt = toIsoString(row.expires_at);
   const expiresAtMs = Date.parse(effectiveExpiresAt);
   if (!Number.isFinite(expiresAtMs) || expiresAtMs <= Date.now()) {
@@ -389,25 +644,33 @@ export async function resolveSessionByToken(
     }
   }
 
-  await writeSessionCache(tokenHash, user, effectiveExpiresAt);
+  await writeSessionCache(tokenHash, user, effectiveExpiresAt, sessionVersion, {
+    onlyIfAbsent: true,
+  });
   return { user, tokenHash, refreshedCookieValue };
 }
 
 /**
  * Resolve the current session from the request's `vg_session` cookie.
  */
-export async function getSession(req: Request): Promise<SessionResolution> {
+export async function getSession(
+  req: Request,
+  options?: ResolveSessionOptions
+): Promise<SessionResolution> {
   const rawToken = readSessionTokenFromRequest(req);
-  return resolveSessionByToken(rawToken);
+  return resolveSessionByToken(rawToken, options);
 }
 
 /**
- * Create a new persistent Member session in Neon (`SHA-256` token digest),
- * seed Redis cache, and schedule bounded expired-session cleanup via `after()`.
+ * Create a new persistent Member session in Neon (`SHA-256` token digest) using
+ * an atomic `FOR UPDATE` Writable CTE that re-verifies account active status and
+ * optional password hash / session version before inserting, seeds Redis cache
+ * with `NX`, and schedules bounded expired-session cleanup via `after()`.
  */
 export async function createSession(
   db: DbClient,
-  user: AuthUser
+  user: AuthUser,
+  options?: CreateSessionOptions
 ): Promise<CreatedSession> {
   const token = generateSessionToken();
   const tokenHash = hashSessionToken(token);
@@ -415,20 +678,70 @@ export async function createSession(
     Date.now() + SESSION_TTL_SECONDS * 1000
   ).toISOString();
 
-  await db.query(
-    `INSERT INTO user_sessions (token_hash, user_id, expires_at)
-     VALUES ($1, $2, $3::timestamptz)`,
-    [tokenHash, user.id, expiresAt]
+  const expectedPasswordHash =
+    typeof options?.expectedPasswordHash === "string"
+      ? options.expectedPasswordHash
+      : null;
+  const expectedSessionVersion =
+    options?.expectedSessionVersion != null &&
+    Number.isSafeInteger(options.expectedSessionVersion) &&
+    options.expectedSessionVersion >= 1
+      ? options.expectedSessionVersion
+      : null;
+
+  const rows = await db.query(
+    `WITH locked_user AS (
+       SELECT
+         id,
+         username,
+         role,
+         must_change_password,
+         email,
+         email_lower,
+         email_verified_at,
+         history_paused,
+         created_at,
+         session_version
+       FROM users
+       WHERE id = $2
+         AND disabled_at IS NULL
+         AND ($4::text IS NULL OR password_hash = $4)
+         AND ($5::bigint IS NULL OR session_version = $5)
+       FOR UPDATE
+     ),
+     inserted_session AS (
+       INSERT INTO user_sessions (token_hash, user_id, expires_at)
+       SELECT $1, id, $3::timestamptz
+       FROM locked_user
+       RETURNING token_hash, expires_at
+     )
+     SELECT
+       i.token_hash,
+       i.expires_at,
+       u.session_version
+     FROM inserted_session i
+     JOIN locked_user u ON TRUE`,
+    [tokenHash, user.id, expiresAt, expectedPasswordHash, expectedSessionVersion]
   );
 
-  await writeSessionCache(tokenHash, user, expiresAt);
+  if (rows.length === 0) {
+    throw new SessionCreationRejectedError();
+  }
+
+  const sessionVersion = parsePositiveSessionVersion(
+    rows[0]?.session_version ?? expectedSessionVersion
+  );
+
+  await writeSessionCache(tokenHash, user, expiresAt, sessionVersion, {
+    onlyIfAbsent: true,
+  });
   scheduleExpiredSessionCleanup(db);
 
   return { token, tokenHash, expiresAt };
 }
 
 /**
- * Revoke a single session by `tokenHash` in Neon and evict its Redis cache entry.
+ * Revoke a single session by `tokenHash` in Neon and write its Redis revocation tombstone.
  */
 export async function revokeSessionByHash(
   db: DbClient,
@@ -437,33 +750,72 @@ export async function revokeSessionByHash(
   await db.query("DELETE FROM user_sessions WHERE token_hash = $1", [
     tokenHash,
   ]);
-  await deleteSessionCaches([tokenHash]);
+  await markSessionsRevoked([tokenHash]);
   scheduleExpiredSessionCleanup(db);
 }
 
-async function extractAndEvictSessionCaches(rows: readonly DbRow[]): Promise<void> {
-  const hashes = rows
-    .map((r) => (typeof r.token_hash === "string" ? r.token_hash : ""))
-    .filter(Boolean);
-  await deleteSessionCaches(hashes);
+function extractRevocationResult(rows: readonly DbRow[]): {
+  tokenHashes: string[];
+  sessionVersion: number | undefined;
+} {
+  const hashes = new Set<string>();
+  let sessionVersion: number | undefined;
+
+  for (const row of rows) {
+    if (row.token_hashes !== undefined) {
+      for (const h of parseTokenHashesValue(row.token_hashes)) {
+        hashes.add(h);
+      }
+    }
+    if (typeof row.token_hash === "string" && row.token_hash.length > 0) {
+      hashes.add(row.token_hash);
+    }
+    const ver = parseStrictPositiveInt(row.session_version);
+    if (ver !== null) {
+      sessionVersion = ver;
+    }
+  }
+
+  return { tokenHashes: Array.from(hashes), sessionVersion };
 }
 
 /**
- * Revoke all sessions for `userId` in Neon and delete all matching Redis cache keys.
+ * Atomically bump `users.session_version`, revoke all sessions for `userId` in Neon,
+ * and write Redis revocation tombstones + updated user session version.
  */
 export async function revokeAllUserSessions(
   db: DbClient,
   userId: number
 ): Promise<void> {
   const rows = await db.query(
-    "DELETE FROM user_sessions WHERE user_id = $1 RETURNING token_hash",
+    `WITH bumped_user AS (
+       UPDATE users
+       SET session_version = session_version + 1,
+           updated_at = NOW()
+       WHERE id = $1
+       RETURNING session_version
+     ),
+     deleted_sessions AS (
+       DELETE FROM user_sessions
+       WHERE user_id = $1
+       RETURNING token_hash
+     )
+     SELECT
+       (SELECT session_version FROM bumped_user) AS session_version,
+       (SELECT json_agg(token_hash) FROM deleted_sessions) AS token_hashes`,
     [userId]
   );
-  await extractAndEvictSessionCaches(rows);
+  const { tokenHashes, sessionVersion } = extractRevocationResult(rows);
+  await markSessionsRevoked(tokenHashes, {
+    userId,
+    minSessionVersion: sessionVersion,
+  });
 }
 
 /**
- * Revoke all sessions for `userId` EXCEPT `keepTokenHash` and evict their Redis cache keys.
+ * Atomically bump `users.session_version`, revoke all sessions for `userId` EXCEPT
+ * `keepTokenHash`, delete the kept session's old cache entry (never tombstoning it),
+ * and write Redis revocation tombstones + updated user session version.
  */
 export async function revokeOtherUserSessions(
   db: DbClient,
@@ -471,19 +823,44 @@ export async function revokeOtherUserSessions(
   keepTokenHash: string
 ): Promise<void> {
   const rows = await db.query(
-    "DELETE FROM user_sessions WHERE user_id = $1 AND token_hash <> $2 RETURNING token_hash",
+    `WITH bumped_user AS (
+       UPDATE users
+       SET session_version = session_version + 1,
+           updated_at = NOW()
+       WHERE id = $1
+       RETURNING session_version
+     ),
+     deleted_sessions AS (
+       DELETE FROM user_sessions
+       WHERE user_id = $1
+         AND token_hash <> $2
+       RETURNING token_hash
+     )
+     SELECT
+       (SELECT session_version FROM bumped_user) AS session_version,
+       (SELECT json_agg(token_hash) FROM deleted_sessions) AS token_hashes`,
     [userId, keepTokenHash]
   );
-  await extractAndEvictSessionCaches(rows);
+  const { tokenHashes, sessionVersion } = extractRevocationResult(rows);
+  await deleteSessionCacheKeys([keepTokenHash]);
+  await markSessionsRevoked(
+    tokenHashes.filter((h) => h !== keepTokenHash),
+    {
+      userId,
+      minSessionVersion: sessionVersion,
+    }
+  );
 }
 
 /**
- * Evict Redis session cache entries directly for an already-deleted set of `token_hash` values.
+ * Mark an already-deleted set of `token_hash` values as revoked in Redis via tombstones
+ * and optional user-level session version / disabled marker.
  */
 export async function evictSessionCaches(
-  tokenHashes: readonly string[]
+  tokenHashes: readonly string[],
+  options?: SessionRevocationOptions
 ): Promise<void> {
-  await deleteSessionCaches(tokenHashes);
+  await markSessionsRevoked(tokenHashes, options);
 }
 
 /**
@@ -498,7 +875,8 @@ export async function invalidateUserSessionCaches(
     "SELECT token_hash FROM user_sessions WHERE user_id = $1",
     [userId]
   );
-  await extractAndEvictSessionCaches(rows);
+  const { tokenHashes } = extractRevocationResult(rows);
+  await deleteSessionCacheKeys(tokenHashes);
 }
 
 /**

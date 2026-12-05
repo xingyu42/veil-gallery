@@ -135,19 +135,21 @@ export function requireAccountDb():
  */
 export async function requireMemberContext(
   req: Request,
-  options: { requireDb: false }
+  options: { requireDb: false; authoritative?: boolean }
 ): Promise<MemberContextResult<MemberSessionContext>>;
 export async function requireMemberContext(
   req: Request,
-  options?: { requireDb?: true }
+  options?: { requireDb?: true; authoritative?: boolean }
 ): Promise<MemberContextResult<MemberDbContext>>;
 export async function requireMemberContext(
   req: Request,
-  options?: { requireDb?: boolean }
+  options?: { requireDb?: boolean; authoritative?: boolean }
 ): Promise<MemberContextResult<MemberSessionContext | MemberDbContext>> {
   let session;
   try {
-    session = await getSession(req);
+    session = options?.authoritative
+      ? await getSession(req, { authoritative: true })
+      : await getSession(req);
   } catch (error) {
     if (error instanceof AccountDbUnavailableError) {
       return { ok: false, response: authUnavailableResponse() };

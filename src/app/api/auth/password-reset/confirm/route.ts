@@ -16,8 +16,8 @@ import {
 } from "@/lib/auth-http";
 import {
   clearSessionCookie,
+  evictSessionCaches,
   readSessionTokenFromRequest,
-  revokeAllUserSessions,
 } from "@/lib/auth-session";
 import {
   INVALID_CODE_MESSAGE,
@@ -29,6 +29,25 @@ import { VERIFICATION_CODE_MAX_ATTEMPTS } from "@/lib/email-resend";
 import { checkAuthLoginIpRateLimit } from "@/lib/rate-limit";
 
 export const runtime = "nodejs";
+
+function extractTokenHashes(raw: unknown): string[] {
+  let list: unknown[] = [];
+  if (Array.isArray(raw)) {
+    list = raw;
+  } else if (typeof raw === "string") {
+    try {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed)) {
+        list = parsed;
+      }
+    } catch {
+      list = [];
+    }
+  }
+  return list.filter(
+    (item): item is string => typeof item === "string" && item.length > 0
+  );
+}
 
 /**
  * Confirm a password reset with `{ email, code, newPassword }`, update `password_hash`,
@@ -78,6 +97,7 @@ export async function POST(req: NextRequest) {
        FROM users
        WHERE email_lower = $1
          AND email_verified_at IS NOT NULL
+         AND disabled_at IS NULL
        LIMIT 1`,
       [emailCheck.emailLower]
     );
@@ -101,33 +121,53 @@ export async function POST(req: NextRequest) {
 
     const nextHash = await hashPassword(passwordCheck.password);
     const cteRows = await db.query(
-      `WITH consumed AS (
+      `WITH locked_user AS (
+         SELECT id
+         FROM users
+         WHERE id = $2
+           AND email_lower = $5
+           AND email_verified_at IS NOT NULL
+           AND disabled_at IS NULL
+         FOR UPDATE
+       ),
+       consumed AS (
          UPDATE verification_codes
          SET consumed_at = NOW()
          WHERE id = $1
            AND user_id = $2
+           AND target_email_lower = $5
            AND consumed_at IS NULL
            AND expires_at > NOW()
            AND attempts < $4
+           AND EXISTS (SELECT 1 FROM locked_user)
          RETURNING id
        ),
        updated_user AS (
          UPDATE users
          SET password_hash = $3,
              must_change_password = FALSE,
+             session_version = session_version + 1,
              updated_at = NOW()
-         WHERE id = $2
+         WHERE id IN (SELECT id FROM locked_user)
            AND EXISTS (SELECT 1 FROM consumed)
-         RETURNING id
+         RETURNING id, session_version
+       ),
+       deleted_sessions AS (
+         DELETE FROM user_sessions
+         WHERE user_id IN (SELECT id FROM updated_user)
+         RETURNING token_hash
        )
        SELECT
          EXISTS (SELECT 1 FROM consumed) AS code_consumed,
-         EXISTS (SELECT 1 FROM updated_user) AS user_updated`,
+         EXISTS (SELECT 1 FROM updated_user) AS user_updated,
+         (SELECT session_version FROM updated_user) AS session_version,
+         (SELECT json_agg(token_hash) FROM deleted_sessions) AS token_hashes`,
       [
         verification.codeId,
         userId,
         nextHash,
         VERIFICATION_CODE_MAX_ATTEMPTS,
+        emailCheck.emailLower,
       ]
     );
     const cteRow = cteRows[0];
@@ -135,7 +175,17 @@ export async function POST(req: NextRequest) {
       return authJson({ error: INVALID_CODE_MESSAGE }, 400);
     }
 
-    await revokeAllUserSessions(db, userId);
+    const parsedVersion = Number(cteRow.session_version);
+    const minSessionVersion =
+      Number.isSafeInteger(parsedVersion) && parsedVersion >= 1
+        ? parsedVersion
+        : undefined;
+    const tokenHashes = extractTokenHashes(cteRow.token_hashes);
+
+    await evictSessionCaches(tokenHashes, {
+      userId,
+      minSessionVersion,
+    });
 
     const res = authJson({ ok: true }, 200);
     if (readSessionTokenFromRequest(req)) {

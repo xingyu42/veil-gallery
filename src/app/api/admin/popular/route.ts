@@ -1,5 +1,5 @@
 import { NextRequest } from "next/server";
-import { requireAdminContext } from "@/lib/admin-auth";
+import { createAdminMethodGuard, requireAdminContext } from "@/lib/admin-auth";
 import {
   getPopularBoardWithScores,
   POPULAR_WINDOWS,
@@ -32,3 +32,11 @@ export async function GET(req: NextRequest) {
   const board = await getPopularBoardWithScores(ctx.db, window, limit);
   return ctx.json(board, 200);
 }
+
+const unsupportedMethod = createAdminMethodGuard(["GET"]);
+export const POST = unsupportedMethod;
+export const PUT = unsupportedMethod;
+export const PATCH = unsupportedMethod;
+export const DELETE = unsupportedMethod;
+export const HEAD = unsupportedMethod;
+export const OPTIONS = unsupportedMethod;

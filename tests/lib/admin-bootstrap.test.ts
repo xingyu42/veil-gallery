@@ -6,7 +6,7 @@ import type { DbClient, DbRow } from "@/lib/db";
 
 const mocks = vi.hoisted(() => ({
   getDb: vi.fn(),
-  revokeAllUserSessions: vi.fn(),
+  evictSessionCaches: vi.fn(),
 }));
 
 vi.mock("@/lib/db", () => ({
@@ -17,7 +17,7 @@ vi.mock("@/lib/auth-session", async (importOriginal) => {
   const original = await importOriginal<typeof import("@/lib/auth-session")>();
   return {
     ...original,
-    revokeAllUserSessions: mocks.revokeAllUserSessions,
+    evictSessionCaches: mocks.evictSessionCaches,
   };
 });
 
@@ -30,7 +30,7 @@ import {
 
 beforeEach(() => {
   vi.clearAllMocks();
-  mocks.revokeAllUserSessions.mockResolvedValue(undefined);
+  mocks.evictSessionCaches.mockResolvedValue(undefined);
 });
 
 describe("admin-bootstrap", () => {
@@ -122,12 +122,12 @@ describe("admin-bootstrap", () => {
     logSpy.mockRestore();
   });
 
-  it("resets or inserts admin, clears disabled state, marks must_change_password=TRUE, and revokes all sessions", async () => {
+  it("resets or inserts admin, clears disabled state, marks must_change_password=TRUE, and atomically revokes all sessions in one CTE", async () => {
     const queries: Array<{ sql: string; params: unknown[] }> = [];
     const db: DbClient = {
       query: vi.fn(async (sql: string, params: unknown[] = []): Promise<DbRow[]> => {
         queries.push({ sql, params });
-        return [{ id: "9" }];
+        return [{ id: "9", session_version: "4", token_hashes: ["adm-h1", "adm-h2"] }];
       }),
     };
 
@@ -137,15 +137,31 @@ describe("admin-bootstrap", () => {
     expect(result.temporaryPassword).toMatch(/^[A-Za-z0-9_-]{20}$/);
 
     expect(queries).toHaveLength(1);
+    expect(queries[0]!.sql).toMatch(/WITH\s+upserted\s+AS/i);
     expect(queries[0]!.sql).toMatch(/ON\s+CONFLICT\s*\(\s*username_lower\s*\)\s*DO\s+UPDATE/i);
     expect(queries[0]!.sql).toMatch(/role\s*=\s*'admin'/i);
     expect(queries[0]!.sql).toMatch(/must_change_password\s*=\s*TRUE/i);
     expect(queries[0]!.sql).toMatch(/disabled_at\s*=\s*NULL/i);
     expect(queries[0]!.sql).toMatch(/disabled_reason\s*=\s*NULL/i);
+    expect(queries[0]!.sql).toMatch(/session_version\s*=\s*users\.session_version\s*\+\s*1/i);
+    expect(queries[0]!.sql).toMatch(/DELETE\s+FROM\s+user_sessions/i);
     expect(
       await verifyPassword(result.temporaryPassword, String(queries[0]!.params[0]))
     ).toBe(true);
-    expect(mocks.revokeAllUserSessions).toHaveBeenCalledWith(db, 9);
+    expect(mocks.evictSessionCaches).toHaveBeenCalledWith(["adm-h1", "adm-h2"], {
+      userId: 9,
+      minSessionVersion: 4,
+      clearDisabled: true,
+    });
+
+    // Redis outage during cache eviction must NOT prevent returning the new temporary password
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+    mocks.evictSessionCaches.mockRejectedValueOnce(new Error("redis down"));
+    const resilient = await resetAdminPassword(db);
+    expect(resilient.userId).toBe(9);
+    expect(resilient.temporaryPassword).toMatch(/^[A-Za-z0-9_-]{20}$/);
+    expect(warnSpy).toHaveBeenCalled();
+    warnSpy.mockRestore();
   });
 
   it("memoizes bootstrapInitialAdminSafely and swallows DB failures without crashing boot", async () => {

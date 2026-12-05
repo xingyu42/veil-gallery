@@ -5,7 +5,7 @@ import {
   parseMePaging,
   parsePositiveIntId,
 } from "@/lib/account-types";
-import { requireAdminContext } from "@/lib/admin-auth";
+import { createAdminMethodGuard, requireAdminContext } from "@/lib/admin-auth";
 import {
   ADMIN_GALLERY_SELECT_COLUMNS,
   mapAdminGalleryRow,
@@ -111,3 +111,11 @@ export async function GET(req: NextRequest) {
     return authUnavailableResponse();
   }
 }
+
+const unsupportedMethod = createAdminMethodGuard(["GET"]);
+export const POST = unsupportedMethod;
+export const PUT = unsupportedMethod;
+export const PATCH = unsupportedMethod;
+export const DELETE = unsupportedMethod;
+export const HEAD = unsupportedMethod;
+export const OPTIONS = unsupportedMethod;

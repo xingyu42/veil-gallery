@@ -33,7 +33,7 @@ vi.mock("@/lib/admin-audit", () => ({
   recordAdminAuditLog: mocks.recordAdminAuditLog,
 }));
 
-import { POST, runtime } from "@/app/api/admin/users/[id]/ban/route";
+import { OPTIONS, POST, PUT, runtime } from "@/app/api/admin/users/[id]/ban/route";
 
 const ADMIN_USER: AuthUser = {
   id: 1,
@@ -178,6 +178,7 @@ describe("POST /api/admin/users/[id]/ban", () => {
           return [
             {
               user_banned: true,
+              session_version: 2,
               token_hashes: ["tok-1", "tok-2"],
               likes: [
                 { gallery_id: 101, created_at: "2026-12-06T00:00:00.000Z" },
@@ -206,12 +207,17 @@ describe("POST /api/admin/users/[id]/ban", () => {
     expect(cteCall).toBeDefined();
     expect(cteCall!.sql).not.toMatch(/\bBEGIN\b|\bCOMMIT\b/i);
     expect(cteCall!.sql).toMatch(/UPDATE\s+users/i);
+    expect(cteCall!.sql).toMatch(/session_version\s*=\s*session_version\s*\+\s*1/i);
     expect(cteCall!.sql).toMatch(/DELETE\s+FROM\s+user_sessions/i);
     expect(cteCall!.sql).toMatch(/DELETE\s+FROM\s+user_likes/i);
     expect(cteCall!.sql).toMatch(/WHERE\s+user_id\s*=\s*\$1\s+AND\s+\$3::boolean/i);
     expect(cteCall!.params).toEqual([12, "刷赞账号", true]);
 
-    expect(mocks.evictSessionCaches).toHaveBeenCalledWith(["tok-1", "tok-2"]);
+    expect(mocks.evictSessionCaches).toHaveBeenCalledWith(["tok-1", "tok-2"], {
+      userId: 12,
+      minSessionVersion: 2,
+      userDisabled: true,
+    });
     expect(mocks.rollbackGalleryLikeScores).toHaveBeenCalledWith(
       [
         { userId: 12, galleryId: 101, createdAt: "2026-12-06T00:00:00.000Z" },
@@ -255,6 +261,7 @@ describe("POST /api/admin/users/[id]/ban", () => {
         return [
           {
             user_banned: true,
+            session_version: 3,
             token_hashes: ["tok-15"],
             likes: null,
           },
@@ -275,7 +282,11 @@ describe("POST /api/admin/users/[id]/ban", () => {
     expect(cteCall!.sql).toMatch(/DELETE\s+FROM\s+user_likes/i);
     expect(cteCall!.sql).toMatch(/WHERE\s+user_id\s*=\s*\$1\s+AND\s+\$3::boolean/i);
     expect(cteCall!.params).toEqual([15, null, false]);
-    expect(mocks.evictSessionCaches).toHaveBeenCalledWith(["tok-15"]);
+    expect(mocks.evictSessionCaches).toHaveBeenCalledWith(["tok-15"], {
+      userId: 15,
+      minSessionVersion: 3,
+      userDisabled: true,
+    });
     expect(mocks.rollbackGalleryLikeScores).not.toHaveBeenCalled();
     expect(mocks.recordAdminAuditLog).toHaveBeenCalledWith(
       db,
@@ -307,5 +318,35 @@ describe("POST /api/admin/users/[id]/ban", () => {
       error: "账号服务暂时繁忙，请稍后再试",
     });
     errSpy.mockRestore();
+  });
+
+  it("guards unsupported OPTIONS and PUT methods with stealth 404 (no Allow) for non-admins and 204/405 for admins", async () => {
+    mocks.getDb.mockReturnValue({ query: vi.fn() });
+
+    mocks.getSession.mockResolvedValueOnce({
+      user: MEMBER_USER,
+      tokenHash: "member-hash",
+      refreshedCookieValue: null,
+    });
+    const memberOptions = await OPTIONS(
+      new NextRequest("http://localhost:3000/api/admin/users/12/ban", {
+        method: "OPTIONS",
+      })
+    );
+    expect(memberOptions.status).toBe(404);
+    expect(memberOptions.headers.get("Allow")).toBeNull();
+
+    mocks.getSession.mockResolvedValueOnce({
+      user: ADMIN_USER,
+      tokenHash: "admin-hash",
+      refreshedCookieValue: null,
+    });
+    const adminPut = await PUT(
+      new NextRequest("http://localhost:3000/api/admin/users/12/ban", {
+        method: "PUT",
+      })
+    );
+    expect(adminPut.status).toBe(405);
+    expect(adminPut.headers.get("Allow")).toBe("POST");
   });
 });
