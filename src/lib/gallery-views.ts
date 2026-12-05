@@ -1,8 +1,18 @@
+import { AccountDbUnavailableError } from "./auth-session";
+import type { DbClient } from "./db";
+import { sanitizeDbErrorMessage } from "./db-error";
 import { getRedis } from "./redis";
 import type { GalleryListItem } from "./types";
 
 const PV_ZSET = "gallery:pv";
 const INFO_HASH = "gallery:info";
+const LIKES_CACHE_PREFIX = "gallery:likes:";
+const LIKE_WINDOW_LOCK_PREFIX = "like:window_lock:";
+
+export const PV_WEIGHT = 1;
+export const LIKE_WEIGHT = 5;
+export const GALLERY_LIKES_CACHE_TTL_S = 300;
+
 const MERGE_INFO_SCRIPT = `
 local incoming = cjson.decode(ARGV[2])
 local current_raw = redis.call("HGET", KEYS[1], ARGV[1])
@@ -13,6 +23,20 @@ if current_raw then
   end
 end
 redis.call("HSET", KEYS[1], ARGV[1], cjson.encode(incoming))
+return 1
+`;
+
+export const SAFE_ZINCRBY_FLOOR_SCRIPT = `
+local cur = redis.call("ZSCORE", KEYS[1], ARGV[1])
+if not cur then
+  return 0
+end
+local next_score = tonumber(cur) + tonumber(ARGV[2])
+if next_score <= 0 then
+  redis.call("ZREM", KEYS[1], ARGV[1])
+  return 0
+end
+redis.call("ZADD", KEYS[1], next_score, ARGV[1])
 return 1
 `;
 
@@ -85,30 +109,20 @@ export async function recordGalleryView(input: GalleryViewInput): Promise<void> 
 
   const id = input.id;
   const member = String(id);
-  const title = input.title.slice(0, 200);
-  const category = (input.category ?? "").slice(0, 100);
-  const imageCount = Math.max(0, Math.floor(input.imageCount) || 0);
-  const coverId = Math.max(0, Math.floor(input.coverId) || 0);
-  const updatedAt = new Date().toISOString();
-
-  const snapshot: InfoHash = {
-    title,
-    category,
-    image_count: imageCount,
-    updated_at: updatedAt,
-  };
-  // Never overwrite a good cover with 0 from a bad snapshot.
-  if (coverId > 0) {
-    snapshot.cover_id = coverId;
-  }
+  const snapshot = buildInfoSnapshot({
+    title: input.title,
+    category: input.category,
+    imageCount: input.imageCount,
+    coverId: input.coverId,
+  });
 
   try {
     const now = new Date();
     const p = redis.pipeline();
-    p.zincrby(PV_ZSET, 1, member);
+    p.zincrby(PV_ZSET, PV_WEIGHT, member);
     for (const w of ["day", "week", "month"] as const) {
       const key = windowKey(w, now);
-      p.zincrby(key, 1, member);
+      p.zincrby(key, PV_WEIGHT, member);
       p.expire(key, WINDOW_TTL_S[w]);
     }
     p.eval(MERGE_INFO_SCRIPT, [INFO_HASH], [member, JSON.stringify(snapshot)]);
@@ -116,6 +130,29 @@ export async function recordGalleryView(input: GalleryViewInput): Promise<void> 
   } catch (error) {
     console.error("[gallery-views] record failed:", error);
   }
+}
+
+function buildInfoSnapshot(input: {
+  title: string;
+  category: string | null | undefined;
+  imageCount: number | null | undefined;
+  coverId: number | null | undefined;
+}): InfoHash {
+  const title = input.title.slice(0, 200);
+  const category = (input.category ?? "").slice(0, 100);
+  const imageCount = Math.max(0, Math.floor(input.imageCount ?? 0) || 0);
+  const coverId = Math.max(0, Math.floor(input.coverId ?? 0) || 0);
+  const snapshot: InfoHash = {
+    title,
+    category,
+    image_count: imageCount,
+    updated_at: new Date().toISOString(),
+  };
+  // Never overwrite a good cover with 0 from a bad snapshot.
+  if (coverId > 0) {
+    snapshot.cover_id = coverId;
+  }
+  return snapshot;
 }
 
 type InfoHash = {
@@ -242,5 +279,284 @@ export async function getPopularGalleries(opts?: {
   } catch (error) {
     console.error("[gallery-views] getPopular failed:", error);
     return emptyPage();
+  }
+}
+
+export interface GalleryLikeSnapshot {
+  title?: string | null;
+  coverId?: number | null;
+  category?: string | null;
+  imageCount?: number | null;
+}
+
+export interface LikeRollbackEntry {
+  userId: number;
+  galleryId: number;
+  createdAt: string | Date;
+}
+
+const TIME_WINDOWS = ["day", "week", "month"] as const;
+
+function likesCacheKey(galleryId: number): string {
+  return `${LIKES_CACHE_PREFIX}${galleryId}`;
+}
+
+function likeWindowLockKey(userId: number, galleryId: number): string {
+  return `${LIKE_WINDOW_LOCK_PREFIX}${userId}:${galleryId}`;
+}
+
+async function readWindowLocks(
+  redis: NonNullable<ReturnType<typeof getRedis>>,
+  lockKey: string
+): Promise<Set<string>> {
+  try {
+    const raw = await redis.get(lockKey);
+    if (!raw) return new Set();
+    let parsed: unknown = raw;
+    if (typeof raw === "string") {
+      try {
+        parsed = JSON.parse(raw);
+      } catch {
+        parsed = raw.split(",").map((s) => s.trim()).filter(Boolean);
+      }
+    }
+    if (!Array.isArray(parsed)) return new Set();
+    return new Set(
+      parsed.filter((item): item is string => typeof item === "string" && item.length > 0)
+    );
+  } catch {
+    return new Set();
+  }
+}
+
+/**
+ * Read public gallery like count from Redis cache (`gallery:likes:{id}`),
+ * falling back to Postgres `user_likes` and caching for 300s on miss.
+ * Throws `AccountDbUnavailableError` when cache misses and DB is unavailable/errors.
+ */
+export async function getGalleryLikeCount(
+  db: DbClient | null,
+  galleryId: number
+): Promise<number> {
+  if (!Number.isSafeInteger(galleryId) || galleryId <= 0) {
+    return 0;
+  }
+
+  const redis = getRedis();
+  if (redis) {
+    try {
+      const cached = await redis.get(likesCacheKey(galleryId));
+      if (cached !== null && cached !== undefined) {
+        const count =
+          typeof cached === "number"
+            ? cached
+            : Number.parseInt(String(cached), 10);
+        if (Number.isFinite(count) && count >= 0) {
+          return Math.floor(count);
+        }
+      }
+    } catch (error) {
+      console.warn(
+        "[gallery-views] like count cache read failed:",
+        sanitizeDbErrorMessage(error)
+      );
+    }
+  }
+
+  if (!db) {
+    throw new AccountDbUnavailableError();
+  }
+
+  let rows: Record<string, unknown>[];
+  try {
+    rows = await db.query(
+      "SELECT COUNT(*)::int AS count FROM user_likes WHERE gallery_id = $1",
+      [galleryId]
+    );
+  } catch (error) {
+    throw new AccountDbUnavailableError(sanitizeDbErrorMessage(error));
+  }
+
+  const rawCount = Number(rows[0]?.count ?? 0);
+  const count =
+    Number.isFinite(rawCount) && rawCount > 0 ? Math.floor(rawCount) : 0;
+
+  if (redis) {
+    try {
+      await redis.set(likesCacheKey(galleryId), count, {
+        ex: GALLERY_LIKES_CACHE_TTL_S,
+      });
+    } catch (error) {
+      console.warn(
+        "[gallery-views] like count cache write failed:",
+        sanitizeDbErrorMessage(error)
+      );
+    }
+  }
+
+  return count;
+}
+
+/**
+ * Evict cached public like count for a gallery (fail-open).
+ */
+export async function invalidateGalleryLikeCount(
+  galleryId: number
+): Promise<void> {
+  if (!Number.isSafeInteger(galleryId) || galleryId <= 0) return;
+  const redis = getRedis();
+  if (!redis) return;
+  try {
+    await redis.del(likesCacheKey(galleryId));
+  } catch (error) {
+    console.warn(
+      "[gallery-views] like count cache invalidate failed:",
+      sanitizeDbErrorMessage(error)
+    );
+  }
+}
+
+/**
+ * Add `+5` Composite Popularity Score for an active Member Like,
+ * skipping any time windows currently locked against re-like farming,
+ * optionally refreshing `gallery:info`, and invalidating `gallery:likes:{id}`.
+ */
+export async function applyGalleryLikeScore(
+  userId: number,
+  galleryId: number,
+  infoSnapshot?: GalleryLikeSnapshot
+): Promise<void> {
+  if (!Number.isSafeInteger(userId) || userId <= 0) return;
+  if (!Number.isSafeInteger(galleryId) || galleryId <= 0) return;
+
+  const redis = getRedis();
+  if (!redis) return;
+
+  try {
+    const member = String(galleryId);
+    const now = new Date();
+    const lockedKeys = await readWindowLocks(
+      redis,
+      likeWindowLockKey(userId, galleryId)
+    );
+
+    const p = redis.pipeline();
+    p.zincrby(PV_ZSET, LIKE_WEIGHT, member);
+    for (const w of TIME_WINDOWS) {
+      const key = windowKey(w, now);
+      if (lockedKeys.has(key)) continue;
+      p.zincrby(key, LIKE_WEIGHT, member);
+      p.expire(key, WINDOW_TTL_S[w]);
+    }
+
+    const cleanTitle = (infoSnapshot?.title ?? "").trim();
+    const cleanCoverId = Math.max(
+      0,
+      Math.floor(infoSnapshot?.coverId ?? 0) || 0
+    );
+    if (cleanTitle || cleanCoverId > 0) {
+      const snapshot = buildInfoSnapshot({
+        title: cleanTitle || `Gallery #${galleryId}`,
+        category: infoSnapshot?.category,
+        imageCount: infoSnapshot?.imageCount,
+        coverId: cleanCoverId,
+      });
+      p.eval(MERGE_INFO_SCRIPT, [INFO_HASH], [member, JSON.stringify(snapshot)]);
+    }
+
+    p.del(likesCacheKey(galleryId));
+    await p.exec();
+  } catch (error) {
+    console.error(
+      "[gallery-views] apply like score failed:",
+      sanitizeDbErrorMessage(error)
+    );
+  }
+}
+
+/**
+ * Roll back `-5` Composite Popularity Score for one or more deleted likes
+ * (single unlike or batch account deletion), clamping scores >= 0 (`ZREM` at 0),
+ * aligning day/week/month decrements against `createdAt` (UTC+8), and recording
+ * anti-farming window locks for non-current windows when `recordWindowLock` is true.
+ */
+export async function rollbackGalleryLikeScores(
+  entries: readonly LikeRollbackEntry[],
+  options?: { recordWindowLock?: boolean }
+): Promise<void> {
+  if (entries.length === 0) return;
+  const redis = getRedis();
+  if (!redis) return;
+
+  const recordWindowLock = options?.recordWindowLock ?? true;
+  const now = new Date();
+  const currentKeys = {
+    day: windowKey("day", now),
+    week: windowKey("week", now),
+    month: windowKey("month", now),
+  };
+  const validCurrentKeys = new Set(Object.values(currentKeys));
+
+  try {
+    for (const entry of entries) {
+      if (
+        !Number.isSafeInteger(entry.userId) ||
+        entry.userId <= 0 ||
+        !Number.isSafeInteger(entry.galleryId) ||
+        entry.galleryId <= 0
+      ) {
+        continue;
+      }
+
+      const member = String(entry.galleryId);
+      const lockKey = likeWindowLockKey(entry.userId, entry.galleryId);
+      const lockedKeys = await readWindowLocks(redis, lockKey);
+      const createdDate =
+        entry.createdAt instanceof Date
+          ? entry.createdAt
+          : new Date(entry.createdAt);
+      const hasValidCreated = Number.isFinite(createdDate.getTime());
+
+      let addedLock = false;
+      const p = redis.pipeline();
+      p.eval(SAFE_ZINCRBY_FLOOR_SCRIPT, [PV_ZSET], [member, String(-LIKE_WEIGHT)]);
+
+      for (const w of TIME_WINDOWS) {
+        const currKey = currentKeys[w];
+        const isLocked = lockedKeys.has(currKey);
+        const sameWindow =
+          hasValidCreated && windowKey(w, createdDate) === currKey;
+
+        if (sameWindow && !isLocked) {
+          p.eval(
+            SAFE_ZINCRBY_FLOOR_SCRIPT,
+            [currKey],
+            [member, String(-LIKE_WEIGHT)]
+          );
+        } else if (recordWindowLock && !sameWindow && !isLocked) {
+          lockedKeys.add(currKey);
+          addedLock = true;
+        }
+      }
+
+      if (!recordWindowLock) {
+        p.del(lockKey);
+      } else if (addedLock) {
+        const boundedLocks = Array.from(lockedKeys).filter((k) =>
+          validCurrentKeys.has(k)
+        );
+        p.set(lockKey, JSON.stringify(boundedLocks), {
+          ex: WINDOW_TTL_S.month,
+        });
+      }
+
+      p.del(likesCacheKey(entry.galleryId));
+      await p.exec();
+    }
+  } catch (error) {
+    console.error(
+      "[gallery-views] rollback like score failed:",
+      sanitizeDbErrorMessage(error)
+    );
   }
 }

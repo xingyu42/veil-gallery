@@ -1,4 +1,5 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { DbClient } from "@/lib/db";
 
 const mocks = vi.hoisted(() => ({
   getRedis: vi.fn(),
@@ -19,9 +20,147 @@ function recordingRedis() {
   };
 }
 
+/**
+ * Stateful in-memory Redis mock supporting ZSETs, hashes, KV strings with TTLs,
+ * and evaluation of MERGE_INFO_SCRIPT / SAFE_ZINCRBY_FLOOR_SCRIPT.
+ */
+function statefulRedis() {
+  const zsets = new Map<string, Map<string, number>>();
+  const hashes = new Map<string, Map<string, string>>();
+  const kv = new Map<string, string>();
+  const ttls = new Map<string, number>();
+
+  function getZset(key: string): Map<string, number> {
+    let z = zsets.get(key);
+    if (!z) {
+      z = new Map();
+      zsets.set(key, z);
+    }
+    return z;
+  }
+
+  function execEval(script: string, keys: string[], args: string[]) {
+    if (script.includes("ZSCORE")) {
+      const key = keys[0]!;
+      const member = args[0]!;
+      const delta = Number(args[1]);
+      const z = zsets.get(key);
+      const cur = z?.get(member);
+      if (cur === undefined) return 0;
+      const next = cur + delta;
+      if (next <= 0) {
+        z!.delete(member);
+        return 0;
+      }
+      z!.set(member, next);
+      return 1;
+    }
+    if (script.includes("HGET")) {
+      const hashKey = keys[0]!;
+      const member = args[0]!;
+      const incoming = JSON.parse(args[1]!) as Record<string, unknown>;
+      let h = hashes.get(hashKey);
+      if (!h) {
+        h = new Map();
+        hashes.set(hashKey, h);
+      }
+      const prevRaw = h.get(member);
+      if (prevRaw) {
+        const prev = JSON.parse(prevRaw) as Record<string, unknown>;
+        if (incoming.cover_id == null && prev.cover_id != null) {
+          incoming.cover_id = prev.cover_id;
+        }
+      }
+      h.set(member, JSON.stringify(incoming));
+      return 1;
+    }
+    return 0;
+  }
+
+  const redis = {
+    zsets,
+    hashes,
+    kv,
+    ttls,
+    get: vi.fn(async (key: string) => {
+      const v = kv.get(key);
+      if (v === undefined) return null;
+      try {
+        return JSON.parse(v);
+      } catch {
+        return v;
+      }
+    }),
+    set: vi.fn(async (key: string, val: unknown, opts?: { ex?: number }) => {
+      kv.set(key, typeof val === "string" ? val : JSON.stringify(val));
+      if (opts?.ex) ttls.set(key, opts.ex);
+      return "OK";
+    }),
+    del: vi.fn(async (...keys: string[]) => {
+      let deleted = 0;
+      for (const k of keys) {
+        if (kv.delete(k)) deleted++;
+      }
+      return deleted;
+    }),
+    pipeline: vi.fn(() => {
+      const ops: Array<() => unknown> = [];
+      const p = {
+        zincrby(key: string, delta: number, member: string) {
+          ops.push(() => {
+            const z = getZset(key);
+            const next = (z.get(member) ?? 0) + delta;
+            z.set(member, next);
+            return next;
+          });
+          return p;
+        },
+        expire(key: string, ttl: number) {
+          ops.push(() => {
+            ttls.set(key, ttl);
+            return 1;
+          });
+          return p;
+        },
+        eval(script: string, keys: string[], args: string[]) {
+          ops.push(() => execEval(script, keys, args));
+          return p;
+        },
+        set(key: string, val: unknown, opts?: { ex?: number }) {
+          ops.push(() => {
+            kv.set(key, typeof val === "string" ? val : JSON.stringify(val));
+            if (opts?.ex) ttls.set(key, opts.ex);
+            return "OK";
+          });
+          return p;
+        },
+        del(...keys: string[]) {
+          ops.push(() => {
+            let deleted = 0;
+            for (const k of keys) {
+              if (kv.delete(k)) deleted++;
+            }
+            return deleted;
+          });
+          return p;
+        },
+        async exec() {
+          return ops.map((op) => op());
+        },
+      };
+      return p;
+    }),
+  };
+  return redis;
+}
+
 beforeEach(() => {
   vi.clearAllMocks();
   vi.resetModules();
+});
+
+afterEach(() => {
+  vi.useRealTimers();
 });
 
 describe("gallery info storage", () => {
@@ -109,5 +248,233 @@ describe("gallery info storage", () => {
     expect(hmget).toHaveBeenCalledWith("gallery:info", "10088", "10089");
     expect(redis.hgetall).not.toHaveBeenCalled();
     expect(page.items.map((item) => item.id)).toEqual([10088, 10089]);
+  });
+});
+
+describe("like counts & composite popularity score", () => {
+  it("caches gallery like counts for 300s (including zero) and serves hits with 0 DB queries", async () => {
+    const redis = statefulRedis();
+    mocks.getRedis.mockReturnValue(redis);
+    const db: DbClient = {
+      query: vi.fn().mockResolvedValue([{ count: 14 }]),
+    };
+    const { AccountDbUnavailableError } = await import("@/lib/auth-session");
+    const {
+      GALLERY_LIKES_CACHE_TTL_S,
+      getGalleryLikeCount,
+      invalidateGalleryLikeCount,
+    } = await import("@/lib/gallery-views");
+
+    expect(GALLERY_LIKES_CACHE_TTL_S).toBe(300);
+
+    // Miss -> DB query -> caches with ex=300
+    expect(await getGalleryLikeCount(db, 447)).toBe(14);
+    expect(db.query).toHaveBeenCalledTimes(1);
+    expect(redis.ttls.get("gallery:likes:447")).toBe(300);
+
+    // Hit -> 0 DB queries (even if db is null)
+    expect(await getGalleryLikeCount(null, 447)).toBe(14);
+    expect(db.query).toHaveBeenCalledTimes(1);
+
+    // Zero cache hit must NOT treat 0 as a miss
+    await redis.set("gallery:likes:448", 0, { ex: 300 });
+    expect(await getGalleryLikeCount(db, 448)).toBe(0);
+    expect(db.query).toHaveBeenCalledTimes(1);
+
+    // Invalidation clears cache key
+    await invalidateGalleryLikeCount(447);
+    expect(redis.kv.has("gallery:likes:447")).toBe(false);
+
+    // Miss + DB unavailable -> AccountDbUnavailableError
+    await expect(getGalleryLikeCount(null, 447)).rejects.toThrow(
+      AccountDbUnavailableError
+    );
+
+    const failingDb: DbClient = {
+      query: vi.fn().mockRejectedValue(new Error("connection lost")),
+    };
+    await expect(getGalleryLikeCount(failingDb, 447)).rejects.toThrow(
+      AccountDbUnavailableError
+    );
+  });
+
+  it("applies +5 composite popularity score across all/day/week/month boards and skips info hash without title/cover", async () => {
+    vi.useFakeTimers();
+    // 2026-12-06 10:00:00 UTC+8 (2026-W49)
+    vi.setSystemTime(new Date("2026-12-06T02:00:00.000Z"));
+
+    const redis = statefulRedis();
+    await redis.set("gallery:likes:447", 3, { ex: 300 });
+    mocks.getRedis.mockReturnValue(redis);
+
+    const {
+      LIKE_WEIGHT,
+      PV_WEIGHT,
+      applyGalleryLikeScore,
+      recordGalleryView,
+    } = await import("@/lib/gallery-views");
+
+    expect(PV_WEIGHT).toBe(1);
+    expect(LIKE_WEIGHT).toBe(5);
+
+    await recordGalleryView({
+      id: 447,
+      title: "Original Title",
+      coverId: 9001,
+      category: "Cat",
+      imageCount: 70,
+    });
+    await applyGalleryLikeScore(7, 447);
+
+    expect(redis.zsets.get("gallery:pv")?.get("447")).toBe(6);
+    expect(redis.zsets.get("gallery:pv:day:2026-12-06")?.get("447")).toBe(6);
+    expect(redis.zsets.get("gallery:pv:week:2026-W49")?.get("447")).toBe(6);
+    expect(redis.zsets.get("gallery:pv:month:2026-12")?.get("447")).toBe(6);
+    expect(redis.kv.has("gallery:likes:447")).toBe(false);
+
+    // Snapshot without title/cover must not overwrite gallery:info
+    await applyGalleryLikeScore(8, 447, { title: "   ", coverId: 0 });
+    expect(JSON.parse(redis.hashes.get("gallery:info")!.get("447")!)).toMatchObject({
+      title: "Original Title",
+      cover_id: 9001,
+    });
+
+    // Valid snapshot populates gallery:info for unviewed gallery
+    await applyGalleryLikeScore(8, 500, {
+      title: "New Gallery",
+      coverId: 5001,
+      category: "Art",
+      imageCount: 20,
+    });
+    expect(JSON.parse(redis.hashes.get("gallery:info")!.get("500")!)).toMatchObject({
+      title: "New Gallery",
+      cover_id: 5001,
+      category: "Art",
+      image_count: 20,
+    });
+  });
+
+  it("rolls back same-window scores safely with floor clamping and ZREM at zero", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-12-06T02:00:00.000Z")); // 2026-12-06 10:00 +08
+
+    const redis = statefulRedis();
+    mocks.getRedis.mockReturnValue(redis);
+
+    const {
+      SAFE_ZINCRBY_FLOOR_SCRIPT,
+      applyGalleryLikeScore,
+      recordGalleryView,
+      rollbackGalleryLikeScores,
+    } = await import("@/lib/gallery-views");
+
+    expect(SAFE_ZINCRBY_FLOOR_SCRIPT).toContain("ZSCORE");
+    expect(SAFE_ZINCRBY_FLOOR_SCRIPT).toContain("ZREM");
+    expect(SAFE_ZINCRBY_FLOOR_SCRIPT).toContain("ZADD");
+
+    // Gallery 447: 1 view (+1) + 1 like (+5) = 6 -> rollback -> 1
+    await recordGalleryView({
+      id: 447,
+      title: "T",
+      coverId: 1,
+      category: null,
+      imageCount: 10,
+    });
+    await applyGalleryLikeScore(7, 447);
+
+    // Gallery 448: only 1 like (+5) -> rollback -> 0 -> ZREM removed
+    await applyGalleryLikeScore(7, 448);
+
+    // Gallery 449: only 2 views (+2), no like -> rollback shouldn't go negative -> ZREM
+    await recordGalleryView({
+      id: 449,
+      title: "T2",
+      coverId: 2,
+      category: null,
+      imageCount: 10,
+    });
+    await recordGalleryView({
+      id: 449,
+      title: "T2",
+      coverId: 2,
+      category: null,
+      imageCount: 10,
+    });
+
+    await rollbackGalleryLikeScores([
+      { userId: 7, galleryId: 447, createdAt: "2026-12-06T01:00:00.000Z" },
+      { userId: 7, galleryId: 448, createdAt: new Date("2026-12-06T01:30:00.000Z") },
+      { userId: 7, galleryId: 449, createdAt: "2026-12-06T01:45:00.000Z" },
+    ]);
+
+    expect(redis.zsets.get("gallery:pv")?.get("447")).toBe(1);
+    expect(redis.zsets.get("gallery:pv:day:2026-12-06")?.get("447")).toBe(1);
+    expect(redis.zsets.get("gallery:pv")?.has("448")).toBe(false);
+    expect(redis.zsets.get("gallery:pv:day:2026-12-06")?.has("448")).toBe(false);
+    expect(redis.zsets.get("gallery:pv")?.has("449")).toBe(false);
+    // Same-day unlike writes NO window lock
+    expect(redis.kv.has("like:window_lock:7:447")).toBe(false);
+  });
+
+  it("prevents cross-day unlike+re-like farming while accurately restoring unlocked windows", async () => {
+    vi.useFakeTimers();
+    const redis = statefulRedis();
+    mocks.getRedis.mockReturnValue(redis);
+
+    const { applyGalleryLikeScore, rollbackGalleryLikeScores } = await import(
+      "@/lib/gallery-views"
+    );
+
+    // Day 1 (Saturday 2026-12-05 22:00 UTC+8, W49, Dec)
+    vi.setSystemTime(new Date("2026-12-05T14:00:00.000Z"));
+    await applyGalleryLikeScore(7, 447);
+    // Another member likes on Day 2 (Sunday 2026-12-06 09:00 UTC+8, still W49, Dec)
+    vi.setSystemTime(new Date("2026-12-06T01:00:00.000Z"));
+    await applyGalleryLikeScore(99, 447);
+
+    expect(redis.zsets.get("gallery:pv")?.get("447")).toBe(10);
+    expect(redis.zsets.get("gallery:pv:day:2026-12-06")?.get("447")).toBe(5);
+    expect(redis.zsets.get("gallery:pv:week:2026-W49")?.get("447")).toBe(10);
+    expect(redis.zsets.get("gallery:pv:month:2026-12")?.get("447")).toBe(10);
+
+    // Member 7 unlikes on Day 2 (2026-12-06) their Day 1 (2026-12-05) like
+    await rollbackGalleryLikeScores([
+      { userId: 7, galleryId: 447, createdAt: "2026-12-05T14:00:00.000Z" },
+    ]);
+
+    // All/week/month decremented; today's day board untouched (staying 5 from member 99)
+    expect(redis.zsets.get("gallery:pv")?.get("447")).toBe(5);
+    expect(redis.zsets.get("gallery:pv:day:2026-12-06")?.get("447")).toBe(5);
+    expect(redis.zsets.get("gallery:pv:week:2026-W49")?.get("447")).toBe(5);
+    expect(redis.zsets.get("gallery:pv:month:2026-12")?.get("447")).toBe(5);
+    expect(redis.ttls.get("like:window_lock:7:447")).toBe(62 * 86_400);
+
+    // Member 7 immediately re-likes on Day 2: all/week/month restored (+5), today's day skipped!
+    await applyGalleryLikeScore(7, 447);
+    expect(redis.zsets.get("gallery:pv")?.get("447")).toBe(10);
+    expect(redis.zsets.get("gallery:pv:day:2026-12-06")?.get("447")).toBe(5);
+    expect(redis.zsets.get("gallery:pv:week:2026-W49")?.get("447")).toBe(10);
+    expect(redis.zsets.get("gallery:pv:month:2026-12")?.get("447")).toBe(10);
+
+    // If Member 7 unlikes AGAIN on Day 2, locked day:2026-12-06 must NOT be subtracted from member 99's score!
+    await rollbackGalleryLikeScores([
+      { userId: 7, galleryId: 447, createdAt: "2026-12-06T01:05:00.000Z" },
+    ]);
+    expect(redis.zsets.get("gallery:pv:day:2026-12-06")?.get("447")).toBe(5);
+    expect(redis.zsets.get("gallery:pv:week:2026-W49")?.get("447")).toBe(5);
+
+    // Next day (Monday 2026-12-07 09:00 UTC+8, W50): new day/week keys are NOT locked
+    vi.setSystemTime(new Date("2026-12-07T01:00:00.000Z"));
+    await applyGalleryLikeScore(7, 447);
+    expect(redis.zsets.get("gallery:pv:day:2026-12-07")?.get("447")).toBe(5);
+    expect(redis.zsets.get("gallery:pv:week:2026-W50")?.get("447")).toBe(5);
+
+    // Account deletion batch rollback (`recordWindowLock: false`) cleans lock and decrements scores
+    await rollbackGalleryLikeScores(
+      [{ userId: 7, galleryId: 447, createdAt: "2026-12-07T01:00:00.000Z" }],
+      { recordWindowLock: false }
+    );
+    expect(redis.zsets.get("gallery:pv:day:2026-12-07")?.has("447")).toBe(false);
+    expect(redis.kv.has("like:window_lock:7:447")).toBe(false);
   });
 });
