@@ -84,8 +84,13 @@ export default function GalleryCard({
   });
   const [hovering, setHovering] = useState(false);
   const [activeFrameIdx, setActiveFrameIdx] = useState(0);
+  const [coverFailed, setCoverFailed] = useState(false);
   const hoverTimerRef = useRef<number | null>(null);
   const fetchingRef = useRef(false);
+
+  useEffect(() => {
+    setCoverFailed(false);
+  }, [coverId]);
 
   useEffect(() => {
     return () => {
@@ -97,6 +102,7 @@ export default function GalleryCard({
 
   const handleCoverLoad = useCallback(
     (naturalWidth?: number, naturalHeight?: number) => {
+      setCoverFailed(false);
       if (
         explicitRatio !== null ||
         typeof naturalWidth !== "number" ||
@@ -117,6 +123,7 @@ export default function GalleryCard({
   );
 
   const ensurePreviewFrames = async () => {
+    if (coverFailed) return;
     const cached = previewFrameCache.get(gallery.id);
     if (cached && cached.length > 0) {
       setFrames(cached);
@@ -157,8 +164,8 @@ export default function GalleryCard({
     }
   };
 
-  const handlePointerEnter = (e: React.PointerEvent<HTMLDivElement>) => {
-    if (e.pointerType !== "mouse") return;
+  const handlePointerEnter = (e: React.PointerEvent<HTMLElement>) => {
+    if (e.pointerType !== "mouse" || coverFailed) return;
     setHovering(true);
     if (hoverTimerRef.current !== null) {
       window.clearTimeout(hoverTimerRef.current);
@@ -177,8 +184,8 @@ export default function GalleryCard({
     }
   };
 
-  const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
-    if (e.pointerType !== "mouse" || frames.length <= 1) return;
+  const handlePointerMove = (e: React.PointerEvent<HTMLElement>) => {
+    if (e.pointerType !== "mouse" || coverFailed || frames.length <= 1) return;
     const rect = e.currentTarget.getBoundingClientRect();
     if (rect.width <= 0) return;
     const progress = Math.min(
@@ -192,7 +199,7 @@ export default function GalleryCard({
   };
 
   const activeFrameId = frames[activeFrameIdx] ?? coverId;
-  const showScrubOverlay = hovering && frames.length > 1;
+  const showScrubOverlay = hovering && !coverFailed && frames.length > 1;
   const brandIssueLabel = [parsed.brand, parsed.issue].filter(Boolean).join(" ");
 
   return (
@@ -202,99 +209,125 @@ export default function GalleryCard({
       onPointerLeave={handlePointerLeave}
       onPointerMove={handlePointerMove}
     >
-      <Link
-        href={href}
-        target="_blank"
-        rel="noopener noreferrer"
-        prefetch={false}
-        className="block focus-visible:rounded-xl"
+      <div
+        style={{ aspectRatio: String(ratio) }}
+        className="relative w-full overflow-hidden rounded-xl bg-placeholder"
       >
-        <div
-          style={{ aspectRatio: String(ratio) }}
-          className="relative w-full overflow-hidden rounded-xl bg-placeholder"
+        {coverId ? (
+          <RemoteImage
+            id={coverId}
+            alt={title}
+            priority={priority}
+            onLoad={handleCoverLoad}
+            onError={() => {
+              setCoverFailed(true);
+              setHovering(false);
+            }}
+            className="h-full w-full object-cover transition-opacity duration-150 ease-[var(--ease-out)]"
+            placeholderClassName="h-full w-full animate-pulse bg-placeholder"
+            fallback={<CoverPlaceholder label="图片暂不可用" />}
+          />
+        ) : (
+          <CoverPlaceholder label="暂无封面" />
+        )}
+
+        {showScrubOverlay && activeFrameId && activeFrameId !== coverId && (
+          // eslint-disable-next-line @next/next/no-img-element
+          <img
+            src={imageUrl(activeFrameId)}
+            alt=""
+            aria-hidden="true"
+            decoding="async"
+            referrerPolicy="no-referrer"
+            className="pointer-events-none absolute inset-0 z-[4] h-full w-full object-cover"
+          />
+        )}
+
+        {showScrubOverlay && (
+          <div
+            aria-hidden="true"
+            className="pointer-events-none absolute inset-x-2.5 top-2 z-10 flex gap-1"
+          >
+            {frames.map((frameId, idx) => (
+              <span
+                key={frameId}
+                className={`h-0.5 flex-1 rounded-full transition-colors duration-150 ${
+                  idx === activeFrameIdx ? "bg-white" : "bg-white/35"
+                }`}
+              />
+            ))}
+          </div>
+        )}
+
+        {showScrubOverlay && (
+          <span className="keep-white pointer-events-none absolute left-2.5 top-4 z-10 rounded-md bg-black/65 px-1.5 py-0.5 text-[11px] font-medium tabular-nums backdrop-blur-sm">
+            {activeFrameIdx + 1} / {gallery.image_count}P
+          </span>
+        )}
+
+        {brandIssueLabel && !coverFailed && (
+          <span className="keep-white pointer-events-none absolute bottom-2.5 left-2.5 z-10 hidden max-w-[calc(100%-20px)] truncate rounded-md bg-black/65 px-2 py-0.5 text-[11px] opacity-0 backdrop-blur-sm transition-opacity duration-150 ease-[var(--ease-out)] group-hover:opacity-100 group-focus-within:opacity-100 md:block [@media(hover:none)]:hidden">
+            {brandIssueLabel}
+          </span>
+        )}
+
+        <button
+          type="button"
+          onClick={() => toggleSaved(gallery)}
+          aria-label={saved ? `取消收藏 ${parsed.primaryTitle}` : `收藏 ${parsed.primaryTitle}`}
+          aria-pressed={saved}
+          title={saved ? "取消收藏" : "收藏图集"}
+          className={`absolute right-2.5 top-3 z-20 hidden h-8 w-8 items-center justify-center rounded-full backdrop-blur-sm transition-opacity duration-150 ease-[var(--ease-out)] active:scale-95 md:flex [@media(hover:none)]:hidden ${
+            saved
+              ? "bg-black/65 text-saved opacity-100"
+              : "bg-black/55 text-white opacity-0 hover:bg-black/75 focus-visible:opacity-100 group-hover:opacity-100 group-focus-within:opacity-100"
+          }`}
         >
-          {coverId ? (
-            <RemoteImage
-              id={coverId}
-              alt={title}
-              priority={priority}
-              onLoad={handleCoverLoad}
-              className="h-full w-full object-cover transition-opacity duration-150 ease-[var(--ease-out)]"
-              placeholderClassName="h-full w-full animate-pulse bg-placeholder"
-              fallback={<CoverPlaceholder label="图片暂不可用" />}
-            />
-          ) : (
-            <CoverPlaceholder label="暂无封面" />
-          )}
+          <Bookmark
+            className={`h-3.5 w-3.5 ${saved ? "fill-saved text-saved" : "text-white"}`}
+            strokeWidth={2}
+          />
+        </button>
+      </div>
 
-          {showScrubOverlay && activeFrameId && activeFrameId !== coverId && (
-            // eslint-disable-next-line @next/next/no-img-element
-            <img
-              src={imageUrl(activeFrameId)}
-              alt=""
-              aria-hidden="true"
-              decoding="async"
-              referrerPolicy="no-referrer"
-              className="pointer-events-none absolute inset-0 h-full w-full object-cover"
-            />
-          )}
-
-          {showScrubOverlay && (
-            <div
-              aria-hidden="true"
-              className="pointer-events-none absolute inset-x-2.5 top-2 z-10 flex gap-1"
-            >
-              {frames.map((frameId, idx) => (
-                <span
-                  key={frameId}
-                  className={`h-0.5 flex-1 rounded-full transition-colors duration-150 ${
-                    idx === activeFrameIdx ? "bg-white" : "bg-white/35"
-                  }`}
-                />
-              ))}
-            </div>
-          )}
-
-          {showScrubOverlay && (
-            <span className="keep-white pointer-events-none absolute left-2.5 top-4 z-10 rounded-md bg-black/65 px-1.5 py-0.5 text-[11px] font-medium tabular-nums backdrop-blur-sm">
-              {activeFrameIdx + 1} / {gallery.image_count}P
-            </span>
-          )}
-
-          {brandIssueLabel && (
-            <span className="keep-white pointer-events-none absolute bottom-2.5 left-2.5 z-10 max-w-[calc(100%-20px)] truncate rounded-md bg-black/65 px-2 py-0.5 text-[11px] opacity-0 backdrop-blur-sm transition-opacity duration-150 ease-[var(--ease-out)] group-hover:opacity-100 group-focus-within:opacity-100">
-              {brandIssueLabel}
-            </span>
-          )}
-        </div>
-
-        <div className="mt-1.5 flex items-baseline justify-between gap-2 px-0.5">
-          <h3 className="min-w-0 truncate text-[13px] leading-snug text-foreground/90 transition-colors duration-150 group-hover:text-foreground">
+      <div className="mt-1.5 flex items-center justify-between gap-1.5 px-0.5">
+        <Link
+          href={href}
+          target="_blank"
+          rel="noopener noreferrer"
+          prefetch={false}
+          className="min-w-0 flex-1 focus-visible:outline-none after:absolute after:inset-0 after:z-[1] after:rounded-xl focus-visible:after:outline-2 focus-visible:after:outline-foreground focus-visible:after:outline-offset-2"
+        >
+          <h3 className="truncate text-[13px] leading-snug text-foreground/90 transition-colors duration-150 group-hover:text-foreground">
             {parsed.primaryTitle}
           </h3>
-          <span className="shrink-0 text-[11px] tabular-nums text-subtle">
+        </Link>
+        <div className="flex shrink-0 items-center gap-1">
+          <span className="text-[11px] tabular-nums text-subtle">
             {gallery.image_count}P
           </span>
+          <button
+            type="button"
+            onClick={() => toggleSaved(gallery)}
+            aria-label={saved ? `取消收藏 ${parsed.primaryTitle}` : `收藏 ${parsed.primaryTitle}`}
+            aria-pressed={saved}
+            title={saved ? "取消收藏" : "收藏图集"}
+            className="relative z-20 -my-1 -mr-1.5 flex h-8 w-8 items-center justify-center rounded-full text-subtle transition-colors duration-150 ease-[var(--ease-out)] hover:text-foreground active:scale-95 md:hidden [@media(hover:none)]:flex"
+          >
+            <Bookmark
+              className={`h-3.5 w-3.5 ${saved ? "fill-saved text-saved" : "text-muted"}`}
+              strokeWidth={1.9}
+              aria-hidden="true"
+            />
+          </button>
         </div>
-      </Link>
+      </div>
 
-      <button
-        type="button"
-        onClick={() => toggleSaved(gallery)}
-        aria-label={saved ? `取消收藏 ${parsed.primaryTitle}` : `收藏 ${parsed.primaryTitle}`}
-        aria-pressed={saved}
-        title={saved ? "取消收藏" : "收藏图集"}
-        className={`absolute right-2.5 top-3 z-20 flex h-8 w-8 items-center justify-center rounded-full backdrop-blur-sm transition-opacity duration-150 ease-[var(--ease-out)] active:scale-95 ${
-          saved
-            ? "bg-black/65 text-saved opacity-100"
-            : "bg-black/55 text-white opacity-0 hover:bg-black/75 focus-visible:opacity-100 group-hover:opacity-100 group-focus-within:opacity-100 max-md:opacity-85 [@media(hover:none)]:opacity-85"
-        }`}
-      >
-        <Bookmark
-          className={`h-3.5 w-3.5 ${saved ? "fill-saved text-saved" : "text-white"}`}
-          strokeWidth={2}
-        />
-      </button>
+      {brandIssueLabel && (
+        <p className="mt-0.5 truncate px-0.5 text-[11px] leading-tight text-subtle md:hidden [@media(hover:none)]:block">
+          {brandIssueLabel}
+        </p>
+      )}
     </article>
   );
 }

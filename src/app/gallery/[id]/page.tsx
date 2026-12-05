@@ -1,3 +1,4 @@
+import { cache } from "react";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { ChevronLeft } from "lucide-react";
@@ -18,6 +19,8 @@ import type { Metadata } from "next";
 import { describeUpstreamError, getErrorMessage } from "@/lib/upstream-error";
 
 export const revalidate = 3600;
+
+const getCachedGallery = cache((id: string) => getGallery(id));
 
 interface Props {
   params: Promise<{ id: string }>;
@@ -40,7 +43,7 @@ function getUniqueModels(gallery: GalleryDetail): string[] {
 export async function generateMetadata({ params }: Props): Promise<Metadata> {
   const { id } = await params;
   try {
-    const gallery = await getGallery(id);
+    const gallery = await getCachedGallery(id);
     return {
       title: gallery.title || `图集 #${id}`,
       description: `${gallery.category ? `${gallery.category} ` : ""}${gallery.image_count} 张图片`,
@@ -56,7 +59,7 @@ export default async function GalleryPage({ params }: Props) {
   let error: string | null = null;
 
   try {
-    gallery = await getGallery(id);
+    gallery = await getCachedGallery(id);
   } catch (caught) {
     const message = getErrorMessage(caught, "加载失败");
     if (message.includes("404")) notFound();

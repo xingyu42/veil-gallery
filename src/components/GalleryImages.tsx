@@ -108,22 +108,25 @@ export default function GalleryImages({ gallery }: Props) {
         ratio: aspectRatio(image.width, image.height),
         render: ({ image: img, index: idx }) => {
           return (
-            <button
-              type="button"
-              onClick={() => setActiveIndex(idx)}
-              className="group relative h-full w-full cursor-zoom-in overflow-hidden rounded-lg bg-placeholder text-left"
-              aria-label={`放大查看 ${gallery.title} 第 ${img.sort_order} 张`}
-            >
-              <RemoteImage
-                id={img.id}
-                alt={`${gallery.title} #${img.sort_order}`}
-                className="h-full w-full object-cover transition-opacity duration-150 ease-[var(--ease-out)] group-hover:opacity-95"
-                priority={idx < PRIORITY_IMAGE_COUNT}
+            <div className="group relative h-full w-full overflow-hidden rounded-lg bg-placeholder">
+              <button
+                type="button"
+                onClick={() => setActiveIndex(idx)}
+                className="absolute inset-0 z-0 cursor-zoom-in focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-foreground"
+                aria-label={`放大查看 ${gallery.title} 第 ${img.sort_order} 张`}
               />
-              <span className="keep-white pointer-events-none absolute left-2 top-2 rounded-md bg-black/60 px-1.5 py-0.5 text-[11px] tabular-nums opacity-0 backdrop-blur-sm transition-opacity duration-150 ease-[var(--ease-out)] group-hover:opacity-100">
+              <div className="pointer-events-none relative h-full w-full">
+                <RemoteImage
+                  id={img.id}
+                  alt={`${gallery.title} #${img.sort_order}`}
+                  className="h-full w-full object-cover transition-opacity duration-150 ease-[var(--ease-out)] group-hover:opacity-95"
+                  priority={idx < PRIORITY_IMAGE_COUNT}
+                />
+              </div>
+              <span className="keep-white pointer-events-none absolute left-2 top-2 z-10 rounded-md bg-black/60 px-1.5 py-0.5 text-[11px] tabular-nums opacity-0 backdrop-blur-sm transition-opacity duration-150 ease-[var(--ease-out)] group-hover:opacity-100">
                 {img.sort_order} / {total}
               </span>
-            </button>
+            </div>
           );
         },
       })),

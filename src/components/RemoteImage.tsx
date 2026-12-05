@@ -136,8 +136,8 @@ export default function RemoteImage({
       <div
         className={
           fill
-            ? "absolute inset-0 z-[1] flex flex-col items-center justify-center gap-3 bg-placeholder"
-            : "relative flex min-h-[120px] min-w-[120px] flex-col items-center justify-center gap-3 bg-placeholder"
+            ? "pointer-events-none absolute inset-0 z-[3] flex flex-col items-center justify-center gap-3 bg-placeholder"
+            : "pointer-events-none relative flex min-h-[120px] min-w-[120px] flex-col items-center justify-center gap-3 bg-placeholder"
         }
       >
         <div className="flex flex-col items-center gap-3 px-3">
@@ -153,7 +153,7 @@ export default function RemoteImage({
               e.stopPropagation();
               retry();
             }}
-            className="inline-flex items-center gap-1.5 rounded-full bg-card px-3 py-1.5 text-xs text-muted ring-1 ring-border transition hover:bg-accent/20 hover:text-accent hover:ring-accent/40 focus:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+            className="pointer-events-auto relative z-10 inline-flex items-center gap-1.5 rounded-full bg-card px-3 py-1.5 text-xs text-muted ring-1 ring-border transition hover:bg-accent/20 hover:text-accent hover:ring-accent/40 focus:outline-none focus-visible:ring-2 focus-visible:ring-accent"
             aria-label="重新加载图片"
             title="重试"
           >

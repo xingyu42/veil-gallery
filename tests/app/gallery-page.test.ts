@@ -45,7 +45,7 @@ vi.mock("@/lib/db", async () => {
   return { getDb: resolved.getDb };
 });
 
-import GalleryPage from "@/app/gallery/[id]/page";
+import GalleryPage, { generateMetadata } from "@/app/gallery/[id]/page";
 
 function makeGallery(overrides: Partial<GalleryDetail> = {}): GalleryDetail {
   return {
@@ -166,5 +166,14 @@ describe("GalleryPage (/gallery/[id])", () => {
     expect(queries).toHaveLength(1);
     expect(queries[0]!.sql).toMatch(/^UPDATE\s+galleries/i);
     expect(queries[0]!.sql).toMatch(/WHERE\s+id\s*=\s*\$1\s+AND\s+uploaded_images\s*>\s*0\s+AND\s+cover_image_id\s+IS\s+NOT\s+NULL/i);
+  });
+
+  it("generates metadata cleanly alongside GalleryPage", async () => {
+    m.getGallery.mockResolvedValue(makeGallery());
+    const meta = await generateMetadata({ params: Promise.resolve({ id: "447" }) });
+    expect(meta).toEqual({
+      title: "[XingYan星颜社] Vol.447 Coser@星之迟迟Hoshilily (70P – 1V)",
+      description: "XingYan星颜社 70 张图片",
+    });
   });
 });

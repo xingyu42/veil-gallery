@@ -159,10 +159,12 @@ export default function HomeFeed({
   const syncUrl = useCallback((nextPath: string) => {
     if (typeof window === "undefined") return;
     if (window.location.pathname + window.location.search === nextPath) return;
-    window.history.replaceState(null, "", nextPath);
+    window.history.pushState(null, "", nextPath);
   }, []);
 
   const selectLatest = () => {
+    abortRef.current?.abort();
+    setLoadingCategory(false);
     setActiveTab("feed");
     setActiveCategory(null);
     setCategoriesExpanded(false);
@@ -183,10 +185,51 @@ export default function HomeFeed({
   };
 
   const selectSaved = () => {
+    abortRef.current?.abort();
+    setLoadingCategory(false);
     setActiveTab("saved");
     setCategoriesExpanded(false);
     syncUrl("/?tab=saved");
   };
+
+  useEffect(() => {
+    const handlePopState = () => {
+      if (typeof window === "undefined" || window.location.pathname !== "/") {
+        return;
+      }
+      const params = new URLSearchParams(window.location.search);
+      const nextTab = params.get("tab") === "saved" ? "saved" : "feed";
+      const nextCategory = params.get("category")?.trim() || null;
+      setCategoriesExpanded(false);
+
+      if (nextTab === "saved") {
+        abortRef.current?.abort();
+        setLoadingCategory(false);
+        setActiveTab("saved");
+        return;
+      }
+
+      if (nextCategory) {
+        setActiveTab("feed");
+        setActiveCategory(nextCategory);
+        setCategoryPage(null);
+        void loadFeed(nextCategory);
+        return;
+      }
+
+      abortRef.current?.abort();
+      setLoadingCategory(false);
+      setActiveTab("feed");
+      setActiveCategory(null);
+      setCategoryError(null);
+      if (!retryPage) {
+        void loadFeed(null);
+      }
+    };
+
+    window.addEventListener("popstate", handlePopState);
+    return () => window.removeEventListener("popstate", handlePopState);
+  }, [loadFeed, retryPage]);
 
   const hasMoreCategories = categories.length > INITIAL_VISIBLE_CATEGORIES;
   const baseCategories = categories.slice(0, INITIAL_VISIBLE_CATEGORIES);

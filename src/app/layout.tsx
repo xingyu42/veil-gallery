@@ -60,6 +60,12 @@ export default function RootLayout({
       suppressHydrationWarning
     >
       <head>
+        <style
+          dangerouslySetInnerHTML={{
+            __html:
+              "html{background:#0f0f10;color-scheme:dark}html.light{background:#ffffff;color-scheme:light}",
+          }}
+        />
         <script dangerouslySetInnerHTML={{ __html: themeInitScript }} />
       </head>
       <body className="flex min-h-full flex-col bg-background text-foreground">
