@@ -1,6 +1,7 @@
 "use client";
 
 import {
+  Fragment,
   useCallback,
   useEffect,
   useLayoutEffect,
@@ -31,26 +32,30 @@ import {
 } from "lucide-react";
 import "yet-another-react-lightbox/styles.css";
 
-import RemoteImage from "./RemoteImage";
 import { imageUrl } from "@/lib/api";
 import { parseGalleryTitle } from "@/lib/gallery-title";
+import { cleanDisplayTags } from "@/lib/search-tag-utils";
 import type { GalleryImage, ImageMeta } from "@/lib/types";
 
 const THUMB_HEIGHT_PX = 48;
 const THUMB_DEFAULT_WIDTH_PX = 36;
 const THUMB_GAP_PX = 8;
 const STRIP_DRAG_THRESHOLD_PX = 5;
+const SHEET_DISMISS_THRESHOLD_PX = 48;
 
 interface Props {
   images: GalleryImage[];
   index: number | null;
   total: number;
   title: string;
+  galleryId?: number;
+  seriesNumber?: string | null;
   canLoadMore?: boolean;
   loadingMore?: boolean;
+  loadMoreError?: string | null;
   onClose: () => void;
   onIndexChange: (index: number) => void;
-  onRequestMore?: () => void | Promise<void>;
+  onRequestMore?: () => void | Promise<unknown>;
 }
 
 function useYarlPortalHost(open: boolean): Element | null {
@@ -108,6 +113,37 @@ function thumbWidthForImage(img: GalleryImage): number {
     return Math.round(THUMB_HEIGHT_PX * ratio);
   }
   return THUMB_DEFAULT_WIDTH_PX;
+}
+
+function formatReleaseDate(raw?: string | null): string | null {
+  const trimmed = raw?.trim();
+  if (!trimmed) return null;
+  const datePrefix = trimmed.match(/^(\d{4}-\d{2}-\d{2})/)?.[1];
+  if (datePrefix) return datePrefix;
+  const parsed = Date.parse(trimmed);
+  if (!Number.isFinite(parsed)) return null;
+  return new Date(parsed).toISOString().slice(0, 10);
+}
+
+function collectUniqueModels(meta: ImageMeta | null): string[] {
+  if (!meta) return [];
+  const seen = new Set<string>();
+  const models: string[] = [];
+  const candidates = [
+    meta.model_name_cn,
+    meta.model_name,
+    meta.gallery?.model_name_cn,
+    meta.gallery?.model_name,
+  ];
+  for (const raw of candidates) {
+    const trimmed = raw?.trim();
+    if (!trimmed) continue;
+    const key = trimmed.normalize("NFKC").toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    models.push(trimmed);
+  }
+  return models;
 }
 
 function FilmstripThumb({
@@ -203,8 +239,11 @@ export default function AppLightbox({
   index,
   total,
   title,
+  galleryId,
+  seriesNumber,
   canLoadMore = false,
   loadingMore = false,
+  loadMoreError = null,
   onClose,
   onIndexChange,
   onRequestMore,
@@ -222,12 +261,23 @@ export default function AppLightbox({
   const [meta, setMeta] = useState<ImageMeta | null>(null);
   const [metaLoading, setMetaLoading] = useState(false);
   const [metaError, setMetaError] = useState<string | null>(null);
+  const [metaRetryGen, setMetaRetryGen] = useState(0);
   const [stripCanScroll, setStripCanScroll] = useState(false);
   const [isStripDragging, setIsStripDragging] = useState(false);
+  const [sheetDragY, setSheetDragY] = useState(0);
 
   const controllerRef = useRef<ControllerRef | null>(null);
   const zoomRef = useRef<ZoomRef | null>(null);
   const stripRef = useRef<HTMLDivElement | null>(null);
+  const pendingAdvanceAfterLoadRef = useRef(false);
+  const prevImagesLenRef = useRef(images.length);
+  const sheetDragRef = useRef<{
+    pointerId: number | null;
+    startY: number;
+  }>({
+    pointerId: null,
+    startY: 0,
+  });
   const stripDragRef = useRef<{
     pointerId: number | null;
     startX: number;
@@ -262,7 +312,10 @@ export default function AppLightbox({
   const activePos = currentIndex + 1;
   const portalHost = useYarlPortalHost(open);
 
-  const parsedTitle = useMemo(() => parseGalleryTitle(title), [title]);
+  const parsedTitle = useMemo(
+    () => parseGalleryTitle(title, seriesNumber),
+    [title, seriesNumber]
+  );
   const brandIssueLabel = useMemo(
     () => [parsedTitle.brand, parsedTitle.issue].filter(Boolean).join(" "),
     [parsedTitle.brand, parsedTitle.issue]
@@ -344,10 +397,21 @@ export default function AppLightbox({
     if (!open) {
       setMetaOpen(false);
       setMeta(null);
+      setMetaLoading(false);
       setMetaError(null);
       setZoomLevel(1);
+      setSheetDragY(0);
+      sheetDragRef.current.pointerId = null;
+      pendingAdvanceAfterLoadRef.current = false;
     }
   }, [open]);
+
+  useEffect(() => {
+    if (!metaOpen || isDesktop) {
+      setSheetDragY(0);
+      sheetDragRef.current.pointerId = null;
+    }
+  }, [metaOpen, isDesktop]);
 
   useLayoutEffect(() => {
     if (!open) return;
@@ -376,7 +440,6 @@ export default function AppLightbox({
   }, [open]);
 
   useEffect(() => {
-    setMeta(null);
     setMetaError(null);
     setZoomLevel(1);
   }, [current?.id]);
@@ -446,37 +509,68 @@ export default function AppLightbox({
   }, [open, stripOpen, portalHost, currentIndex, cancelStripMomentum]);
 
   useEffect(() => {
-    if (!current || !metaOpen) return;
+    if (!current || !metaOpen) {
+      setMetaLoading(false);
+      return;
+    }
     let cancelled = false;
+    const imageId = current.id;
     setMetaLoading(true);
     setMetaError(null);
 
-    fetch(`/api/image/${current.id}/meta`, {
-      signal: AbortSignal.timeout(12_000),
-    })
-      .then(async (res) => {
-        const body = await res.json().catch(() => ({}));
-        if (!res.ok) throw new Error(body.error || `HTTP ${res.status}`);
-        if (!cancelled) setMeta(body as ImageMeta);
+    const timer = window.setTimeout(() => {
+      fetch(`/api/image/${imageId}/meta`, {
+        signal: AbortSignal.timeout(12_000),
       })
-      .catch((e) => {
-        if (!cancelled) {
-          setMetaError(e instanceof Error ? e.message : "元数据加载失败");
-        }
-      })
-      .finally(() => {
-        if (!cancelled) setMetaLoading(false);
-      });
+        .then(async (res) => {
+          const body = await res.json().catch(() => ({}));
+          if (!res.ok) throw new Error(body.error || `HTTP ${res.status}`);
+          if (!cancelled) setMeta(body as ImageMeta);
+        })
+        .catch((e) => {
+          if (!cancelled) {
+            setMetaError(e instanceof Error ? e.message : "元数据加载失败");
+          }
+        })
+        .finally(() => {
+          if (!cancelled) setMetaLoading(false);
+        });
+    }, 150);
 
     return () => {
       cancelled = true;
+      window.clearTimeout(timer);
     };
-  }, [current, metaOpen]);
+  }, [current, metaOpen, metaRetryGen]);
+
+  useEffect(() => {
+    if (
+      open &&
+      pendingAdvanceAfterLoadRef.current &&
+      images.length > prevImagesLenRef.current &&
+      currentIndex < images.length - 1
+    ) {
+      pendingAdvanceAfterLoadRef.current = false;
+      onIndexChange(currentIndex + 1);
+    }
+    prevImagesLenRef.current = images.length;
+  }, [open, images.length, currentIndex, onIndexChange]);
+
+  useEffect(() => {
+    if (
+      !open ||
+      currentIndex < images.length - 1 ||
+      (Boolean(loadMoreError) && !loadingMore)
+    ) {
+      pendingAdvanceAfterLoadRef.current = false;
+    }
+  }, [open, currentIndex, images.length, loadMoreError, loadingMore]);
 
   const advanceNext = useCallback(() => {
     if (currentIndex < images.length - 1) {
       controllerRef.current?.next();
     } else if (canLoadMore && !loadingMore && onRequestMore) {
+      pendingAdvanceAfterLoadRef.current = true;
       void onRequestMore();
     }
   }, [currentIndex, images.length, canLoadMore, loadingMore, onRequestMore]);
@@ -488,6 +582,19 @@ export default function AppLightbox({
       onClose();
     }
   }, [onClose]);
+
+  const isZoomed = zoomLevel > 1.05;
+
+  useEffect(() => {
+    if (!open || !isZoomed) return;
+    const activeEl = document.activeElement;
+    if (
+      activeEl instanceof HTMLElement &&
+      activeEl.closest("[data-lightbox-nav]")
+    ) {
+      controllerRef.current?.focus();
+    }
+  }, [open, isZoomed]);
 
   useEffect(() => {
     if (!open) return;
@@ -508,25 +615,30 @@ export default function AppLightbox({
 
       switch (event.key) {
         case "ArrowLeft":
-        case "a":
-        case "A":
-          if (event.key !== "ArrowLeft" || !insideContainer) {
+          if (!isZoomed && !insideContainer) {
             event.preventDefault();
             controllerRef.current?.prev();
           }
           break;
+        case "a":
+        case "A":
+          event.preventDefault();
+          controllerRef.current?.prev();
+          break;
         case "ArrowRight":
-        case "d":
-        case "D":
           // Handle batch edge even inside container where YARL finite mode disables ArrowRight.
           if (
-            event.key !== "ArrowRight" ||
-            !insideContainer ||
-            currentIndex >= images.length - 1
+            !isZoomed &&
+            (!insideContainer || currentIndex >= images.length - 1)
           ) {
             event.preventDefault();
             advanceNext();
           }
+          break;
+        case "d":
+        case "D":
+          event.preventDefault();
+          advanceNext();
           break;
         case "Escape":
           if (metaOpen) {
@@ -551,14 +663,17 @@ export default function AppLightbox({
         case "+":
         case "=":
           event.preventDefault();
+          event.stopPropagation();
           zoomRef.current?.zoomIn();
           break;
         case "-":
           event.preventDefault();
+          event.stopPropagation();
           zoomRef.current?.zoomOut();
           break;
         case "0":
           event.preventDefault();
+          event.stopPropagation();
           zoomRef.current?.changeZoom(1);
           break;
         default:
@@ -567,7 +682,15 @@ export default function AppLightbox({
     };
     window.addEventListener("keydown", handleKey, true);
     return () => window.removeEventListener("keydown", handleKey, true);
-  }, [open, metaOpen, currentIndex, images.length, advanceNext, requestClose]);
+  }, [
+    open,
+    metaOpen,
+    isZoomed,
+    currentIndex,
+    images.length,
+    advanceNext,
+    requestClose,
+  ]);
 
   const handleView = useCallback(
     ({ index: newIndex }: { index: number }) => {
@@ -779,12 +902,12 @@ export default function AppLightbox({
 
   const handleJumpTo = useCallback(
     (targetIdx: number, event: ReactMouseEvent<HTMLButtonElement>) => {
-      if (event.detail > 0) {
-        event.currentTarget.blur();
-      }
       const clamped = Math.max(0, Math.min(images.length - 1, targetIdx));
       if (clamped !== currentIndex) {
         onIndexChange(clamped);
+      }
+      if (event.detail > 0) {
+        controllerRef.current?.focus();
       }
     },
     [currentIndex, images.length, onIndexChange]
@@ -797,29 +920,112 @@ export default function AppLightbox({
     }));
   }, []);
 
-  const resolvedWidth = meta?.width ?? current?.width ?? null;
-  const resolvedHeight = meta?.height ?? current?.height ?? null;
+  const handleSheetPointerDown = useCallback(
+    (event: ReactPointerEvent<HTMLDivElement>) => {
+      if (isDesktop || !metaOpen) return;
+      if ((event.target as HTMLElement | null)?.closest("button")) return;
+      sheetDragRef.current = {
+        pointerId: event.pointerId,
+        startY: event.clientY,
+      };
+      try {
+        event.currentTarget.setPointerCapture(event.pointerId);
+      } catch {
+        // Ignore if pointer cannot be captured.
+      }
+    },
+    [isDesktop, metaOpen]
+  );
+
+  const handleSheetPointerMove = useCallback(
+    (event: ReactPointerEvent<HTMLDivElement>) => {
+      if (sheetDragRef.current.pointerId !== event.pointerId) return;
+      const dy = Math.max(0, event.clientY - sheetDragRef.current.startY);
+      setSheetDragY(dy);
+    },
+    []
+  );
+
+  const handleSheetPointerEnd = useCallback(
+    (event: ReactPointerEvent<HTMLDivElement>) => {
+      if (sheetDragRef.current.pointerId !== event.pointerId) return;
+      const dy = Math.max(0, event.clientY - sheetDragRef.current.startY);
+      sheetDragRef.current.pointerId = null;
+      try {
+        if (event.currentTarget.hasPointerCapture(event.pointerId)) {
+          event.currentTarget.releasePointerCapture(event.pointerId);
+        }
+      } catch {
+        // Ignore if pointer capture already ended.
+      }
+      setSheetDragY(0);
+      if (dy >= SHEET_DISMISS_THRESHOLD_PX) {
+        setMetaOpen(false);
+      }
+    },
+    []
+  );
+
+  const isStaleMeta = Boolean(meta && current && meta.id !== current.id);
+  const hideStaleMeta = Boolean(metaError && isStaleMeta && !metaLoading);
+  const activeMeta = meta && !isStaleMeta ? meta : null;
+  const resolvedWidth = activeMeta?.width ?? current?.width ?? null;
+  const resolvedHeight = activeMeta?.height ?? current?.height ?? null;
   const sizeLabel =
     resolvedWidth && resolvedHeight
       ? `${resolvedWidth} × ${resolvedHeight}`
       : "—";
   const orientationLabel = formatOrientation(
-    meta?.orientation,
+    activeMeta?.orientation ?? current?.orientation,
     resolvedWidth,
     resolvedHeight
   );
+  const releaseDateLabel = useMemo(
+    () =>
+      hideStaleMeta
+        ? null
+        : formatReleaseDate(meta?.release_time ?? meta?.gallery?.release_time),
+    [hideStaleMeta, meta]
+  );
+  const metaModels = useMemo(
+    () => (hideStaleMeta ? [] : collectUniqueModels(meta)),
+    [hideStaleMeta, meta]
+  );
+  const metaGalleryParsed = useMemo(
+    () =>
+      meta?.gallery
+        ? parseGalleryTitle(
+            meta.gallery.title,
+            meta.gallery.id === galleryId
+              ? (meta.gallery.series_number ?? seriesNumber)
+              : meta.gallery.series_number
+          )
+        : null,
+    [meta?.gallery, galleryId, seriesNumber]
+  );
+  const cleanedTags = useMemo(
+    () => cleanDisplayTags(meta?.tags, meta?.gallery?.title ?? title),
+    [meta?.tags, meta?.gallery?.title, title]
+  );
 
-  const isZoomed = zoomLevel > 1.05;
   const canGoPrev = currentIndex > 0;
   const canGoNext = currentIndex < images.length - 1;
   const sheetOccludesStrip = !isDesktop && metaOpen;
+  const atBatchEdge =
+    currentIndex === images.length - 1 && images.length > 0 && canLoadMore;
+  const showBatchEdgeBanner =
+    !sheetOccludesStrip &&
+    atBatchEdge &&
+    (Boolean(loadMoreError && !loadingMore) ||
+      (loadingMore && (!stripOpen || !isDesktop)) ||
+      (!loadingMore && !loadMoreError && !isDesktop && !stripOpen));
 
   const hud =
     open && portalHost
       ? createPortal(
           <>
             <div
-              className="pointer-events-auto absolute left-3 top-3 z-[10002] flex max-w-[calc(100vw-200px)] items-center gap-2 rounded-full border border-border bg-surface/85 px-3.5 py-1.5 backdrop-blur-md sm:left-4 sm:top-4 sm:max-w-md"
+              className="pointer-events-auto absolute left-3 top-3 z-[10002] flex max-w-[calc(100vw-200px)] items-center gap-2 rounded-full border border-border bg-surface/85 px-3.5 py-1.5 backdrop-blur-md md:left-4 md:top-4 md:max-w-[min(28rem,calc(100vw-332px))]"
               onClick={(e) => e.stopPropagation()}
             >
               <span className="min-w-0 truncate text-xs font-medium text-foreground">
@@ -836,13 +1042,16 @@ export default function AppLightbox({
             </div>
 
             <div
-              className="pointer-events-auto absolute right-3 top-3 z-[10002] flex items-center gap-0.5 rounded-full border border-border bg-surface/85 p-1 backdrop-blur-md sm:right-4 sm:top-4 sm:gap-1"
+              className="pointer-events-auto absolute right-3 top-3 z-[10003] flex items-center gap-0.5 rounded-full border border-border bg-surface/85 p-1 backdrop-blur-md md:right-4 md:top-4 md:gap-1"
               onClick={(e) => e.stopPropagation()}
             >
-              <div className="hidden items-center sm:inline-flex">
+              <div className="hidden items-center md:inline-flex">
                 <button
                   type="button"
-                  onClick={() => zoomRef.current?.zoomOut()}
+                  onClick={(e) => {
+                    zoomRef.current?.zoomOut();
+                    if (e.detail > 0) controllerRef.current?.focus();
+                  }}
                   disabled={zoomLevel <= 1.01}
                   aria-label="缩小"
                   title="缩小 (-)"
@@ -852,7 +1061,10 @@ export default function AppLightbox({
                 </button>
                 <button
                   type="button"
-                  onClick={() => zoomRef.current?.changeZoom(1)}
+                  onClick={(e) => {
+                    zoomRef.current?.changeZoom(1);
+                    if (e.detail > 0) controllerRef.current?.focus();
+                  }}
                   aria-label="重置缩放"
                   title="点击重置缩放 (0)"
                   className={`min-w-[44px] rounded-full px-1.5 py-1 text-[11px] font-medium tabular-nums transition-[background-color,color] duration-150 ease-[var(--ease-out)] ${
@@ -865,7 +1077,10 @@ export default function AppLightbox({
                 </button>
                 <button
                   type="button"
-                  onClick={() => zoomRef.current?.zoomIn()}
+                  onClick={(e) => {
+                    zoomRef.current?.zoomIn();
+                    if (e.detail > 0) controllerRef.current?.focus();
+                  }}
                   aria-label="放大"
                   title="放大 (+)"
                   className="flex h-8 w-8 items-center justify-center rounded-full text-muted transition-[background-color,color,transform] duration-150 ease-[var(--ease-out)] hover:bg-surface-hover hover:text-foreground active:scale-95"
@@ -880,11 +1095,19 @@ export default function AppLightbox({
 
               <button
                 type="button"
-                onClick={() => setStripOpen((v) => !v)}
+                onClick={(e) => {
+                  if (sheetOccludesStrip) {
+                    setMetaOpen(false);
+                    setStripOpen(true);
+                  } else {
+                    setStripOpen((v) => !v);
+                  }
+                  if (e.detail > 0) controllerRef.current?.focus();
+                }}
                 aria-pressed={stripOpen && !sheetOccludesStrip}
                 aria-label={stripOpen ? "收起缩略图栏" : "展开缩略图栏"}
                 title="缩略图栏 (T)"
-                className={`flex h-9 w-9 items-center justify-center rounded-full transition-[background-color,color,transform] duration-150 ease-[var(--ease-out)] active:scale-95 sm:h-8 sm:w-8 ${
+                className={`flex h-9 w-9 items-center justify-center rounded-full transition-[background-color,color,transform] duration-150 ease-[var(--ease-out)] active:scale-95 md:h-8 md:w-8 ${
                   stripOpen && !sheetOccludesStrip
                     ? "bg-surface-hover text-foreground"
                     : "text-muted hover:bg-surface-hover hover:text-foreground"
@@ -900,7 +1123,7 @@ export default function AppLightbox({
                   rel="noopener noreferrer"
                   aria-label="查看原图"
                   title="新标签页打开原图"
-                  className="flex h-9 w-9 items-center justify-center rounded-full text-muted transition-[background-color,color,transform] duration-150 ease-[var(--ease-out)] hover:bg-surface-hover hover:text-foreground active:scale-95 sm:h-8 sm:w-8"
+                  className="flex h-9 w-9 items-center justify-center rounded-full text-muted transition-[background-color,color,transform] duration-150 ease-[var(--ease-out)] hover:bg-surface-hover hover:text-foreground active:scale-95 md:h-8 md:w-8"
                 >
                   <ExternalLink className="h-4 w-4" strokeWidth={1.75} />
                 </a>
@@ -912,7 +1135,7 @@ export default function AppLightbox({
                 aria-pressed={metaOpen}
                 aria-label={metaOpen ? "收起图片信息" : "展开图片信息"}
                 title="图片信息 (I)"
-                className={`flex h-9 w-9 items-center justify-center rounded-full transition-[background-color,color,transform] duration-150 ease-[var(--ease-out)] active:scale-95 sm:h-8 sm:w-8 ${
+                className={`flex h-9 w-9 items-center justify-center rounded-full transition-[background-color,color,transform] duration-150 ease-[var(--ease-out)] active:scale-95 md:h-8 md:w-8 ${
                   metaOpen
                     ? "bg-surface-hover text-foreground"
                     : "text-muted hover:bg-surface-hover hover:text-foreground"
@@ -926,15 +1149,64 @@ export default function AppLightbox({
                 onClick={requestClose}
                 aria-label="关闭灯箱"
                 title="关闭 (Esc)"
-                className="flex h-9 w-9 items-center justify-center rounded-full text-muted transition-[background-color,color,transform] duration-150 ease-[var(--ease-out)] hover:bg-surface-hover hover:text-foreground active:scale-95 sm:h-8 sm:w-8"
+                className="flex h-9 w-9 items-center justify-center rounded-full text-muted transition-[background-color,color,transform] duration-150 ease-[var(--ease-out)] hover:bg-surface-hover hover:text-foreground active:scale-95 md:h-8 md:w-8"
               >
                 <X className="h-4 w-4" strokeWidth={1.75} />
               </button>
             </div>
 
+            {showBatchEdgeBanner && (
+              <div
+                className={`pointer-events-auto absolute left-1/2 z-[10002] flex max-w-[calc(100vw-24px)] -translate-x-1/2 items-center gap-2.5 rounded-full border border-border bg-surface/90 px-3.5 py-1.5 text-xs backdrop-blur-md ${
+                  stripOpen ? "bottom-[88px] md:bottom-24" : "bottom-4 md:bottom-5"
+                }`}
+                onClick={(e) => e.stopPropagation()}
+                onPointerDown={(e) => e.stopPropagation()}
+              >
+                {loadMoreError && !loadingMore ? (
+                  <>
+                    <span className="truncate text-muted">{loadMoreError}</span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        pendingAdvanceAfterLoadRef.current = true;
+                        void onRequestMore?.();
+                      }}
+                      className="inline-flex shrink-0 items-center gap-1 rounded-full bg-background/80 px-2.5 py-1 text-[11px] font-medium text-foreground transition-colors duration-150 ease-[var(--ease-out)] hover:bg-surface-hover active:scale-95"
+                    >
+                      <RotateCw className="h-3 w-3" strokeWidth={1.75} aria-hidden="true" />
+                      <span>重试</span>
+                    </button>
+                  </>
+                ) : loadingMore ? (
+                  <>
+                    <div
+                      className="h-3.5 w-3.5 shrink-0 animate-spin rounded-full border-2 border-foreground/25 border-t-foreground"
+                      aria-hidden="true"
+                    />
+                    <span className="text-muted">正在加载后续图片…</span>
+                  </>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      pendingAdvanceAfterLoadRef.current = true;
+                      void onRequestMore?.();
+                    }}
+                    className="inline-flex items-center gap-1.5 font-medium text-foreground transition-colors duration-150 ease-[var(--ease-out)] hover:text-muted active:scale-95"
+                  >
+                    <span>加载后续图片</span>
+                    <ChevronRight className="h-3.5 w-3.5" strokeWidth={1.75} aria-hidden="true" />
+                  </button>
+                )}
+              </div>
+            )}
+
             {stripOpen && (
               <div
-                className="pointer-events-auto absolute bottom-3 left-1/2 z-[10002] w-fit max-w-[calc(100vw-24px)] -translate-x-1/2 rounded-2xl border border-border bg-surface/85 px-1.5 py-1.5 backdrop-blur-md sm:bottom-4 sm:max-w-[min(88vw,860px)]"
+                inert={sheetOccludesStrip}
+                aria-hidden={sheetOccludesStrip || undefined}
+                className="pointer-events-auto absolute bottom-3 left-1/2 z-[10002] w-fit max-w-[calc(100vw-24px)] -translate-x-1/2 rounded-2xl border border-border bg-surface/85 px-1.5 py-1.5 backdrop-blur-md md:bottom-4 md:max-w-[min(88vw,860px)]"
                 onClick={(e) => e.stopPropagation()}
                 onPointerDown={(e) => e.stopPropagation()}
               >
@@ -950,7 +1222,7 @@ export default function AppLightbox({
                   onPointerUp={handleStripPointerUp}
                   onPointerCancel={handleStripPointerUp}
                   onClickCapture={handleStripClickCapture}
-                  className={`group/strip relative max-w-full select-none overflow-x-auto px-1 py-0.5 touch-pan-x [scrollbar-width:none] [&::-webkit-scrollbar]:hidden ${
+                  className={`group/strip relative max-w-full select-none overflow-x-auto px-1.5 py-1.5 touch-pan-x [scrollbar-width:none] [&::-webkit-scrollbar]:hidden ${
                     isStripDragging
                       ? "cursor-grabbing [&_button]:cursor-grabbing"
                       : stripCanScroll
@@ -974,18 +1246,32 @@ export default function AppLightbox({
                       />
                     ))}
 
-                    {images.length < displayTotal && (
+                    {canLoadMore && images.length < displayTotal && (
                       <button
                         type="button"
                         onClick={() => {
                           void onRequestMore?.();
                         }}
                         disabled={loadingMore}
-                        className="flex h-12 shrink-0 items-center justify-center rounded-lg bg-background/60 px-2.5 text-[11px] font-medium tabular-nums text-muted transition-[background-color,color] duration-150 ease-[var(--ease-out)] hover:bg-surface-hover hover:text-foreground disabled:opacity-50"
+                        aria-label={
+                          loadMoreError ? "重试加载后续图片" : "加载后续图片"
+                        }
+                        className="flex h-12 shrink-0 items-center justify-center gap-1.5 rounded-lg bg-background/60 px-2.5 text-[11px] font-medium tabular-nums text-muted transition-[background-color,color] duration-150 ease-[var(--ease-out)] hover:bg-surface-hover hover:text-foreground disabled:opacity-50"
                       >
-                        {loadingMore
-                          ? "加载中…"
-                          : `+${displayTotal - images.length}P`}
+                        {loadingMore ? (
+                          "加载中…"
+                        ) : loadMoreError ? (
+                          <>
+                            <RotateCw
+                              className="h-3.5 w-3.5"
+                              strokeWidth={1.75}
+                              aria-hidden="true"
+                            />
+                            <span>重试</span>
+                          </>
+                        ) : (
+                          `+${displayTotal - images.length}P`
+                        )}
                       </button>
                     )}
                   </div>
@@ -1000,7 +1286,7 @@ export default function AppLightbox({
                   e.stopPropagation();
                   setMetaOpen(false);
                 }}
-                className="absolute inset-0 z-[10002] bg-transparent"
+                className="pointer-events-auto absolute inset-0 z-[10002] bg-black/45 transition-opacity duration-150 ease-[var(--ease-out)]"
               />
             )}
 
@@ -1009,6 +1295,14 @@ export default function AppLightbox({
               aria-hidden={!metaOpen}
               inert={!metaOpen}
               onClick={(e) => e.stopPropagation()}
+              style={
+                !isDesktop && sheetDragY > 0
+                  ? {
+                      transform: `translateY(${sheetDragY}px)`,
+                      transition: "none",
+                    }
+                  : undefined
+              }
               className={
                 isDesktop
                   ? `absolute right-4 top-16 z-[10003] flex max-h-[calc(100vh-168px)] w-80 origin-top-right flex-col overflow-hidden rounded-2xl border border-border bg-surface/92 backdrop-blur-xl transition-[opacity,transform] duration-150 ease-[var(--ease-out)] ${
@@ -1023,46 +1317,54 @@ export default function AppLightbox({
                     }`
               }
             >
-              {!isDesktop && (
-                <div className="flex justify-center pt-2" aria-hidden="true">
-                  <span className="h-1 w-9 rounded-full bg-border" />
-                </div>
-              )}
+              <div
+                onPointerDown={handleSheetPointerDown}
+                onPointerMove={handleSheetPointerMove}
+                onPointerUp={handleSheetPointerEnd}
+                onPointerCancel={handleSheetPointerEnd}
+                className={!isDesktop ? "touch-none select-none" : undefined}
+              >
+                {!isDesktop && (
+                  <div className="flex justify-center pt-2" aria-hidden="true">
+                    <span className="h-1 w-9 rounded-full bg-border" />
+                  </div>
+                )}
 
-              <div className="flex h-11 shrink-0 items-center justify-between border-b border-border px-4">
-                <h2 className="text-xs font-medium text-foreground">图片信息</h2>
-                <div className="flex items-center gap-1">
-                  {!isDesktop && (
-                    <>
-                      <button
-                        type="button"
-                        disabled={!canGoPrev}
-                        onClick={() => controllerRef.current?.prev()}
-                        aria-label="上一张"
-                        className="flex h-9 w-9 items-center justify-center rounded-full text-muted transition-[background-color,color,transform] duration-150 ease-[var(--ease-out)] hover:bg-surface-hover hover:text-foreground active:scale-95 disabled:opacity-35"
-                      >
-                        <ChevronLeft className="h-4 w-4" strokeWidth={1.75} />
-                      </button>
-                      <button
-                        type="button"
-                        disabled={!canGoNext && !canLoadMore}
-                        onClick={advanceNext}
-                        aria-label="下一张"
-                        className="flex h-9 w-9 items-center justify-center rounded-full text-muted transition-[background-color,color,transform] duration-150 ease-[var(--ease-out)] hover:bg-surface-hover hover:text-foreground active:scale-95 disabled:opacity-35"
-                      >
-                        <ChevronRight className="h-4 w-4" strokeWidth={1.75} />
-                      </button>
-                    </>
-                  )}
-                  <button
-                    type="button"
-                    onClick={() => setMetaOpen(false)}
-                    aria-label="关闭图片信息"
-                    title="收起 (I)"
-                    className="flex h-9 w-9 items-center justify-center rounded-full text-muted transition-[background-color,color,transform] duration-150 ease-[var(--ease-out)] hover:bg-surface-hover hover:text-foreground active:scale-95 sm:h-7 sm:w-7"
-                  >
-                    <X className="h-3.5 w-3.5" strokeWidth={1.75} />
-                  </button>
+                <div className="flex h-11 shrink-0 items-center justify-between border-b border-border px-4">
+                  <h2 className="text-xs font-medium text-foreground">图片信息</h2>
+                  <div className="flex items-center gap-1">
+                    {!isDesktop && (
+                      <>
+                        <button
+                          type="button"
+                          disabled={!canGoPrev}
+                          onClick={() => controllerRef.current?.prev()}
+                          aria-label="上一张"
+                          className="flex h-9 w-9 items-center justify-center rounded-full text-muted transition-[background-color,color,transform] duration-150 ease-[var(--ease-out)] hover:bg-surface-hover hover:text-foreground active:scale-95 disabled:opacity-35"
+                        >
+                          <ChevronLeft className="h-4 w-4" strokeWidth={1.75} />
+                        </button>
+                        <button
+                          type="button"
+                          disabled={(!canGoNext && !canLoadMore) || loadingMore}
+                          onClick={advanceNext}
+                          aria-label={canGoNext ? "下一张" : "加载后续图片"}
+                          className="flex h-9 w-9 items-center justify-center rounded-full text-muted transition-[background-color,color,transform] duration-150 ease-[var(--ease-out)] hover:bg-surface-hover hover:text-foreground active:scale-95 disabled:opacity-35"
+                        >
+                          <ChevronRight className="h-4 w-4" strokeWidth={1.75} />
+                        </button>
+                      </>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => setMetaOpen(false)}
+                      aria-label="关闭图片信息"
+                      title="收起 (I)"
+                      className="flex h-9 w-9 items-center justify-center rounded-full text-muted transition-[background-color,color,transform] duration-150 ease-[var(--ease-out)] hover:bg-surface-hover hover:text-foreground active:scale-95 md:h-8 md:w-8"
+                    >
+                      <X className="h-3.5 w-3.5" strokeWidth={1.75} />
+                    </button>
+                  </div>
                 </div>
               </div>
 
@@ -1080,61 +1382,120 @@ export default function AppLightbox({
                       {orientationLabel}
                     </dd>
                   </div>
-                  <div className="flex items-center justify-between py-2">
-                    <dt className="text-[11px] text-muted">图片 ID</dt>
-                    <dd className="font-mono font-medium tabular-nums text-foreground">
-                      {current?.id ?? "—"}
-                    </dd>
-                  </div>
+                  {releaseDateLabel && (
+                    <div className="flex items-center justify-between py-2">
+                      <dt className="text-[11px] text-muted">发布</dt>
+                      <dd
+                        className={`font-medium tabular-nums text-foreground ${
+                          isStaleMeta ? "opacity-60 transition-opacity duration-150" : ""
+                        }`}
+                      >
+                        {releaseDateLabel}
+                      </dd>
+                    </div>
+                  )}
+                  {metaModels.length > 0 && (
+                    <div className="flex items-start justify-between gap-3 py-2">
+                      <dt className="shrink-0 pt-0.5 text-[11px] text-muted">
+                        模特
+                      </dt>
+                      <dd
+                        className={`flex flex-wrap justify-end gap-1.5 ${
+                          isStaleMeta ? "opacity-60 transition-opacity duration-150" : ""
+                        }`}
+                      >
+                        {metaModels.map((model) => (
+                          <Link
+                            key={model}
+                            href={`/search?q=${encodeURIComponent(model)}`}
+                            className="rounded-md border border-border bg-background/70 px-2 py-0.5 text-foreground transition-colors duration-150 ease-[var(--ease-out)] hover:bg-surface-hover"
+                          >
+                            {model}
+                          </Link>
+                        ))}
+                      </dd>
+                    </div>
+                  )}
                 </dl>
 
                 {metaLoading && !meta && (
                   <p className="text-muted">加载标签与所属图集…</p>
                 )}
 
-                {!metaLoading && metaError && !meta && (
-                  <p className="text-muted">暂无扩展标签信息</p>
-                )}
-
-                {meta?.gallery && (
-                  <div>
-                    <p className="text-[11px] text-muted">所属图集</p>
-                    <div className="mt-1.5 space-y-2">
-                      {/* Keep Link inside YARL portal; avoid closing before Next navigation runs */}
-                      <Link
-                        href={`/gallery/${meta.gallery.id}`}
-                        className="block font-medium text-foreground underline-offset-4 transition-colors duration-150 hover:text-muted hover:underline"
-                      >
-                        {parseGalleryTitle(meta.gallery.title).primaryTitle}
-                      </Link>
-                      {meta.gallery.category && (
-                        <div>
-                          <Link
-                            href={`/?category=${encodeURIComponent(meta.gallery.category)}`}
-                            className="inline-block rounded-md border border-border bg-background/70 px-2.5 py-1 text-muted transition-colors duration-150 ease-[var(--ease-out)] hover:bg-surface-hover hover:text-foreground"
-                          >
-                            {meta.gallery.category}
-                          </Link>
-                        </div>
-                      )}
-                    </div>
+                {!metaLoading && metaError && (!meta || isStaleMeta) && (
+                  <div className="flex items-center justify-between gap-3 rounded-xl border border-border bg-background/60 px-3 py-2.5">
+                    <p className="text-muted">标签信息加载失败</p>
+                    <button
+                      type="button"
+                      onClick={() => setMetaRetryGen((n) => n + 1)}
+                      className="inline-flex shrink-0 items-center gap-1 rounded-full bg-surface px-2.5 py-1 text-[11px] font-medium text-foreground transition-colors duration-150 ease-[var(--ease-out)] hover:bg-surface-hover active:scale-95"
+                    >
+                      <RotateCw className="h-3 w-3" strokeWidth={1.75} aria-hidden="true" />
+                      <span>重试</span>
+                    </button>
                   </div>
                 )}
 
-                {meta?.tags && meta.tags.length > 0 && (
-                  <div className="border-t border-border pt-3">
-                    <p className="text-[11px] text-muted">标签</p>
-                    <div className="mt-2 flex flex-wrap gap-1.5">
-                      {meta.tags.map((tag) => (
-                        <Link
-                          key={tag}
-                          href={`/search?tag=${encodeURIComponent(tag)}`}
-                          className="rounded-md border border-border bg-background/70 px-2.5 py-1 text-muted transition-colors duration-150 ease-[var(--ease-out)] hover:bg-surface-hover hover:text-foreground"
-                        >
-                          #{tag}
-                        </Link>
-                      ))}
-                    </div>
+                {meta && !hideStaleMeta && (
+                  <div
+                    className={`space-y-4 ${
+                      isStaleMeta ? "opacity-60 transition-opacity duration-150" : ""
+                    }`}
+                  >
+                    {meta.gallery && metaGalleryParsed && (
+                      <div>
+                        <p className="text-[11px] text-muted">所属图集</p>
+                        <div className="mt-1.5 space-y-2">
+                          {galleryId !== undefined && meta.gallery.id === galleryId ? (
+                            <p className="font-medium text-foreground">
+                              {metaGalleryParsed.primaryTitle}
+                            </p>
+                          ) : (
+                            /* Keep Link inside YARL portal; avoid closing before Next navigation runs */
+                            <Link
+                              href={`/gallery/${meta.gallery.id}`}
+                              className="block font-medium text-foreground underline-offset-4 transition-colors duration-150 hover:text-muted hover:underline"
+                            >
+                              {metaGalleryParsed.primaryTitle}
+                            </Link>
+                          )}
+                          {meta.gallery.category && (
+                            <div>
+                              <Link
+                                href={`/?category=${encodeURIComponent(meta.gallery.category)}`}
+                                className="inline-block rounded-md border border-border bg-background/70 px-2.5 py-1 text-muted transition-colors duration-150 ease-[var(--ease-out)] hover:bg-surface-hover hover:text-foreground"
+                              >
+                                {meta.gallery.category}
+                              </Link>
+                            </div>
+                          )}
+                        </div>
+                      </div>
+                    )}
+
+                    {cleanedTags.length > 0 && (
+                      <div className="border-t border-border pt-3">
+                        <p className="text-[11px] text-muted">标签</p>
+                        <div className="mt-2 flex flex-wrap gap-1.5">
+                          {cleanedTags.map((tag) => (
+                            <Link
+                              key={tag}
+                              href={`/search?tag=${encodeURIComponent(tag)}`}
+                              className="rounded-md border border-border bg-background/70 px-2.5 py-1 text-muted transition-colors duration-150 ease-[var(--ease-out)] hover:bg-surface-hover hover:text-foreground"
+                            >
+                              #{tag}
+                            </Link>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+
+                    {!metaLoading &&
+                      !metaError &&
+                      !meta.gallery &&
+                      cleanedTags.length === 0 && (
+                        <p className="text-muted">暂无扩展标签信息</p>
+                      )}
                   </div>
                 )}
               </div>
@@ -1153,6 +1514,16 @@ export default function AppLightbox({
         slides={slides}
         plugins={[Zoom]}
         noScroll={{ disabled: true }}
+        labels={{
+          Previous: "上一张",
+          Next: "下一张",
+          Close: "关闭",
+          Slide: "图片",
+          Carousel: "画廊",
+          Lightbox: "图片查看器",
+          "Photo gallery": parsedTitle.primaryTitle,
+          "{index} of {total}": `第 {index} 张，共 ${displayTotal} 张`,
+        }}
         on={{
           view: handleView,
           zoom: ({ zoom }) => setZoomLevel(zoom),
@@ -1211,7 +1582,7 @@ export default function AppLightbox({
           },
           slide: {
             paddingTop: isDesktop ? "64px" : "60px",
-            paddingBottom: stripOpen ? (isDesktop ? "92px" : "88px") : "20px",
+            paddingBottom: stripOpen ? (isDesktop ? "96px" : "94px") : "20px",
             paddingLeft: isDesktop ? "76px" : "8px",
             paddingRight: isDesktop ? "76px" : "8px",
           },
@@ -1220,26 +1591,10 @@ export default function AppLightbox({
         render={{
           buttonClose: () => null,
           buttonZoom: () => null,
-          slide: ({ slide }) => {
-            const slideWithId = slide as {
-              id?: number;
-              alt?: string;
-            };
-            const slideId = slideWithId.id;
+          slideContainer: ({ slide, children }) => {
+            const slideId = (slide as { id?: number }).id;
             const retryGen = slideId ? retriedSlideGen[slideId] ?? 0 : 0;
-            if (!slideId || retryGen === 0) {
-              return undefined;
-            }
-            return (
-              <RemoteImage
-                key={`${slideId}-${retryGen}`}
-                id={slideId}
-                alt={slideWithId.alt ?? ""}
-                fill={false}
-                priority
-                className="max-h-full max-w-full select-none object-contain"
-              />
-            );
+            return <Fragment key={retryGen}>{children}</Fragment>;
           },
           iconLoading: () => (
             <div
@@ -1269,13 +1624,17 @@ export default function AppLightbox({
             canGoPrev ? (
               <button
                 type="button"
+                data-lightbox-nav="true"
+                disabled={isZoomed}
+                tabIndex={isZoomed ? -1 : undefined}
+                aria-hidden={isZoomed || undefined}
                 onClick={(e) => {
                   e.stopPropagation();
                   controllerRef.current?.prev();
                 }}
                 aria-label="上一张"
                 title="上一张 (← / A)"
-                className={`absolute left-4 top-1/2 z-10 hidden h-11 w-11 -translate-y-1/2 cursor-pointer items-center justify-center rounded-full border border-border bg-surface/85 text-foreground backdrop-blur-md transition-[background-color,transform,opacity] duration-150 ease-[var(--ease-out)] hover:bg-surface-hover active:scale-95 sm:flex ${
+                className={`absolute left-4 top-1/2 z-10 hidden h-11 w-11 -translate-y-1/2 cursor-pointer items-center justify-center rounded-full border border-border bg-surface/85 text-foreground backdrop-blur-md transition-[background-color,transform,opacity] duration-150 ease-[var(--ease-out)] hover:bg-surface-hover active:scale-95 disabled:pointer-events-none md:flex ${
                   isZoomed ? "pointer-events-none opacity-0" : "opacity-100"
                 }`}
               >
@@ -1286,17 +1645,40 @@ export default function AppLightbox({
             canGoNext || canLoadMore ? (
               <button
                 type="button"
+                data-lightbox-nav="true"
+                disabled={isZoomed || (!canGoNext && loadingMore)}
+                tabIndex={isZoomed ? -1 : undefined}
+                aria-hidden={isZoomed || undefined}
                 onClick={(e) => {
                   e.stopPropagation();
                   advanceNext();
                 }}
-                aria-label={canGoNext ? "下一张" : "加载更多图片"}
-                title={canGoNext ? "下一张 (→ / D)" : "加载后续图片"}
-                className={`absolute right-4 top-1/2 z-10 hidden h-11 w-11 -translate-y-1/2 cursor-pointer items-center justify-center rounded-full border border-border bg-surface/85 text-foreground backdrop-blur-md transition-[background-color,transform,opacity] duration-150 ease-[var(--ease-out)] hover:bg-surface-hover active:scale-95 sm:flex ${
-                  isZoomed ? "pointer-events-none opacity-0" : "opacity-100"
-                }`}
+                aria-label={
+                  !canGoNext && loadingMore
+                    ? "正在加载后续图片"
+                    : canGoNext
+                      ? "下一张"
+                      : "加载更多图片"
+                }
+                title={
+                  !canGoNext && loadingMore
+                    ? "正在加载后续图片…"
+                    : canGoNext
+                      ? "下一张 (→ / D)"
+                      : "加载后续图片"
+                }
+                className={`absolute top-1/2 z-10 hidden h-11 w-11 -translate-y-1/2 cursor-pointer items-center justify-center rounded-full border border-border bg-surface/85 text-foreground backdrop-blur-md transition-[right,background-color,transform,opacity] duration-150 ease-[var(--ease-out)] hover:bg-surface-hover active:scale-95 disabled:pointer-events-none md:flex ${
+                  isDesktop && metaOpen ? "right-[352px]" : "right-4"
+                } ${isZoomed ? "pointer-events-none opacity-0" : "opacity-100"}`}
               >
-                <ChevronRight className="h-5 w-5" strokeWidth={1.75} />
+                {!canGoNext && loadingMore ? (
+                  <span
+                    className="h-4 w-4 animate-spin rounded-full border-2 border-foreground/25 border-t-foreground"
+                    aria-hidden="true"
+                  />
+                ) : (
+                  <ChevronRight className="h-5 w-5" strokeWidth={1.75} />
+                )}
               </button>
             ) : null,
         }}

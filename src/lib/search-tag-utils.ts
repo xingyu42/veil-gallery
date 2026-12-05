@@ -1,3 +1,15 @@
+const TRAILING_COUNT_MARKER_RE =
+  /(\s*[(\[（【]\s*\d+\s*[pPvV](?:\s*[-–—~+/]\s*\d+\s*[pPvV])*\s*[)\]）】])+\s*$/u;
+const NON_WORD_RE = /[^\p{L}\p{N}]+/gu;
+
+function normalizeTagComparisonKey(value: string): string {
+  return value
+    .normalize("NFKC")
+    .toLowerCase()
+    .replace(NON_WORD_RE, " ")
+    .trim();
+}
+
 /** Deduplicate raw tags while preserving order and trimming whitespace. */
 export function dedupeTags(tags: readonly string[]): string[] {
   const seen = new Set<string>();
@@ -11,4 +23,41 @@ export function dedupeTags(tags: readonly string[]): string[] {
     result.push(trimmed);
   }
   return result;
+}
+
+/**
+ * Deduplicate raw tags and drop redundant entries that merely repeat the
+ * gallery title (with or without trailing count suffixes such as `(70P)`).
+ */
+export function cleanDisplayTags(
+  tags: readonly string[] | null | undefined,
+  title?: string | null
+): string[] {
+  if (!tags || tags.length === 0) return [];
+  const deduped = dedupeTags(tags);
+  if (!title) return deduped;
+
+  const rawTitleKey = normalizeTagComparisonKey(title);
+  const strippedTitleKey = normalizeTagComparisonKey(
+    title.normalize("NFKC").replace(TRAILING_COUNT_MARKER_RE, "").trim()
+  );
+  if (!rawTitleKey && !strippedTitleKey) return deduped;
+
+  return deduped.filter((tag) => {
+    const rawKey = normalizeTagComparisonKey(tag);
+    const strippedKey = normalizeTagComparisonKey(
+      tag.normalize("NFKC").replace(TRAILING_COUNT_MARKER_RE, "").trim()
+    );
+    if (!rawKey && !strippedKey) return false;
+    if (rawTitleKey && (rawKey === rawTitleKey || strippedKey === rawTitleKey)) {
+      return false;
+    }
+    if (
+      strippedTitleKey &&
+      (rawKey === strippedTitleKey || strippedKey === strippedTitleKey)
+    ) {
+      return false;
+    }
+    return true;
+  });
 }

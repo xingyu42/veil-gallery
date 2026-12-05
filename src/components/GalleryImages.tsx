@@ -169,8 +169,11 @@ export default function GalleryImages({ gallery }: Props) {
         index={activeIndex}
         total={total}
         title={gallery.title}
+        galleryId={gallery.id}
+        seriesNumber={gallery.series_number}
         canLoadMore={hasMore}
         loadingMore={loading}
+        loadMoreError={error}
         onClose={() => setActiveIndex(null)}
         onIndexChange={setActiveIndex}
         onRequestMore={() => {
