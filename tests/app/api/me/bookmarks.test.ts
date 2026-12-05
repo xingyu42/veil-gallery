@@ -148,10 +148,16 @@ describe("GET /api/me/bookmarks", () => {
     expect(res.headers.get("Cache-Control")).toBe("private, no-store");
     expect(res.headers.get("set-cookie")).toContain("vg_session=renewed-14");
 
-    const listQuery = queries.find((q) => q.sql.includes("LEFT JOIN galleries"));
+    const listQuery = queries.find((q) => q.sql.includes("LEFT JOIN galleries") && /LIMIT/i.test(q.sql));
     expect(listQuery).toBeDefined();
     expect(listQuery!.sql).toMatch(/ORDER BY b\.created_at DESC,\s*b\.gallery_id DESC/i);
+    expect(listQuery!.sql).toMatch(/g\.id\s+IS\s+NULL\s+OR\s+g\.hidden_at\s+IS\s+NULL/i);
     expect(listQuery!.params).toEqual([14, 48, 10]);
+
+    const countQuery = queries.find((q) => /COUNT\(\*\)/i.test(q.sql));
+    expect(countQuery).toBeDefined();
+    expect(countQuery!.sql).toMatch(/LEFT\s+JOIN\s+galleries\s+g\s+ON\s+g\.id\s*=\s*b\.gallery_id/i);
+    expect(countQuery!.sql).toMatch(/g\.id\s+IS\s+NULL\s+OR\s+g\.hidden_at\s+IS\s+NULL/i);
 
     const body = await res.json();
     expect(body).toEqual({

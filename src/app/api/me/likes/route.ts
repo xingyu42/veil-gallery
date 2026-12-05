@@ -26,7 +26,11 @@ export async function GET(req: NextRequest) {
 
   try {
     const countRows = await db.query(
-      "SELECT COUNT(*)::int AS total FROM user_likes WHERE user_id = $1",
+      `SELECT COUNT(*)::int AS total
+       FROM user_likes l
+       LEFT JOIN galleries g ON g.id = l.gallery_id
+       WHERE l.user_id = $1
+         AND (g.id IS NULL OR g.hidden_at IS NULL)`,
       [user.id]
     );
     const total = Math.max(0, Number(countRows[0]?.total ?? 0) || 0);
@@ -38,6 +42,7 @@ export async function GET(req: NextRequest) {
              FROM user_likes l
              LEFT JOIN galleries g ON g.id = l.gallery_id
              WHERE l.user_id = $1
+               AND (g.id IS NULL OR g.hidden_at IS NULL)
              ORDER BY l.created_at DESC, l.gallery_id DESC
              LIMIT $2 OFFSET $3`,
             [user.id, limit, offset]

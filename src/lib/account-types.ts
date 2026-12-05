@@ -162,6 +162,49 @@ export interface AdminAuditLogsResponse {
   next_offset: number;
 }
 
+export type AdminGalleryFilter = "all" | "hidden" | "unenriched";
+
+export interface AdminGallerySummary {
+  id: number;
+  title: string;
+  category: string | null;
+  imageCount: number;
+  uploadedImages: number;
+  coverImageId: number | null;
+  likeCount: number;
+  hiddenAt: string | null;
+  enrichedAt: string | null;
+  updatedAt: string;
+}
+
+export interface AdminGalleriesResponse {
+  items: AdminGallerySummary[];
+  total: number;
+  has_next: boolean;
+  next_offset: number;
+}
+
+export type AdminPopularWindow = "day" | "week" | "month" | "all";
+export type AdminPopularRemoveWindow = AdminPopularWindow | "all_windows";
+
+export interface AdminPopularItem {
+  rank: number;
+  galleryId: number;
+  title: string;
+  category: string | null;
+  coverId: number | null;
+  imageCount: number;
+  score: number;
+  likeCount: number;
+  hidden: boolean;
+}
+
+export interface AdminPopularResponse {
+  window: AdminPopularWindow;
+  total: number;
+  items: AdminPopularItem[];
+}
+
 export interface MeBookmarkMutationResponse {
   galleryId: number;
   bookmarked: boolean;

@@ -633,5 +633,7 @@ describe("syncGalleries", () => {
     expect(upsertSql).toMatch(
       /WHERE\s+EXCLUDED\.updated_at\s*>\s*galleries\.updated_at[\s\S]*IS\s+DISTINCT\s+FROM/i
     );
+    // Incremental/full sync must never overwrite or clear hidden_at
+    expect(upsertSql).not.toMatch(/\bhidden_at\b/i);
   });
 });

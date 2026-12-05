@@ -279,4 +279,26 @@ describe("search-enrichment", () => {
     expect(queries[0]!.params[1]).toBeNull();
     expect(queries[0]!.params[10]).toBeNull();
   });
+
+  it("preserves hidden_at across detail and image-meta enrichment writes", async () => {
+    const { db, queries } = createSpyDb(async () => [{ id: 447 }]);
+
+    await upsertGalleryEnrichmentFromDetail(makeDetail({ id: 447 }), db);
+    await upsertGalleryEnrichmentFromImageMeta(
+      {
+        id: 501,
+        width: 800,
+        height: 1200,
+        orientation: "portrait",
+        gallery: { id: 447, title: "Title", uploaded_images: 10 },
+      },
+      db
+    );
+    await updateExistingEnrichmentFromDetail(makeDetail({ id: 447 }), db);
+
+    expect(queries).toHaveLength(3);
+    for (const q of queries) {
+      expect(q.sql).not.toMatch(/\bhidden_at\b/i);
+    }
+  });
 });

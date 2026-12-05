@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { isGalleryHidden } from "@/lib/gallery-hidden";
 import { recordGalleryView } from "@/lib/gallery-views";
 import { checkGalleryViewRateLimit } from "@/lib/rate-limit";
 
@@ -49,6 +50,10 @@ export async function POST(req: NextRequest) {
   const id = asNonNegInt(raw.id);
   if (!id || id <= 0) {
     return new NextResponse(null, { status: 400, headers: NO_STORE });
+  }
+
+  if (await isGalleryHidden(id)) {
+    return new NextResponse(null, { status: 204, headers: NO_STORE });
   }
 
   const title = asString(raw.title, 200);

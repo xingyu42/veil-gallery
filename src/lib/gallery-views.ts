@@ -1,3 +1,8 @@
+import {
+  type AdminPopularItem,
+  type AdminPopularResponse,
+  parsePositiveIntId,
+} from "./account-types";
 import { AccountDbUnavailableError } from "./auth-session";
 import type { DbClient } from "./db";
 import { sanitizeDbErrorMessage } from "./db-error";
@@ -570,5 +575,233 @@ export async function rollbackGalleryLikeScores(
       "[gallery-views] rollback like score failed:",
       sanitizeDbErrorMessage(error)
     );
+  }
+}
+
+export type PopularRemovalTarget = PopularWindow | "all_windows";
+
+/**
+ * Remove a gallery from one `/popular` ZSET window or all four windows (`day`, `week`, `month`, `all`).
+ * Fail-open when Redis is unconfigured or unavailable.
+ */
+export async function removeGalleryFromPopular(
+  galleryId: number,
+  targetWindow: PopularRemovalTarget
+): Promise<void> {
+  if (!Number.isSafeInteger(galleryId) || galleryId <= 0) return;
+
+  const redis = getRedis();
+  if (!redis) return;
+
+  const member = String(galleryId);
+  try {
+    if (targetWindow === "all_windows") {
+      const now = new Date();
+      const p = redis.pipeline();
+      for (const w of POPULAR_WINDOWS) {
+        p.zrem(windowKey(w, now), member);
+      }
+      await p.exec();
+      return;
+    }
+
+    const validWindow: PopularWindow = POPULAR_WINDOWS.includes(targetWindow)
+      ? targetWindow
+      : "all";
+    await redis.zrem(windowKey(validWindow), member);
+  } catch (error) {
+    console.error(
+      "[gallery-views] remove from popular failed:",
+      sanitizeDbErrorMessage(error)
+    );
+  }
+}
+
+function parseZrangeWithScores(raw: unknown): Array<{ galleryId: number; score: number }> {
+  if (!Array.isArray(raw) || raw.length === 0) return [];
+
+  const parsed: Array<{ galleryId: number; score: number }> = [];
+  const first = raw[0];
+  if (first && typeof first === "object" && !Array.isArray(first)) {
+    for (const entry of raw) {
+      if (!entry || typeof entry !== "object") continue;
+      const obj = entry as { member?: unknown; value?: unknown; score?: unknown };
+      const id = parsePositiveIntId(obj.member ?? obj.value);
+      const score = Number(obj.score);
+      if (id !== null && Number.isFinite(score)) {
+        parsed.push({ galleryId: id, score });
+      }
+    }
+    return parsed;
+  }
+
+  for (let i = 0; i + 1 < raw.length; i += 2) {
+    const id = parsePositiveIntId(raw[i]);
+    const score = Number(raw[i + 1]);
+    if (id !== null && Number.isFinite(score)) {
+      parsed.push({ galleryId: id, score });
+    }
+  }
+  return parsed;
+}
+
+/**
+ * Inspect a `/popular` leaderboard with Composite Popularity Scores, Redis snapshots,
+ * authoritative `user_likes` counts, and `hidden_at` status (admin patrol view).
+ */
+export async function getPopularBoardWithScores(
+  db: DbClient | null,
+  window: PopularWindow = "day",
+  limit = 50
+): Promise<AdminPopularResponse> {
+  const resolvedWindow: PopularWindow = POPULAR_WINDOWS.includes(window)
+    ? window
+    : "day";
+  const clampedLimit = Math.min(
+    100,
+    Math.max(1, Math.floor(Number.isFinite(limit) && limit > 0 ? limit : 50))
+  );
+
+  const redis = getRedis();
+  if (!redis) {
+    return { window: resolvedWindow, total: 0, items: [] };
+  }
+
+  try {
+    const key = windowKey(resolvedWindow);
+    const board = redis.pipeline();
+    board.zcard(key);
+    board.zrange(key, 0, clampedLimit - 1, { rev: true, withScores: true });
+    const [card, rawRanked] = await board.exec<[number, unknown[]]>();
+    const total = Math.min(typeof card === "number" ? card : 0, MAX_BOARD_DEPTH);
+
+    const ranked = parseZrangeWithScores(rawRanked);
+    if (ranked.length === 0) {
+      return { window: resolvedWindow, total, items: [] };
+    }
+
+    const galleryIds = ranked.map((entry) => entry.galleryId);
+    const snapshots = await redis.hmget<
+      Record<string, InfoHash | string | null>
+    >(INFO_HASH, ...galleryIds.map(String));
+
+    const likeCounts = new Map<number, number>();
+    const dbMeta = new Map<
+      number,
+      {
+        title: string | null;
+        category: string | null;
+        coverId: number | null;
+        imageCount: number | null;
+        hidden: boolean;
+      }
+    >();
+
+    if (db) {
+      try {
+        const [likeRows, galleryRows] = await Promise.all([
+          db.query(
+            `SELECT gallery_id, COUNT(*)::int AS count
+             FROM user_likes
+             WHERE gallery_id = ANY($1::int[])
+             GROUP BY gallery_id`,
+            [galleryIds]
+          ),
+          db.query(
+            `SELECT id, title, category, cover_image_id, image_count, (hidden_at IS NOT NULL) AS is_hidden
+             FROM galleries
+             WHERE id = ANY($1::int[])`,
+            [galleryIds]
+          ),
+        ]);
+
+        for (const row of likeRows) {
+          const id = parsePositiveIntId(row.gallery_id);
+          const count = Number(row.count ?? 0);
+          if (id !== null && Number.isFinite(count) && count >= 0) {
+            likeCounts.set(id, Math.floor(count));
+          }
+        }
+
+        for (const row of galleryRows) {
+          const id = parsePositiveIntId(row.id);
+          if (id === null) continue;
+          const rawCoverId =
+            row.cover_image_id != null ? Number(row.cover_image_id) : null;
+          const rawImageCount =
+            row.image_count != null ? Number(row.image_count) : null;
+          dbMeta.set(id, {
+            title:
+              typeof row.title === "string" && row.title.trim()
+                ? row.title.trim()
+                : null,
+            category:
+              typeof row.category === "string" && row.category.trim()
+                ? row.category.trim()
+                : null,
+            coverId:
+              rawCoverId !== null && Number.isFinite(rawCoverId) && rawCoverId > 0
+                ? Math.floor(rawCoverId)
+                : null,
+            imageCount:
+              rawImageCount !== null &&
+              Number.isFinite(rawImageCount) &&
+              rawImageCount >= 0
+                ? Math.floor(rawImageCount)
+                : null,
+            hidden: Boolean(row.is_hidden),
+          });
+        }
+      } catch (error) {
+        console.warn(
+          "[gallery-views] popular board DB enrichment failed:",
+          sanitizeDbErrorMessage(error)
+        );
+      }
+    }
+
+    const items: AdminPopularItem[] = ranked.map((entry, idx) => {
+      const info = parseInfoHash(snapshots?.[String(entry.galleryId)]);
+      const snapshotTitle = info?.title?.trim() || "";
+      const snapshotCategory = info?.category?.trim() || null;
+      const snapshotCoverIdRaw =
+        parseInt(String(info?.cover_id || "0"), 10) || 0;
+      const snapshotCoverId = snapshotCoverIdRaw > 0 ? snapshotCoverIdRaw : null;
+      const snapshotImageCount = Math.max(
+        0,
+        parseInt(String(info?.image_count || "0"), 10) || 0
+      );
+
+      const dbRow = dbMeta.get(entry.galleryId);
+      const title =
+        dbRow?.title ?? (snapshotTitle || `Gallery #${entry.galleryId}`);
+      const category = dbRow?.category ?? snapshotCategory;
+      const coverId = dbRow?.coverId ?? snapshotCoverId;
+      const imageCount = dbRow?.imageCount ?? snapshotImageCount;
+
+      return {
+        rank: idx + 1,
+        galleryId: entry.galleryId,
+        title,
+        category,
+        coverId,
+        imageCount,
+        score: entry.score,
+        likeCount: likeCounts.get(entry.galleryId) ?? 0,
+        hidden: dbRow?.hidden ?? false,
+      };
+    });
+
+    return {
+      window: resolvedWindow,
+      total,
+      items,
+    };
+  } catch (error) {
+    console.error(
+      "[gallery-views] getPopularBoardWithScores failed:",
+      sanitizeDbErrorMessage(error)
+    );
+    return { window: resolvedWindow, total: 0, items: [] };
   }
 }

@@ -2,11 +2,13 @@ import { cache } from "react";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { ChevronLeft } from "lucide-react";
+import { parsePositiveIntId } from "@/lib/account-types";
 import { getGallery } from "@/lib/api";
 import GalleryEngagementBar from "@/components/GalleryEngagementBar";
 import GalleryImages from "@/components/GalleryImages";
 import GalleryViewTracker from "@/components/GalleryViewTracker";
 import TagPill from "@/components/TagPill";
+import { isGalleryHidden } from "@/lib/gallery-hidden";
 import { parseGalleryTitle } from "@/lib/gallery-title";
 import {
   cleanGalleryTags,
@@ -21,6 +23,7 @@ import { describeUpstreamError, getErrorMessage } from "@/lib/upstream-error";
 export const revalidate = 3600;
 
 const getCachedGallery = cache((id: string) => getGallery(id));
+const isCachedGalleryHidden = cache((id: number) => isGalleryHidden(id));
 
 interface Props {
   params: Promise<{ id: string }>;
@@ -42,6 +45,10 @@ function getUniqueModels(gallery: GalleryDetail): string[] {
 
 export async function generateMetadata({ params }: Props): Promise<Metadata> {
   const { id } = await params;
+  const numericId = parsePositiveIntId(id);
+  if (numericId && (await isCachedGalleryHidden(numericId))) {
+    return { title: "图集" };
+  }
   try {
     const gallery = await getCachedGallery(id);
     return {
@@ -55,6 +62,10 @@ export async function generateMetadata({ params }: Props): Promise<Metadata> {
 
 export default async function GalleryPage({ params }: Props) {
   const { id } = await params;
+  const numericId = parsePositiveIntId(id);
+  if (numericId && (await isCachedGalleryHidden(numericId))) {
+    notFound();
+  }
   let gallery = null;
   let error: string | null = null;
 

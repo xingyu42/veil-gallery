@@ -176,8 +176,11 @@ describe("GET /api/me/likes", () => {
     expect(res.headers.get("Cache-Control")).toBe("private, no-store");
     expect(res.headers.get("set-cookie")).toContain("vg_session=renewed-tok");
 
+    expect(queries[0]!.sql).toMatch(/LEFT\s+JOIN\s+galleries\s+g\s+ON\s+g\.id\s*=\s*l\.gallery_id/i);
+    expect(queries[0]!.sql).toMatch(/g\.id\s+IS\s+NULL\s+OR\s+g\.hidden_at\s+IS\s+NULL/i);
     expect(queries[1]!.sql).toMatch(/FROM\s+user_likes\s+l/i);
     expect(queries[1]!.sql).toMatch(/LEFT\s+JOIN\s+galleries\s+g\s+ON\s+g\.id\s*=\s*l\.gallery_id/i);
+    expect(queries[1]!.sql).toMatch(/g\.id\s+IS\s+NULL\s+OR\s+g\.hidden_at\s+IS\s+NULL/i);
     expect(queries[1]!.sql).toMatch(/ORDER\s+BY\s+l\.created_at\s+DESC/i);
     expect(queries[1]!.params).toEqual([7, 48, 0]);
 
