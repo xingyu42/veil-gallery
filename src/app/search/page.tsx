@@ -71,7 +71,7 @@ export default async function SearchPage({ searchParams }: Props) {
           category: category || undefined,
           tags,
           sort,
-          limit: 12,
+          limit: 24,
           offset: 0,
           includeMatchedCategories: false,
         }),
@@ -103,15 +103,8 @@ export default async function SearchPage({ searchParams }: Props) {
     }
 
   return (
-    <div className="mx-auto max-w-7xl px-4 py-8 sm:px-6 sm:py-12">
-      <div className="mb-8">
-        <h1 className="font-serif text-3xl tracking-wide text-foreground">
-          搜索图集
-        </h1>
-        <p className="mt-2 text-sm text-subtle">
-          支持中英日混排词、简繁互搜、全部分类与多标签筛选、期号（如 Vol.447）与模糊容错检索
-        </p>
-      </div>
+    <div className="mx-auto max-w-[1800px] px-3 pb-10 pt-4 sm:px-6 sm:pt-5">
+      <h1 className="sr-only">搜索图集</h1>
       <SearchClient
         initialQuery={q}
         initialCategory={category}

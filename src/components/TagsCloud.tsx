@@ -9,6 +9,7 @@ import {
   useRef,
   useState,
 } from "react";
+import { Search } from "lucide-react";
 import SelectDropdown, { type SelectOption } from "./SelectDropdown";
 import type { SearchTagsResult, TagSort } from "@/lib/search-tags";
 import type { TagItem } from "@/lib/types";
@@ -355,7 +356,7 @@ export default function TagsCloud({
   return (
     <>
       <p
-        className="mt-1 text-[0.86rem] text-[color:var(--muted)]"
+        className="mt-1.5 text-xs tabular-nums text-subtle"
         aria-live="polite"
       >
         {activeQuery ? (
@@ -365,33 +366,38 @@ export default function TagsCloud({
               `（全站共 ${directoryTotal.toLocaleString()} 个标签）`}
           </>
         ) : (
-          <>全站共 {total.toLocaleString()} 个标签</>
+          <>共 {total.toLocaleString()} 个标签</>
         )}
-        {total > 0 && ` · 第 ${page.toLocaleString()} / ${totalPages.toLocaleString()} 页`}
+        {total > 0 && `  第 ${page.toLocaleString()} / ${totalPages.toLocaleString()} 页`}
       </p>
 
       <form
         onSubmit={handleSubmit}
         role="search"
-        className="my-5 flex flex-wrap items-center gap-3"
+        className="my-4 flex flex-wrap items-center gap-2.5"
       >
         <div className="relative min-w-[220px] flex-1">
+          <Search
+            className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-subtle"
+            strokeWidth={1.75}
+            aria-hidden="true"
+          />
           <input
             type="search"
             value={query}
             onChange={(event) => {
               setQuery(event.target.value);
             }}
-            placeholder="实时搜索全站 ~15.9 万标签名称..."
+            placeholder="搜索标签名称..."
             aria-label="搜索标签名称"
-            className="w-full rounded-lg border border-[color:var(--border)] bg-[color:var(--card)] py-2.5 pl-3.5 pr-16 text-sm text-foreground placeholder:text-[color:var(--muted)] focus:border-accent focus:outline-none"
+            className="h-10 w-full rounded-full bg-surface pl-10 pr-16 text-sm text-foreground placeholder:text-subtle transition-colors duration-150 ease-[var(--ease-out)] hover:bg-surface-hover focus:bg-surface-hover"
           />
           {query && (
             <button
               type="button"
               onClick={handleClear}
               aria-label="清空标签搜索"
-              className="absolute right-2.5 top-1/2 -translate-y-1/2 rounded px-2 py-1 text-xs text-[color:var(--muted)] transition hover:text-foreground"
+              className="absolute right-3 top-1/2 -translate-y-1/2 rounded-full px-2 py-1 text-xs text-muted transition-colors duration-150 ease-[var(--ease-out)] hover:text-foreground"
             >
               清空
             </button>
@@ -404,7 +410,7 @@ export default function TagsCloud({
           onChange={(val) => handleSortChange(val as TagSort)}
           ariaLabel="标签排序方式"
           className="w-40 shrink-0"
-          triggerClassName="h-[42px] rounded-lg"
+          triggerClassName="h-10"
         />
       </form>
 
@@ -414,7 +420,7 @@ export default function TagsCloud({
           <button
             type="button"
             onClick={() => void fetchTags(query, sortMode, failedPage ?? page)}
-            className="mt-2 text-xs text-accent underline"
+            className="mt-2 text-xs text-foreground underline underline-offset-4"
           >
             重试加载
           </button>
@@ -423,7 +429,7 @@ export default function TagsCloud({
 
       {!error && items.length > 0 && (
         <div
-          className={`flex flex-wrap items-baseline gap-x-3 gap-y-2 leading-[1.9] transition-opacity ${
+          className={`flex flex-wrap items-baseline gap-x-2.5 gap-y-2 leading-[1.9] transition-opacity duration-150 ${
             loading ? "opacity-60" : "opacity-100"
           }`}
         >
@@ -431,14 +437,14 @@ export default function TagsCloud({
             <Link
               key={tag.id}
               href={`/search?tag=${encodeURIComponent(tag.name)}`}
-              title={`${tag.name} · ${tag.gallery_count.toLocaleString()} 个图集`}
-              className="inline-block rounded px-2 py-0.5 text-foreground transition hover:bg-[color:var(--card)] hover:text-accent"
+              title={`${tag.name} ${tag.gallery_count.toLocaleString()} 个图集`}
+              className="inline-block rounded-lg px-2 py-0.5 text-foreground/90 transition-colors duration-150 ease-[var(--ease-out)] hover:bg-surface hover:text-foreground"
               style={{
                 fontSize: `${sizeForCount(tag.gallery_count, maxCount)}em`,
               }}
             >
               <span>{tag.name}</span>
-              <span className="ml-1 text-[0.72em] text-[color:var(--muted)]">
+              <span className="ml-1 text-[0.72em] tabular-nums text-subtle">
                 {tag.gallery_count.toLocaleString()}
               </span>
             </Link>
@@ -448,24 +454,24 @@ export default function TagsCloud({
 
       {!error && loading && items.length === 0 && (
         <div className="flex min-h-40 items-center justify-center py-12">
-          <div className="h-7 w-7 animate-spin rounded-full border-2 border-accent/30 border-t-accent" />
+          <div className="h-6 w-6 animate-spin rounded-full border-2 border-foreground/20 border-t-foreground" />
         </div>
       )}
 
       {!error && !loading && items.length === 0 && (
-        <div className="rounded-xl border border-[color:var(--border)] bg-[color:var(--card)] px-6 py-16 text-center">
-          <p className="text-sm text-[color:var(--muted)]">
+        <div className="rounded-xl border border-border bg-surface px-6 py-16 text-center">
+          <p className="text-sm text-muted">
             {total > 0 && page > totalPages
               ? `第 ${page.toLocaleString()} 页超出当前结果范围（共 ${totalPages.toLocaleString()} 页）`
               : activeQuery
-                ? `未找到与“${activeQuery}”匹配的标签`
-                : "标签索引暂无数据，请稍后再试。"}
+                ? `未找到与「${activeQuery}」匹配的标签`
+                : "标签索引暂无数据，请稍后再试"}
           </p>
           {total > 0 && page > totalPages ? (
             <button
               type="button"
               onClick={() => handlePageChange(totalPages)}
-              className="mt-4 inline-flex items-center rounded-full border border-[color:var(--border)] px-4 py-1.5 text-xs text-foreground transition hover:border-accent/50 hover:text-accent"
+              className="mt-4 inline-flex items-center rounded-full bg-accent px-4 py-2 text-xs font-medium text-accent-foreground transition-opacity duration-150 ease-[var(--ease-out)] hover:opacity-90 active:scale-95"
             >
               回到第 {totalPages.toLocaleString()} 页
             </button>
@@ -474,7 +480,7 @@ export default function TagsCloud({
               <button
                 type="button"
                 onClick={handleClear}
-                className="mt-4 inline-flex items-center rounded-full border border-[color:var(--border)] px-4 py-1.5 text-xs text-foreground transition hover:border-accent/50 hover:text-accent"
+                className="mt-4 inline-flex items-center rounded-full bg-accent px-4 py-2 text-xs font-medium text-accent-foreground transition-opacity duration-150 ease-[var(--ease-out)] hover:opacity-90 active:scale-95"
               >
                 清空筛选查看全部标签
               </button>
@@ -486,24 +492,24 @@ export default function TagsCloud({
       {!error && (total > PAGE_SIZE || page > 1) && (
         <nav
           aria-label="标签分页"
-          className="mt-8 flex items-center justify-center gap-3 border-t border-[color:var(--border)] pt-6"
+          className="mt-8 flex items-center justify-center gap-3 border-t border-border/70 pt-6"
         >
           <button
             type="button"
             disabled={loading || isQueryPending || page <= 1}
             onClick={() => handlePageChange(Math.min(page - 1, totalPages))}
-            className="rounded-lg border border-[color:var(--border)] bg-[color:var(--card)] px-4 py-2 text-sm text-foreground transition hover:border-accent/60 hover:text-accent disabled:cursor-not-allowed disabled:opacity-40"
+            className="rounded-full bg-surface px-4 py-2 text-xs text-foreground transition-colors duration-150 ease-[var(--ease-out)] hover:bg-surface-hover active:scale-95 disabled:cursor-not-allowed disabled:opacity-40"
           >
             上一页
           </button>
-          <span className="text-sm text-[color:var(--muted)]">
+          <span className="text-xs tabular-nums text-subtle">
             第 {page.toLocaleString()} / {totalPages.toLocaleString()} 页
           </span>
           <button
             type="button"
             disabled={loading || isQueryPending || !hasNext}
             onClick={() => handlePageChange(page + 1)}
-            className="rounded-lg border border-[color:var(--border)] bg-[color:var(--card)] px-4 py-2 text-sm text-foreground transition hover:border-accent/60 hover:text-accent disabled:cursor-not-allowed disabled:opacity-40"
+            className="rounded-full bg-surface px-4 py-2 text-xs text-foreground transition-colors duration-150 ease-[var(--ease-out)] hover:bg-surface-hover active:scale-95 disabled:cursor-not-allowed disabled:opacity-40"
           >
             下一页
           </button>

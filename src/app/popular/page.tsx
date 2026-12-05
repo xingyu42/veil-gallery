@@ -13,7 +13,7 @@ export const metadata: Metadata = {
   title: "热门图集",
 };
 
-const PAGE_SIZE = 12;
+const PAGE_SIZE = 24;
 
 const TABS: { key: PopularWindow; label: string }[] = [
   { key: "day", label: "今日" },
@@ -48,31 +48,41 @@ export default async function PopularPage({ searchParams }: Props) {
   });
 
   return (
-    <div className="mx-auto max-w-7xl px-4 py-8 sm:px-6 sm:py-12">
-      <div className="mb-8">
-        <p className="mb-2 text-[10px] tracking-[0.3em] text-accent">TRENDING</p>
-        <h1 className="font-serif text-3xl tracking-wide text-foreground">
-          热门图集
-        </h1>
-      </div>
+    <div className="mx-auto max-w-[1800px] px-3 pb-10 pt-3 sm:px-6 sm:pt-4">
+      <div className="mb-4 flex flex-wrap items-center justify-between gap-4 border-b border-border/70 pb-2.5">
+        <div className="flex items-center gap-5">
+          <h1 className="pb-1 text-sm font-semibold tracking-tight text-foreground">
+            热门
+          </h1>
+          <nav
+            aria-label="热门榜单周期"
+            className="flex items-center gap-4 text-[13px] sm:gap-5"
+          >
+            {TABS.map((tab) => {
+              const active = tab.key === window;
+              return (
+                <Link
+                  key={tab.key}
+                  href={tab.key === "day" ? "/popular" : `/popular?window=${tab.key}`}
+                  aria-current={active ? "page" : undefined}
+                  className={`relative pb-1 transition-colors duration-150 ease-[var(--ease-out)] ${
+                    active
+                      ? "font-medium text-foreground after:absolute after:inset-x-0 after:bottom-0 after:h-[1.5px] after:bg-foreground"
+                      : "text-muted hover:text-foreground"
+                  }`}
+                >
+                  {tab.label}
+                </Link>
+              );
+            })}
+          </nav>
+        </div>
 
-      <div className="mb-8 flex flex-wrap gap-2">
-        {TABS.map((tab) => {
-          const active = tab.key === window;
-          return (
-            <Link
-              key={tab.key}
-              href={tab.key === "day" ? "/popular" : `/popular?window=${tab.key}`}
-              className={
-                active
-                  ? "rounded-full bg-accent px-4 py-1.5 text-sm font-medium text-accent-foreground"
-                  : "rounded-full border border-border px-4 py-1.5 text-sm text-muted transition hover:border-accent/50 hover:text-accent"
-              }
-            >
-              {tab.label}
-            </Link>
-          );
-        })}
+        {initial.total > 0 && (
+          <span className="text-xs tabular-nums text-subtle">
+            {initial.total.toLocaleString()} 套上榜
+          </span>
+        )}
       </div>
 
       {initial.items.length > 0 ? (
@@ -83,7 +93,15 @@ export default async function PopularPage({ searchParams }: Props) {
           pageSize={PAGE_SIZE}
         />
       ) : (
-        <p className="py-20 text-center text-subtle">{EMPTY_HINT[window]}</p>
+        <div className="rounded-xl border border-border bg-surface px-4 py-20 text-center">
+          <p className="text-sm text-muted">{EMPTY_HINT[window]}</p>
+          <Link
+            href="/"
+            className="mt-5 inline-flex items-center rounded-full bg-accent px-4 py-2 text-xs font-medium text-accent-foreground transition-opacity duration-150 ease-[var(--ease-out)] hover:opacity-90 active:scale-95"
+          >
+            回到最新图流
+          </Link>
+        </div>
       )}
     </div>
   );

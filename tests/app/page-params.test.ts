@@ -1,4 +1,5 @@
 import { createElement, type ReactNode } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(async () => {
@@ -26,29 +27,30 @@ vi.mock("@/components/TagsCloud", () => ({
   default: (props: Record<string, unknown>) =>
     createElement("div", { "data-props": JSON.stringify(props) }),
 }));
-vi.mock("@/components/FilterBar", () => ({ default: () => null }));
-vi.mock("@/components/InfiniteGalleries", () => ({ default: () => null }));
-vi.mock("@/components/FeaturedBar", () => ({ default: () => null }));
-vi.mock("@/components/HomeGalleryPreview", () => ({ default: () => null }));
+vi.mock("@/components/HomeFeed", () => ({
+  default: (props: Record<string, unknown>) =>
+    createElement("div", {
+      "data-initial-category": String(props.initialCategory ?? ""),
+      "data-initial-tab": String(props.initialTab ?? ""),
+    }),
+}));
 vi.mock("@/lib/db", () => ({ getDb: vi.fn(() => null) }));
 vi.mock("@/lib/api", () => ({
   getGalleries: vi.fn().mockResolvedValue({
     items: [],
     total: 0,
-    limit: 12,
+    limit: 24,
     offset: 0,
     has_next: false,
     next_offset: 0,
   }),
-  getSiteConfig: vi.fn(),
-  getFeaturedTags: vi.fn(),
+  getFeaturedTags: vi.fn().mockResolvedValue({ items: [] }),
 }));
 vi.mock("@/lib/start-offset", () => ({
   resolveGalleryBoundaryOffset: vi.fn().mockResolvedValue(0),
 }));
 
 import HomePage from "@/app/page";
-import GalleriesPage from "@/app/galleries/page";
 import SearchPage from "@/app/search/page";
 import TagsPage from "@/app/tags/page";
 
@@ -77,24 +79,14 @@ describe("RSC duplicate query param normalization", () => {
       })
     ).resolves.toBeTruthy();
 
-    await expect(
-      GalleriesPage({
-        searchParams: Promise.resolve({
-          category: ["Cosplay", "Japan"],
-        }),
-      })
-    ).resolves.toBeTruthy();
-
-    let redirectDigest = "";
-    try {
-      await HomePage({
-        searchParams: Promise.resolve({ category: ["Cosplay", "Japan"] }),
-      });
-    } catch (error) {
-      redirectDigest = String((error as { digest?: unknown }).digest ?? "");
-    }
-    expect(redirectDigest).toBe(
-      "NEXT_REDIRECT;replace;/galleries?category=Cosplay;307;"
-    );
+    const homeElement = await HomePage({
+      searchParams: Promise.resolve({
+        category: ["Cosplay", "Japan"],
+        tab: ["saved", "feed"],
+      }),
+    });
+    const html = renderToStaticMarkup(homeElement);
+    expect(html).toContain('data-initial-category="Cosplay"');
+    expect(html).toContain('data-initial-tab="saved"');
   });
 });

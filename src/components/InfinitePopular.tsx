@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import GalleryCard from "./GalleryCard";
+import MasonryGrid from "./MasonryGrid";
 import type { PopularPage } from "@/lib/gallery-views";
 
 export type PopularPageData = Pick<
@@ -19,7 +19,7 @@ const FETCH_TIMEOUT_MS = 15_000;
 export default function InfinitePopular({
   initial,
   window,
-  pageSize = 12,
+  pageSize = 24,
 }: {
   initial: PopularPageData;
   window: string;
@@ -79,33 +79,30 @@ export default function InfinitePopular({
 
   return (
     <div>
-      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4">
-        {items.map((g) => (
-          <GalleryCard key={g.id} gallery={g} />
-        ))}
-      </div>
+      <MasonryGrid items={items} />
       <div
         ref={sentinelRef}
         className="flex min-h-24 items-center justify-center py-6"
       >
         {loading && (
-          <div className="h-7 w-7 animate-spin rounded-full border-2 border-accent/30 border-t-accent" />
+          <div className="h-6 w-6 animate-spin rounded-full border-2 border-foreground/20 border-t-foreground" />
         )}
       </div>
       {error && (
-        <div className="py-4 text-center text-sm text-subtle">
+        <div className="py-4 text-center text-sm text-status-danger">
           加载失败
           <button
+            type="button"
             onClick={() => void loadMore()}
-            className="ml-3 text-accent underline"
+            className="ml-3 text-foreground underline underline-offset-4 transition-colors duration-150 hover:text-muted"
           >
             重试
           </button>
         </div>
       )}
       {!loading && !hasMore && items.length > 0 && (
-        <p className="py-6 text-center text-sm text-subtle">
-          已经到底了 · 共 {items.length} 个图集
+        <p className="py-6 text-center text-xs tabular-nums text-subtle">
+          已加载全部 {items.length} 套热门图集
         </p>
       )}
     </div>

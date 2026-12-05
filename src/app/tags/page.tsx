@@ -66,9 +66,9 @@ export default async function TagsPage({ searchParams }: Props) {
   }
 
   return (
-    <div className="mx-auto max-w-[1200px] px-4 py-6 sm:px-6 lg:px-8">
-      <h1 className="font-serif text-3xl font-bold tracking-wide text-foreground">
-        全部标签
+    <div className="mx-auto max-w-[1800px] px-3 pb-10 pt-4 sm:px-6 sm:pt-5">
+      <h1 className="text-lg font-semibold tracking-tight text-foreground sm:text-xl">
+        标签目录
       </h1>
       <TagsCloud
         initialQuery={q}

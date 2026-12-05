@@ -8,14 +8,15 @@ import {
   useRef,
   useState,
 } from "react";
-import GalleryCard from "./GalleryCard";
+import { Plus, Search, X } from "lucide-react";
+import MasonryGrid from "./MasonryGrid";
 import SelectDropdown, { type SelectOption } from "./SelectDropdown";
 import type { SearchGalleriesResult, SearchSort } from "@/lib/search-galleries";
 import { dedupeTags } from "@/lib/search-tag-utils";
 import type { CategoryItem, GalleryListItem, TagItem } from "@/lib/types";
 
 const DEBOUNCE_MS = 300;
-const PAGE_SIZE = 12;
+const PAGE_SIZE = 24;
 const FETCH_TIMEOUT_MS = 15_000;
 const EMPTY_TAGS: string[] = [];
 const EMPTY_CATEGORIES: CategoryItem[] = [];
@@ -600,31 +601,33 @@ export default function SearchClient({
 
   const summaryLabel = (() => {
     if (loading) return "正在搜索...";
-    if (query.trim()) return `找到 ${total} 个相关图集`;
+    if (query.trim()) return `找到 ${total.toLocaleString()} 套`;
     const parts: string[] = [];
-    if (category.trim()) parts.push(`分类“${category.trim()}”`);
+    if (category.trim()) parts.push(`分类 ${category.trim()}`);
     if (tags.length > 0) {
-      parts.push(`标签 ${tags.map((t) => `#${t}`).join(" + ")}`);
+      parts.push(tags.map((t) => `#${t}`).join(" "));
     }
-    if (parts.length > 0) return `${parts.join(" · ")} · 共 ${total} 个图集`;
-    return `共 ${total} 个可展示图集`;
+    if (parts.length > 0) {
+      return `${parts.join(" ")} 共 ${total.toLocaleString()} 套`;
+    }
+    return `共 ${total.toLocaleString()} 套`;
   })();
 
   const emptyLabel = (() => {
     const scopeParts: string[] = [];
-    if (category.trim()) scopeParts.push(`分类：${category.trim()}`);
+    if (category.trim()) scopeParts.push(`分类 ${category.trim()}`);
     if (tags.length > 0) {
-      scopeParts.push(`标签：${tags.map((t) => `#${t}`).join(" + ")}`);
+      scopeParts.push(`标签 ${tags.map((t) => `#${t}`).join(" ")}`);
     }
     const scopeSuffix =
       scopeParts.length > 0 ? `（${scopeParts.join("，")}）` : "";
     if (query.trim()) {
-      return `未找到与“${query.trim()}”${scopeSuffix}匹配的图集`;
+      return `未找到与「${query.trim()}」${scopeSuffix}匹配的图集`;
     }
     if (scopeParts.length > 0) {
-      return `${scopeParts.join(" · ")} 下暂无可展示的图集`;
+      return `${scopeParts.join("，")} 下暂无可展示的图集`;
     }
-    return "索引中暂无可展示的图集";
+    return "暂无可展示的图集";
   })();
 
   return (
@@ -632,23 +635,28 @@ export default function SearchClient({
       <form
         onSubmit={handleSubmit}
         role="search"
-        className="mb-6 flex flex-col gap-3 sm:flex-row sm:items-center"
+        className="mb-4 flex flex-col gap-2.5 sm:flex-row sm:items-center"
       >
-        <div className="relative flex-1">
+        <div className="relative flex flex-1 items-center">
+          <Search
+            className="pointer-events-none absolute left-3.5 h-4 w-4 text-subtle"
+            strokeWidth={1.75}
+            aria-hidden="true"
+          />
           <input
             type="search"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder="输入关键词、期号（如 Vol.447）、简体或繁体、日文或英文..."
+            placeholder="搜索模特、厂牌、期号或关键词..."
             aria-label="搜索图集关键词"
-            className="h-11 w-full rounded-xl border border-border bg-card pl-4 pr-20 text-sm text-foreground placeholder:text-subtle transition focus:border-accent/60 focus:outline-none"
+            className="h-10 w-full rounded-full bg-surface pl-10 pr-20 text-sm text-foreground placeholder:text-subtle transition-colors duration-150 ease-[var(--ease-out)] hover:bg-surface-hover focus:bg-surface-hover"
           />
           {query && (
             <button
               type="button"
               onClick={handleClear}
               aria-label="清空搜索"
-              className="absolute right-11 top-1/2 -translate-y-1/2 rounded-md px-2 py-1 text-xs text-muted transition hover:text-foreground"
+              className="absolute right-10 top-1/2 -translate-y-1/2 rounded-full px-2 py-1 text-xs text-muted transition-colors duration-150 ease-[var(--ease-out)] hover:text-foreground"
             >
               清空
             </button>
@@ -656,22 +664,9 @@ export default function SearchClient({
           <button
             type="submit"
             aria-label="搜索"
-            className="absolute right-2 top-1/2 flex h-8 w-8 -translate-y-1/2 items-center justify-center rounded-lg text-muted transition hover:text-accent"
+            className="absolute right-1.5 top-1/2 flex h-7 w-7 -translate-y-1/2 items-center justify-center rounded-full text-muted transition-colors duration-150 ease-[var(--ease-out)] hover:bg-surface-hover hover:text-foreground"
           >
-            <svg
-              xmlns="http://www.w3.org/2000/svg"
-              width="17"
-              height="17"
-              viewBox="0 0 24 24"
-              fill="none"
-              stroke="currentColor"
-              strokeWidth="2"
-              strokeLinecap="round"
-              strokeLinejoin="round"
-            >
-              <circle cx="11" cy="11" r="8" />
-              <path d="m21 21-4.3-4.3" />
-            </svg>
+            <Search className="h-3.5 w-3.5" strokeWidth={1.75} aria-hidden="true" />
           </button>
         </div>
 
@@ -681,32 +676,30 @@ export default function SearchClient({
           onChange={handleCategoryChange}
           ariaLabel="按分类筛选"
           className="sm:w-56"
+          triggerClassName="h-10"
         />
       </form>
 
-      <div className="mb-6 flex flex-wrap items-center justify-between gap-3">
-        <div className="flex flex-wrap items-center gap-2.5">
-          <div className="flex items-center gap-2">
-            <span className="text-xs text-subtle">排序</span>
-            <div className="inline-flex rounded-lg border border-border bg-card p-1">
-              {SORT_OPTIONS.map((option) => {
-                const active = sort === option.value;
-                return (
-                  <button
-                    key={option.value}
-                    type="button"
-                    onClick={() => handleSortChange(option.value)}
-                    className={`rounded-md px-3 py-1 text-xs font-medium transition ${
-                      active
-                        ? "bg-accent text-accent-foreground"
-                        : "text-muted hover:text-foreground"
-                    }`}
-                  >
-                    {option.label}
-                  </button>
-                );
-              })}
-            </div>
+      <div className="mb-4 flex flex-wrap items-center justify-between gap-3 border-b border-border/70 pb-3">
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="inline-flex rounded-full bg-surface p-0.5">
+            {SORT_OPTIONS.map((option) => {
+              const active = sort === option.value;
+              return (
+                <button
+                  key={option.value}
+                  type="button"
+                  onClick={() => handleSortChange(option.value)}
+                  className={`rounded-full px-3 py-1 text-xs font-medium transition-colors duration-150 ease-[var(--ease-out)] ${
+                    active
+                      ? "bg-accent text-accent-foreground"
+                      : "text-muted hover:text-foreground"
+                  }`}
+                >
+                  {option.label}
+                </button>
+              );
+            })}
           </div>
 
           {category && (
@@ -714,10 +707,10 @@ export default function SearchClient({
               type="button"
               onClick={() => handleCategoryChange("")}
               aria-label={`移除分类 ${category}`}
-              className="inline-flex items-center gap-1.5 rounded-full bg-accent/10 px-3 py-1 text-xs text-accent ring-1 ring-accent/40 transition hover:bg-accent/20"
+              className="inline-flex items-center gap-1 rounded-full bg-surface-hover px-3 py-1 text-xs text-foreground transition-colors duration-150 ease-[var(--ease-out)] hover:bg-accent hover:text-accent-foreground"
             >
-              <span>分类: {category}</span>
-              <span aria-hidden="true">×</span>
+              <span>分类 {category}</span>
+              <X className="h-3 w-3" strokeWidth={1.75} aria-hidden="true" />
             </button>
           )}
 
@@ -727,10 +720,10 @@ export default function SearchClient({
               type="button"
               onClick={() => handleRemoveTag(tag)}
               aria-label={`移除标签 ${tag}`}
-              className="inline-flex items-center gap-1.5 rounded-full bg-accent/10 px-3 py-1 text-xs text-accent ring-1 ring-accent/40 transition hover:bg-accent/20"
+              className="inline-flex items-center gap-1 rounded-full bg-surface-hover px-3 py-1 text-xs text-foreground transition-colors duration-150 ease-[var(--ease-out)] hover:bg-accent hover:text-accent-foreground"
             >
               <span>#{tag}</span>
-              <span aria-hidden="true">×</span>
+              <X className="h-3 w-3" strokeWidth={1.75} aria-hidden="true" />
             </button>
           ))}
 
@@ -740,29 +733,31 @@ export default function SearchClient({
               value={tagInput}
               onChange={(e) => setTagInput(e.target.value)}
               onKeyDown={handleTagInputKeyDown}
-              placeholder="+ 添加标签筛选..."
+              placeholder="+ 添加标签"
               aria-label="添加标签筛选"
-              className="h-8 w-36 rounded-full border border-border bg-card pl-3 pr-7 text-xs text-foreground placeholder:text-subtle transition focus:w-44 focus:border-accent/60 focus:outline-none"
+              className="h-8 w-32 rounded-full bg-surface pl-3 pr-7 text-xs text-foreground placeholder:text-subtle transition-[width,background-color] duration-150 ease-[var(--ease-out)] hover:bg-surface-hover focus:w-44 focus:bg-surface-hover"
             />
             {tagInput.trim() && (
               <button
                 type="button"
                 onClick={() => handleAddTag(tagInput)}
                 aria-label="确认添加标签"
-                className="absolute right-1.5 top-1/2 flex h-5 w-5 -translate-y-1/2 items-center justify-center rounded-full text-xs text-accent transition hover:bg-accent/15"
+                className="absolute right-1.5 top-1/2 flex h-5 w-5 -translate-y-1/2 items-center justify-center rounded-full text-foreground transition-colors duration-150 hover:bg-surface-hover"
               >
-                +
+                <Plus className="h-3.5 w-3.5" strokeWidth={1.75} aria-hidden="true" />
               </button>
             )}
           </div>
         </div>
 
-        {!error && <p className="text-xs text-subtle">{summaryLabel}</p>}
+        {!error && (
+          <p className="text-xs tabular-nums text-subtle">{summaryLabel}</p>
+        )}
       </div>
 
       {!error && query.trim() && matchedCategories.length > 0 && (
-        <div className="mb-6 flex flex-wrap items-center gap-2 rounded-xl border border-border bg-card/60 px-4 py-3">
-          <span className="text-xs text-subtle">命中分类</span>
+        <div className="mb-4 flex flex-wrap items-center gap-1.5 rounded-xl border border-border bg-surface px-3.5 py-2.5">
+          <span className="mr-1 text-xs text-subtle">匹配分类</span>
           {matchedCategories.slice(0, 6).map((cat) => {
             const active = category === cat.name;
             return (
@@ -772,14 +767,20 @@ export default function SearchClient({
                 onClick={() =>
                   handleCategoryChange(active ? "" : cat.name)
                 }
-                className={`rounded-full px-3 py-1 text-xs transition ${
+                className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-xs transition-colors duration-150 ease-[var(--ease-out)] active:scale-95 ${
                   active
-                    ? "bg-accent text-accent-foreground"
-                    : "border border-border bg-card text-muted hover:border-accent/50 hover:text-accent"
+                    ? "bg-accent font-medium text-accent-foreground"
+                    : "text-muted hover:bg-surface-hover hover:text-foreground"
                 }`}
               >
-                {cat.name}
-                <span className="ml-1.5 opacity-60">{cat.gallery_count}</span>
+                <span>{cat.name}</span>
+                <span
+                  className={`tabular-nums text-[11px] ${
+                    active ? "text-accent-foreground/70" : "text-subtle"
+                  }`}
+                >
+                  {cat.gallery_count}
+                </span>
               </button>
             );
           })}
@@ -787,12 +788,12 @@ export default function SearchClient({
       )}
 
       {error && (
-        <div className="mb-8 rounded-xl border border-amber-500/30 bg-amber-500/10 px-4 py-4 text-center text-sm text-status-warning">
+        <div className="mb-6 rounded-xl border border-amber-500/30 bg-amber-500/10 px-4 py-4 text-center text-sm text-status-warning">
           <p>{error}</p>
           <button
             type="button"
             onClick={() => void runSearch(query, category, tags, sort)}
-            className="mt-2 text-xs text-accent underline"
+            className="mt-2 text-xs text-foreground underline underline-offset-4"
           >
             重试搜索
           </button>
@@ -802,14 +803,14 @@ export default function SearchClient({
       {!error && query.trim() && matchedTags.length > 0 && (
         <section
           aria-label="相关标签"
-          className="mb-6 rounded-xl border border-border bg-card/60 px-4 py-3"
+          className="mb-4 rounded-xl border border-border bg-surface px-3.5 py-2.5"
         >
           <div className="mb-2 flex items-center justify-between">
-            <h2 className="text-xs font-medium text-subtle">
-              相关标签（点击加入或移除交集筛选）
+            <h2 className="text-xs text-subtle">
+              相关标签（点击加入或移除筛选）
             </h2>
           </div>
-          <div className="flex flex-wrap gap-2">
+          <div className="flex flex-wrap gap-1.5">
             {matchedTags.slice(0, 12).map((tag) => {
               const active = selectedTagKeys.has(normalizeTagKey(tag.name));
               return (
@@ -818,14 +819,18 @@ export default function SearchClient({
                   type="button"
                   onClick={() => handleToggleTag(tag.name)}
                   aria-pressed={active}
-                  className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-xs transition ${
+                  className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-xs transition-colors duration-150 ease-[var(--ease-out)] active:scale-95 ${
                     active
-                      ? "bg-accent text-accent-foreground"
-                      : "border border-border bg-card text-muted hover:border-accent/60 hover:bg-accent/10 hover:text-accent"
+                      ? "bg-accent font-medium text-accent-foreground"
+                      : "text-muted hover:bg-surface-hover hover:text-foreground"
                   }`}
                 >
                   <span>#{tag.name}</span>
-                  <span className={active ? "opacity-80" : "text-subtle"}>
+                  <span
+                    className={`tabular-nums text-[11px] ${
+                      active ? "text-accent-foreground/70" : "text-subtle"
+                    }`}
+                  >
                     {tag.gallery_count}
                   </span>
                 </button>
@@ -835,24 +840,18 @@ export default function SearchClient({
         </section>
       )}
 
-      {!error && items.length > 0 && (
-        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4">
-          {items.map((gallery) => (
-            <GalleryCard key={gallery.id} gallery={gallery} />
-          ))}
-        </div>
-      )}
+      {!error && items.length > 0 && <MasonryGrid items={items} />}
 
       {!error && !loading && items.length === 0 && (
-        <div className="rounded-xl border border-border bg-card px-6 py-16 text-center">
+        <div className="rounded-xl border border-border bg-surface px-6 py-16 text-center">
           <p className="text-sm text-muted">{emptyLabel}</p>
           {hasFilters && (
             <button
               type="button"
               onClick={handleClearAll}
-              className="mt-4 inline-flex items-center rounded-full border border-border px-4 py-1.5 text-xs text-foreground transition hover:border-accent/50 hover:text-accent"
+              className="mt-4 inline-flex items-center rounded-full bg-accent px-4 py-2 text-xs font-medium text-accent-foreground transition-opacity duration-150 ease-[var(--ease-out)] hover:opacity-90 active:scale-95"
             >
-              清空筛选条件查看全部图集
+              清空筛选查看全部图集
             </button>
           )}
         </div>
@@ -863,7 +862,7 @@ export default function SearchClient({
         className="flex min-h-20 items-center justify-center py-6"
       >
         {(loading || loadingMore) && (
-          <div className="h-7 w-7 animate-spin rounded-full border-2 border-accent/30 border-t-accent" />
+          <div className="h-6 w-6 animate-spin rounded-full border-2 border-foreground/20 border-t-foreground" />
         )}
       </div>
 
@@ -873,7 +872,7 @@ export default function SearchClient({
           <button
             type="button"
             onClick={() => void loadMore(true)}
-            className="mt-2 text-xs text-accent underline"
+            className="mt-2 text-xs text-foreground underline underline-offset-4"
           >
             重试加载更多
           </button>
@@ -886,8 +885,8 @@ export default function SearchClient({
         !loadingMore &&
         !hasMore &&
         items.length > 0 && (
-        <p className="pb-6 text-center text-sm text-subtle">
-          已经到底了 · 共 {items.length} 个图集
+        <p className="pb-6 text-center text-xs tabular-nums text-subtle">
+          已加载全部 {items.length} 套图集
         </p>
       )}
     </div>

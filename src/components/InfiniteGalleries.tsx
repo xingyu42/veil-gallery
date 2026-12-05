@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import GalleryCard from "./GalleryCard";
+import MasonryGrid from "./MasonryGrid";
 import { describeUpstreamError } from "@/lib/upstream-error";
 import type { GalleryListItem, Paginated } from "@/lib/types";
 
@@ -314,25 +314,22 @@ export default function InfiniteGalleries({
 
   return (
     <div>
-      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4">
-        {items.map((g) => (
-          <GalleryCard key={g.id} gallery={g} />
-        ))}
-      </div>
+      <MasonryGrid items={items} />
       <div
         ref={sentinelRef}
         className="flex min-h-24 items-center justify-center py-6"
       >
         {loading && (
-          <div className="h-7 w-7 animate-spin rounded-full border-2 border-accent/30 border-t-accent" />
+          <div className="h-6 w-6 animate-spin rounded-full border-2 border-foreground/20 border-t-foreground" />
         )}
       </div>
       {error && (
         <div className="py-4 text-center text-sm text-status-danger">
-          {describeUpstreamError(error, "源站限流中，请稍后再试")}
+          {describeUpstreamError(error, "加载受限，请稍后再试")}
           <button
+            type="button"
             onClick={() => void loadMore()}
-            className="ml-3 text-accent underline"
+            className="ml-3 text-foreground underline underline-offset-4 transition-colors duration-150 hover:text-muted"
           >
             重试
           </button>
@@ -342,16 +339,17 @@ export default function InfiniteGalleries({
         <div className="py-6 text-center text-sm text-subtle">
           暂时没有更多可展示的图集
           <button
+            type="button"
             onClick={() => void resumeAfterEmptyStop()}
-            className="ml-3 text-accent underline"
+            className="ml-3 text-foreground underline underline-offset-4 transition-colors duration-150 hover:text-muted"
           >
             继续尝试
           </button>
         </div>
       )}
       {!loading && !hasMore && items.length > 0 && stoppedReason !== "empty" && (
-        <p className="py-6 text-center text-sm text-subtle">
-          已经到底了 · 共 {items.length} 个图集
+        <p className="py-6 text-center text-xs text-subtle">
+          已加载全部 {items.length} 套图集
         </p>
       )}
       {!loading && !hasMore && items.length === 0 && stoppedReason !== "empty" && (

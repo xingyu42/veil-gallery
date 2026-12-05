@@ -1,111 +1,125 @@
-import Link from "next/link";
-import { redirect } from "next/navigation";
-import { Suspense } from "react";
-import { getSiteConfig, getFeaturedTags } from "@/lib/api";
+import HomeFeed from "@/components/HomeFeed";
+import { getFeaturedTags, getGalleries } from "@/lib/api";
+import { getDb } from "@/lib/db";
+import { sanitizeDbErrorMessage } from "@/lib/db-error";
+import { withSearchCache } from "@/lib/search-cache";
+import {
+  CATEGORY_FILTER_UNAVAILABLE_MESSAGE,
+  getSearchCategories,
+} from "@/lib/search-categories";
+import {
+  isGalleryIndexReady,
+  loadCachedGallerySearch,
+} from "@/lib/search-galleries";
 import { firstQueryParam } from "@/lib/search-sql";
-import FeaturedBar from "@/components/FeaturedBar";
-import HomeGalleryPreview from "@/components/HomeGalleryPreview";
+import { resolveGalleryBoundaryOffset } from "@/lib/start-offset";
+import type {
+  CategoryItem,
+  FeaturedTag,
+  GalleryListItem,
+  Paginated,
+} from "@/lib/types";
+import { describeUpstreamError, getErrorMessage } from "@/lib/upstream-error";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 180;
 
 interface Props {
-  searchParams: Promise<{ category?: string | string[] }>;
+  searchParams: Promise<{
+    category?: string | string[];
+    tab?: string | string[];
+  }>;
 }
 
-async function SiteScale() {
-  try {
-    const config = await getSiteConfig();
-    const scale = config.scale;
-    return (
-      <p className="relative mt-4 text-xs text-subtle">
-        {scale.galleries.toLocaleString()} 图集 · {scale.images.toLocaleString()} 图片 ·{" "}
-        {scale.tags.toLocaleString()} 标签
-      </p>
-    );
-  } catch (error) {
-    console.error("[home] Site config unavailable:", error);
-    return null;
-  }
-}
-
-async function FeaturedTagsSection() {
-  try {
-    const tags = await getFeaturedTags();
-    if (!tags.items?.length) return null;
-    return (
-      <div className="mb-10">
-        <FeaturedBar featuredTags={tags.items} />
-      </div>
-    );
-  } catch (error) {
-    console.error("[home] Featured tags unavailable:", error);
-    return null;
-  }
-}
+type HomeFeedPage = Paginated<GalleryListItem> & {
+  next_offset?: number;
+  source?: "index" | "upstream";
+};
 
 export default async function HomePage({ searchParams }: Props) {
   const params = await searchParams;
   const category = firstQueryParam(params.category);
-  if (category) {
-    redirect(`/galleries?category=${encodeURIComponent(category)}`);
+  const rawTab = firstQueryParam(params.tab);
+  const initialTab = rawTab === "saved" ? "saved" : "feed";
+
+  let initialPage: HomeFeedPage | null = null;
+  let initialError: string | null = null;
+  let categories: CategoryItem[] = [];
+  let featuredTags: FeaturedTag[] = [];
+  let usingIndex = false;
+
+  try {
+    const db = getDb();
+    if (db) {
+      const [indexPage, indexCategories, baselineReady] = await Promise.all([
+        loadCachedGallerySearch(db, "home-ssr", {
+          category: category || undefined,
+          sort: "latest",
+          limit: 24,
+          offset: 0,
+        }),
+        withSearchCache(["search-categories"], 300, () =>
+          getSearchCategories(db)
+        ),
+        withSearchCache(["gallery-index-ready"], 300, () =>
+          isGalleryIndexReady(db)
+        ),
+      ]);
+      const ready =
+        baselineReady ||
+        (Boolean(category) && indexPage.total > 0) ||
+        indexPage.items.length > 0;
+      if (ready) {
+        initialPage = { ...indexPage, source: "index" };
+        categories = indexCategories;
+        usingIndex = true;
+      }
+    }
+  } catch (error) {
+    console.warn(
+      "[home] Neon index unavailable, falling back to upstream:",
+      sanitizeDbErrorMessage(error)
+    );
+  }
+
+  if (!usingIndex) {
+    if (category) {
+      initialError = CATEGORY_FILTER_UNAVAILABLE_MESSAGE;
+    } else {
+      try {
+        const upstreamData = await getGalleries(
+          24,
+          await resolveGalleryBoundaryOffset()
+        );
+        if (upstreamData && Array.isArray(upstreamData.items)) {
+          initialPage = { ...upstreamData, source: "upstream" };
+        }
+      } catch (error) {
+        initialError = describeUpstreamError(
+          getErrorMessage(error, "图集加载失败"),
+          "源站限流中，请稍后再试"
+        );
+      }
+    }
+  }
+
+  try {
+    const tagsRes = await getFeaturedTags();
+    if (tagsRes?.items?.length) {
+      featuredTags = tagsRes.items;
+    }
+  } catch {
+    // Non-critical strip: silently omit featured tags if upstream fails.
   }
 
   return (
-    <div className="mx-auto max-w-7xl px-4 py-8 sm:px-6 sm:py-12">
-      <section className="relative mb-12 overflow-hidden border-y border-border py-12 text-center sm:py-16">
-        <div className="pointer-events-none absolute inset-0 bg-[radial-gradient(circle_at_50%_0%,var(--hero-glow),transparent_58%)]" />
-        <p className="relative mb-4 text-[10px] tracking-[0.4em] text-accent">
-          CURATED PHOTOGRAPHY
-        </p>
-        <h1 className="relative font-serif text-4xl font-medium tracking-tight text-foreground sm:text-6xl">
-          <span className="text-accent">Veil</span> Gallery
-        </h1>
-        <p className="relative mx-auto mt-4 max-w-2xl text-base leading-7 text-muted">
-          现代时尚写真 · 精选标签发现
-        </p>
-        <Suspense fallback={null}>
-          <SiteScale />
-        </Suspense>
-        <div className="relative mt-7 flex flex-wrap justify-center gap-3">
-          <Link
-            href="/galleries"
-            className="rounded-full bg-accent px-5 py-2.5 text-sm font-medium text-accent-foreground transition hover:brightness-110"
-          >
-            浏览全部图集
-          </Link>
-          <Link
-            href="/tags"
-            className="rounded-full border border-border px-5 py-2.5 text-sm text-muted transition hover:border-accent/50 hover:text-accent"
-          >
-            按标签发现
-          </Link>
-        </div>
-      </section>
-
-      <Suspense fallback={null}>
-        <FeaturedTagsSection />
-      </Suspense>
-
-      <section>
-        <div className="mb-6 flex items-end justify-between gap-4">
-          <div>
-            <p className="mb-2 text-[10px] tracking-[0.3em] text-accent">
-              A PLACE TO BEGIN
-            </p>
-            <h2 className="font-serif text-2xl tracking-wide text-foreground">
-              从这些图集开始
-            </h2>
-          </div>
-          <Link
-            href="/galleries"
-            className="shrink-0 text-sm text-accent transition hover:text-accent"
-          >
-            全部图集 →
-          </Link>
-        </div>
-        <HomeGalleryPreview />
-      </section>
-    </div>
+    <HomeFeed
+      initialPage={initialPage}
+      initialError={initialError}
+      categories={categories}
+      featuredTags={featuredTags}
+      initialCategory={category || null}
+      initialTab={initialTab}
+    />
   );
 }

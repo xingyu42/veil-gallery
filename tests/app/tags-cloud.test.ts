@@ -30,7 +30,7 @@ describe("TagsCloud URL parameter restoration", () => {
 
   it("ignores history state synchronization when pathname is not /tags", () => {
     expect(shouldHandleTagsHistoryLocation("/tags")).toBe(true);
-    expect(shouldHandleTagsHistoryLocation("/galleries")).toBe(false);
+    expect(shouldHandleTagsHistoryLocation("/popular")).toBe(false);
     expect(shouldHandleTagsHistoryLocation("/search")).toBe(false);
   });
 });

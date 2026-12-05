@@ -1,0 +1,409 @@
+"use client";
+
+import Link from "next/link";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { Bookmark, ChevronDown } from "lucide-react";
+import InfiniteGalleries from "./InfiniteGalleries";
+import MasonryGrid from "./MasonryGrid";
+import { useSavedGalleries } from "@/lib/saved-galleries";
+import type {
+  CategoryItem,
+  FeaturedTag,
+  GalleryListItem,
+  Paginated,
+} from "@/lib/types";
+import { describeUpstreamError } from "@/lib/upstream-error";
+
+const INITIAL_VISIBLE_CATEGORIES = 8;
+
+type FeedPage = Paginated<GalleryListItem> & {
+  next_offset?: number;
+  source?: "index" | "upstream";
+};
+
+interface Props {
+  initialPage: FeedPage | null;
+  initialError: string | null;
+  categories: CategoryItem[];
+  featuredTags: FeaturedTag[];
+  initialCategory?: string | null;
+  initialTab?: "feed" | "saved";
+}
+
+function MasonryLoadingSkeleton() {
+  const heights = [320, 240, 360, 280, 300, 260, 340, 290, 310, 250];
+  return (
+    <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3 sm:gap-3.5 lg:grid-cols-4 lg:gap-4 xl:grid-cols-5">
+      {heights.map((h, idx) => (
+        <div
+          key={idx}
+          style={{ height: `${h}px` }}
+          className="animate-pulse rounded-xl bg-placeholder"
+        />
+      ))}
+    </div>
+  );
+}
+
+export default function HomeFeed({
+  initialPage,
+  initialError,
+  categories,
+  featuredTags,
+  initialCategory = null,
+  initialTab = "feed",
+}: Props) {
+  const [activeTab, setActiveTab] = useState<"feed" | "saved">(initialTab);
+  const [activeCategory, setActiveCategory] = useState<string | null>(
+    initialCategory
+  );
+  const [categoriesExpanded, setCategoriesExpanded] = useState(false);
+  const [categoryPage, setCategoryPage] = useState<FeedPage | null>(
+    initialCategory ? initialPage : null
+  );
+  const [loadingCategory, setLoadingCategory] = useState(false);
+  const [categoryError, setCategoryError] = useState<string | null>(
+    initialCategory ? initialError : null
+  );
+  const [retryPage, setRetryPage] = useState<FeedPage | null>(
+    initialCategory ? null : initialPage
+  );
+  const [retryError, setRetryError] = useState<string | null>(
+    initialCategory ? null : initialError
+  );
+  const abortRef = useRef<AbortController | null>(null);
+
+  const { savedItems, count: savedCount } = useSavedGalleries();
+
+  useEffect(() => {
+    abortRef.current?.abort();
+    setLoadingCategory(false);
+    setCategoriesExpanded(false);
+    setActiveTab(initialTab);
+    setActiveCategory(initialCategory);
+    if (initialCategory) {
+      setCategoryPage(initialPage);
+      setCategoryError(initialError);
+    } else {
+      setRetryPage(initialPage);
+      setRetryError(initialError);
+      setCategoryPage(null);
+      setCategoryError(null);
+    }
+  }, [initialTab, initialCategory, initialPage, initialError]);
+
+  useEffect(() => {
+    return () => {
+      abortRef.current?.abort();
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!categoriesExpanded) return;
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        setCategoriesExpanded(false);
+      }
+    };
+    window.addEventListener("keydown", handleKeyDown);
+    return () => {
+      window.removeEventListener("keydown", handleKeyDown);
+    };
+  }, [categoriesExpanded]);
+
+  const loadFeed = useCallback(async (category: string | null) => {
+    abortRef.current?.abort();
+    const controller = new AbortController();
+    abortRef.current = controller;
+
+    if (category === null) {
+      setCategoryError(null);
+      setLoadingCategory(true);
+    } else {
+      setCategoryError(null);
+      setLoadingCategory(true);
+    }
+
+    try {
+      const params = new URLSearchParams({ limit: "24", offset: "0" });
+      if (category) params.set("category", category);
+      const response = await fetch(`/api/galleries?${params.toString()}`, {
+        signal: controller.signal,
+      });
+      const data = (await response.json()) as FeedPage & { error?: string };
+      if (!response.ok) {
+        throw new Error(data.error || "图集加载失败");
+      }
+      if (category === null) {
+        setRetryPage(data);
+        setRetryError(null);
+      } else {
+        setCategoryPage(data);
+      }
+    } catch (error) {
+      if (controller.signal.aborted) return;
+      const msg = error instanceof Error ? error.message : "图集加载失败";
+      const friendly = describeUpstreamError(msg, "源站限流中，请稍后再试");
+      if (category === null) {
+        setRetryError(friendly);
+      } else {
+        setCategoryError(friendly);
+      }
+    } finally {
+      if (!controller.signal.aborted) {
+        setLoadingCategory(false);
+      }
+    }
+  }, []);
+
+  const syncUrl = useCallback((nextPath: string) => {
+    if (typeof window === "undefined") return;
+    if (window.location.pathname + window.location.search === nextPath) return;
+    window.history.replaceState(null, "", nextPath);
+  }, []);
+
+  const selectLatest = () => {
+    setActiveTab("feed");
+    setActiveCategory(null);
+    setCategoriesExpanded(false);
+    setCategoryError(null);
+    syncUrl("/");
+    if (!retryPage) {
+      void loadFeed(null);
+    }
+  };
+
+  const selectCategory = (name: string) => {
+    setActiveTab("feed");
+    setActiveCategory(name);
+    setCategoriesExpanded(false);
+    setCategoryPage(null);
+    syncUrl(`/?category=${encodeURIComponent(name)}`);
+    void loadFeed(name);
+  };
+
+  const selectSaved = () => {
+    setActiveTab("saved");
+    setCategoriesExpanded(false);
+    syncUrl("/?tab=saved");
+  };
+
+  const hasMoreCategories = categories.length > INITIAL_VISIBLE_CATEGORIES;
+  const baseCategories = categories.slice(0, INITIAL_VISIBLE_CATEGORIES);
+  const activeExtraCategory =
+    activeCategory && !baseCategories.some((cat) => cat.name === activeCategory)
+      ? categories.find((cat) => cat.name === activeCategory)
+      : undefined;
+  const visibleCategories = activeExtraCategory
+    ? [...baseCategories, activeExtraCategory]
+    : baseCategories;
+  const visibleTags = featuredTags.slice(0, 4);
+
+  const currentFeedPage = activeCategory ? categoryPage : retryPage;
+  const currentError = activeCategory ? categoryError : retryError;
+
+  return (
+    <div className="mx-auto max-w-[1800px] px-3 pb-10 pt-3 sm:px-6 sm:pt-4">
+      <div className="mb-4 flex items-center justify-between gap-4 border-b border-border/70 pb-2.5">
+        <div className="flex min-w-0 flex-1 items-center gap-4 sm:gap-5">
+          <div
+            role="tablist"
+            aria-label="浏览频道"
+            className="flex min-w-0 items-center gap-4 overflow-x-auto whitespace-nowrap text-[13px] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden sm:gap-5"
+          >
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeTab === "feed" && activeCategory === null}
+              onClick={selectLatest}
+              className={`relative pb-1 transition-colors duration-150 ease-[var(--ease-out)] ${
+                activeTab === "feed" && activeCategory === null
+                  ? "font-medium text-foreground after:absolute after:inset-x-0 after:bottom-0 after:h-[1.5px] after:bg-foreground"
+                  : "text-muted hover:text-foreground"
+              }`}
+            >
+              最新
+            </button>
+
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeTab === "saved"}
+              onClick={selectSaved}
+              className={`relative inline-flex items-center gap-1.5 pb-1 transition-colors duration-150 ease-[var(--ease-out)] ${
+                activeTab === "saved"
+                  ? "font-medium text-foreground after:absolute after:inset-x-0 after:bottom-0 after:h-[1.5px] after:bg-foreground"
+                  : "text-muted hover:text-foreground"
+              }`}
+            >
+              <span>已收藏</span>
+              {savedCount > 0 && (
+                <span className="tabular-nums text-[11px] text-subtle">
+                  {savedCount}
+                </span>
+              )}
+            </button>
+
+            {visibleCategories.map((cat) => {
+              const active = activeTab === "feed" && activeCategory === cat.name;
+              return (
+                <button
+                  key={cat.name}
+                  type="button"
+                  role="tab"
+                  aria-selected={active}
+                  onClick={() => selectCategory(cat.name)}
+                  className={`relative pb-1 transition-colors duration-150 ease-[var(--ease-out)] ${
+                    active
+                      ? "font-medium text-foreground after:absolute after:inset-x-0 after:bottom-0 after:h-[1.5px] after:bg-foreground"
+                      : "text-muted hover:text-foreground"
+                  }`}
+                >
+                  {cat.name}
+                </button>
+              );
+            })}
+          </div>
+
+          {hasMoreCategories && (
+            <button
+              type="button"
+              aria-expanded={categoriesExpanded}
+              aria-controls="home-all-categories-panel"
+              onClick={() => setCategoriesExpanded((prev) => !prev)}
+              className={`inline-flex shrink-0 items-center gap-1 pb-1 text-[13px] transition-colors duration-150 ease-[var(--ease-out)] ${
+                categoriesExpanded
+                  ? "font-medium text-foreground"
+                  : "text-muted hover:text-foreground"
+              }`}
+            >
+              <span>全部分类</span>
+              <ChevronDown
+                className={`h-3.5 w-3.5 transition-transform duration-150 ease-[var(--ease-out)] ${
+                  categoriesExpanded ? "rotate-180" : ""
+                }`}
+                strokeWidth={1.75}
+                aria-hidden="true"
+              />
+            </button>
+          )}
+        </div>
+
+        {visibleTags.length > 0 && (
+          <div className="hidden shrink-0 items-center gap-3 text-xs text-subtle lg:flex">
+            {visibleTags.map((tag) => (
+              <Link
+                key={tag.id}
+                href={`/search?tag=${encodeURIComponent(tag.name)}`}
+                className="transition-colors duration-150 ease-[var(--ease-out)] hover:text-foreground"
+              >
+                #{tag.name}
+              </Link>
+            ))}
+          </div>
+        )}
+      </div>
+
+      {hasMoreCategories && categoriesExpanded && (
+        <div
+          id="home-all-categories-panel"
+          aria-label="全部分类"
+          className="mb-4 rounded-xl border border-border bg-surface p-3 sm:p-4"
+        >
+          <div className="mb-2.5 flex items-center justify-between gap-2 text-xs text-subtle">
+            <span className="tabular-nums">全部分类 {categories.length}</span>
+            {activeCategory && (
+              <button
+                type="button"
+                onClick={selectLatest}
+                className="text-muted transition-colors duration-150 ease-[var(--ease-out)] hover:text-foreground"
+              >
+                回到最新
+              </button>
+            )}
+          </div>
+          <div className="flex flex-wrap gap-1.5">
+            {categories.map((cat) => {
+              const active = activeTab === "feed" && activeCategory === cat.name;
+              return (
+                <button
+                  key={cat.name}
+                  type="button"
+                  aria-pressed={active}
+                  onClick={() => selectCategory(cat.name)}
+                  className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs transition-colors duration-150 ease-[var(--ease-out)] active:scale-95 ${
+                    active
+                      ? "bg-accent font-medium text-accent-foreground"
+                      : "text-muted hover:bg-surface-hover hover:text-foreground"
+                  }`}
+                >
+                  <span>{cat.name}</span>
+                  <span
+                    className={`tabular-nums text-[11px] ${
+                      active ? "text-accent-foreground/70" : "text-subtle"
+                    }`}
+                  >
+                    {cat.gallery_count}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
+      {activeTab === "saved" ? (
+        savedItems.length > 0 ? (
+          <MasonryGrid items={savedItems} />
+        ) : (
+          <div className="flex flex-col items-center justify-center rounded-xl border border-border bg-surface px-4 py-20 text-center">
+            <Bookmark
+              className="mb-3 h-5 w-5 text-subtle"
+              strokeWidth={1.75}
+              aria-hidden="true"
+            />
+            <p className="text-sm text-foreground">还没有收藏图集</p>
+            <p className="mt-1 text-xs text-subtle">
+              浏览时点击任意封面右上角的书签按钮即可加入本地收藏
+            </p>
+            <button
+              type="button"
+              onClick={selectLatest}
+              className="mt-5 rounded-full bg-accent px-4 py-2 text-xs font-medium text-accent-foreground transition-opacity duration-150 ease-[var(--ease-out)] hover:opacity-90 active:scale-95"
+            >
+              回到最新图流
+            </button>
+          </div>
+        )
+      ) : loadingCategory ? (
+        <MasonryLoadingSkeleton />
+      ) : currentError && !currentFeedPage ? (
+        <div className="rounded-xl border border-border bg-surface px-4 py-16 text-center">
+          <p className="text-sm text-muted">{currentError}</p>
+          <button
+            type="button"
+            onClick={() => void loadFeed(activeCategory)}
+            className="mt-4 rounded-full bg-accent px-4 py-2 text-xs font-medium text-accent-foreground transition-opacity duration-150 ease-[var(--ease-out)] hover:opacity-90 active:scale-95"
+          >
+            重新加载
+          </button>
+        </div>
+      ) : currentFeedPage && currentFeedPage.items.length > 0 ? (
+        <InfiniteGalleries
+          key={activeCategory || "__latest__"}
+          initial={currentFeedPage}
+          category={activeCategory || undefined}
+          pageSize={24}
+        />
+      ) : (
+        <div className="rounded-xl border border-border bg-surface px-4 py-16 text-center">
+          <p className="text-sm text-subtle">
+            {activeCategory
+              ? `分类「${activeCategory}」暂无可展示图集`
+              : "暂无可展示图集"}
+          </p>
+        </div>
+      )}
+    </div>
+  );
+}
