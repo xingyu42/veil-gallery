@@ -28,9 +28,11 @@ import {
   buildSessionCookieOptions,
   clearSessionCookieOptions,
   createSession,
+  evictSessionCaches,
   getSession,
   invalidateUserSessionCaches,
   revokeAllUserSessions,
+  revokeOtherUserSessions,
   revokeSessionByHash,
   SESSION_COOKIE_NAME,
 } from "@/lib/auth-session";
@@ -269,5 +271,23 @@ describe("auth-session", () => {
       path: "/",
       maxAge: 0,
     });
+  });
+
+  it("revokes other device sessions while preserving keepTokenHash and supports direct cache eviction", async () => {
+    const redis = makeRedis();
+    mocks.getRedis.mockReturnValue(redis);
+    const db: DbClient = {
+      query: vi.fn().mockResolvedValue([{ token_hash: "other-1" }, { token_hash: "other-2" }]),
+    };
+
+    await revokeOtherUserSessions(db, 7, "keep-hash");
+    expect(db.query).toHaveBeenCalledWith(
+      expect.stringMatching(/DELETE\s+FROM\s+user_sessions[\s\S]*token_hash\s*<>\s*\$2/i),
+      [7, "keep-hash"]
+    );
+    expect(redis.del).toHaveBeenCalledWith("auth:sess:other-1", "auth:sess:other-2");
+
+    await evictSessionCaches(["h3", "h4"]);
+    expect(redis.del).toHaveBeenLastCalledWith("auth:sess:h3", "auth:sess:h4");
   });
 });

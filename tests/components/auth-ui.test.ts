@@ -34,6 +34,23 @@ vi.mock("next/navigation", async () => {
   };
 });
 
+vi.mock("@radix-ui/react-dialog", () => ({
+  Root: ({ open, children }: { open?: boolean; children?: ReactNode }) =>
+    open ? createElement("div", { "data-dialog-root": "open" }, children) : null,
+  Portal: ({ children }: { children?: ReactNode }) =>
+    createElement("div", { "data-dialog-portal": "true" }, children),
+  Overlay: ({ ...rest }: Record<string, unknown>) =>
+    createElement("div", { "data-dialog-overlay": "true", ...rest }),
+  Content: ({ children, ...rest }: { children?: ReactNode; [key: string]: unknown }) =>
+    createElement("div", { role: "dialog", ...rest }, children),
+  Title: ({ children, ...rest }: { children?: ReactNode; [key: string]: unknown }) =>
+    createElement("h2", rest, children),
+  Description: ({ children, ...rest }: { children?: ReactNode; [key: string]: unknown }) =>
+    createElement("p", rest, children),
+  Close: ({ children }: { children?: ReactNode }) => createElement("span", null, children),
+}));
+
+import AuthModal from "@/components/AuthModal";
 import { AuthContext, AuthProvider, useAuth } from "@/components/AuthProvider";
 import Header from "@/components/Header";
 
@@ -163,5 +180,59 @@ describe("Ticket 01 Auth UI & SSR boundaries", () => {
     );
     expect(galleryPageSrc).toContain("export const revalidate = 3600");
     expect(galleryPageSrc).not.toMatch(/\bcookies\s*\(|\bheaders\s*\(/);
+  });
+
+  it("shows 忘记密码？ under login password only when emailEnabled === true and wires password-reset endpoints safely", () => {
+    const baseCtx = {
+      user: null,
+      authenticated: false,
+      loading: false,
+      authModalOpen: true,
+      pendingAction: null,
+      openAuthModal: () => {},
+      closeAuthModal: () => {},
+      setAuthModalTab: () => {},
+      refreshSession: async () => null,
+      setAuthenticatedUser: () => {},
+      logout: async () => true,
+      registerPendingActionHandler: () => () => {},
+      completeAuthSuccess: async () => {},
+    };
+
+    const hiddenHtml = renderToStaticMarkup(
+      createElement(
+        AuthContext.Provider,
+        { value: { ...baseCtx, emailEnabled: false, authModalTab: "login" } },
+        createElement(AuthModal)
+      )
+    );
+    expect(hiddenHtml).not.toContain("忘记密码");
+
+    const loginWithEmailHtml = renderToStaticMarkup(
+      createElement(
+        AuthContext.Provider,
+        { value: { ...baseCtx, emailEnabled: true, authModalTab: "login" } },
+        createElement(AuthModal)
+      )
+    );
+    expect(loginWithEmailHtml).toContain("忘记密码？");
+
+    const registerWithEmailHtml = renderToStaticMarkup(
+      createElement(
+        AuthContext.Provider,
+        { value: { ...baseCtx, emailEnabled: true, authModalTab: "register" } },
+        createElement(AuthModal)
+      )
+    );
+    expect(registerWithEmailHtml).not.toContain("忘记密码");
+
+    const modalSrc = readFileSync(
+      resolve(process.cwd(), "src/components/AuthModal.tsx"),
+      "utf8"
+    );
+    expect(modalSrc).toContain("/api/auth/password-reset/request");
+    expect(modalSrc).toContain("/api/auth/password-reset/confirm");
+    expect(modalSrc).toContain("emailEnabled");
+    expect(modalSrc).not.toMatch(/Neon|Postgres|Redis|源站|数据库|索引|已上传图片|Cookie/);
   });
 });
