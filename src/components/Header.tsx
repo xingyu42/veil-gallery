@@ -1,11 +1,23 @@
 "use client";
 
+import * as DropdownMenu from "@radix-ui/react-dropdown-menu";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { type FormEvent, useEffect, useState } from "react";
-import { Bookmark, Moon, Search, Sun } from "lucide-react";
+import {
+  Bookmark,
+  ChevronDown,
+  Heart,
+  History,
+  LogOut,
+  Moon,
+  Search,
+  Settings,
+  Sun,
+  User,
+} from "lucide-react";
+import { useAuth } from "./AuthProvider";
 import { useTheme } from "./ThemeProvider";
-import { useSavedGalleries } from "@/lib/saved-galleries";
 
 const NAV_ITEMS = [
   { href: "/", label: "发现" },
@@ -15,10 +27,10 @@ const NAV_ITEMS = [
 
 export default function Header() {
   const { toggle } = useTheme();
+  const { authenticated, user, openAuthModal, logout } = useAuth();
   const router = useRouter();
   const pathname = usePathname();
   const [query, setQuery] = useState("");
-  const { count } = useSavedGalleries();
 
   useEffect(() => {
     if (typeof window === "undefined") return;
@@ -126,22 +138,119 @@ export default function Header() {
             <Search className="h-4 w-4" strokeWidth={1.75} />
           </Link>
 
-          <Link
-            href="/?tab=saved"
-            aria-label={count > 0 ? `已收藏 ${count} 套` : "已收藏"}
-            title="已收藏"
-            className="inline-flex h-10 items-center gap-1.5 rounded-full px-3 text-xs text-muted transition-colors duration-150 ease-[var(--ease-out)] hover:bg-surface hover:text-foreground active:scale-95 sm:h-8 sm:px-2.5"
-          >
-            <Bookmark
-              className={`h-3.5 w-3.5 ${count > 0 ? "fill-saved text-saved" : ""}`}
-              strokeWidth={1.75}
-            />
-            {count > 0 && (
-              <span className="tabular-nums font-medium text-foreground">
-                {count}
-              </span>
-            )}
-          </Link>
+          {authenticated && user ? (
+            <DropdownMenu.Root>
+              <DropdownMenu.Trigger asChild>
+                <button
+                  type="button"
+                  aria-label="账号菜单"
+                  className="inline-flex h-10 items-center gap-1.5 rounded-full bg-surface px-3 text-xs font-medium text-foreground transition-colors duration-150 ease-[var(--ease-out)] hover:bg-surface-hover active:scale-95 sm:h-8 sm:px-2.5"
+                >
+                  <User
+                    className="h-3.5 w-3.5 shrink-0 text-muted"
+                    strokeWidth={1.75}
+                    aria-hidden="true"
+                  />
+                  <span className="max-w-[96px] truncate sm:max-w-[128px]">
+                    {user.username}
+                  </span>
+                  <ChevronDown
+                    className="h-3 w-3 shrink-0 text-muted"
+                    strokeWidth={1.75}
+                    aria-hidden="true"
+                  />
+                </button>
+              </DropdownMenu.Trigger>
+
+              <DropdownMenu.Portal>
+                <DropdownMenu.Content
+                  align="end"
+                  sideOffset={6}
+                  className="z-50 min-w-[168px] overflow-hidden rounded-xl border border-border bg-surface/95 p-1.5 text-foreground backdrop-blur-xl"
+                >
+                  <DropdownMenu.Item asChild>
+                    <Link
+                      href="/me?tab=bookmarks"
+                      className="flex cursor-pointer select-none items-center gap-2 rounded-lg px-2.5 py-2 text-xs text-foreground outline-none transition-colors data-[highlighted]:bg-surface-hover"
+                    >
+                      <Bookmark
+                        className="h-3.5 w-3.5 text-muted"
+                        strokeWidth={1.75}
+                        aria-hidden="true"
+                      />
+                      <span>我的收藏</span>
+                    </Link>
+                  </DropdownMenu.Item>
+
+                  <DropdownMenu.Item asChild>
+                    <Link
+                      href="/me?tab=likes"
+                      className="flex cursor-pointer select-none items-center gap-2 rounded-lg px-2.5 py-2 text-xs text-foreground outline-none transition-colors data-[highlighted]:bg-surface-hover"
+                    >
+                      <Heart
+                        className="h-3.5 w-3.5 text-muted"
+                        strokeWidth={1.75}
+                        aria-hidden="true"
+                      />
+                      <span>赞过的图集</span>
+                    </Link>
+                  </DropdownMenu.Item>
+
+                  <DropdownMenu.Item asChild>
+                    <Link
+                      href="/me?tab=history"
+                      className="flex cursor-pointer select-none items-center gap-2 rounded-lg px-2.5 py-2 text-xs text-foreground outline-none transition-colors data-[highlighted]:bg-surface-hover"
+                    >
+                      <History
+                        className="h-3.5 w-3.5 text-muted"
+                        strokeWidth={1.75}
+                        aria-hidden="true"
+                      />
+                      <span>观看历史</span>
+                    </Link>
+                  </DropdownMenu.Item>
+
+                  <DropdownMenu.Item asChild>
+                    <Link
+                      href="/me?tab=settings"
+                      className="flex cursor-pointer select-none items-center gap-2 rounded-lg px-2.5 py-2 text-xs text-foreground outline-none transition-colors data-[highlighted]:bg-surface-hover"
+                    >
+                      <Settings
+                        className="h-3.5 w-3.5 text-muted"
+                        strokeWidth={1.75}
+                        aria-hidden="true"
+                      />
+                      <span>账号设置</span>
+                    </Link>
+                  </DropdownMenu.Item>
+
+                  <DropdownMenu.Separator className="my-1 h-px bg-border" />
+
+                  <DropdownMenu.Item
+                    onSelect={() => {
+                      void logout();
+                    }}
+                    className="flex cursor-pointer select-none items-center gap-2 rounded-lg px-2.5 py-2 text-xs text-muted outline-none transition-colors data-[highlighted]:bg-surface-hover data-[highlighted]:text-foreground"
+                  >
+                    <LogOut
+                      className="h-3.5 w-3.5"
+                      strokeWidth={1.75}
+                      aria-hidden="true"
+                    />
+                    <span>退出登录</span>
+                  </DropdownMenu.Item>
+                </DropdownMenu.Content>
+              </DropdownMenu.Portal>
+            </DropdownMenu.Root>
+          ) : (
+            <button
+              type="button"
+              onClick={() => openAuthModal("login")}
+              className="inline-flex h-10 shrink-0 items-center rounded-full bg-surface px-3.5 text-xs font-medium text-foreground transition-colors duration-150 ease-[var(--ease-out)] hover:bg-surface-hover active:scale-95 sm:h-8"
+            >
+              登录
+            </button>
+          )}
 
           <button
             type="button"
