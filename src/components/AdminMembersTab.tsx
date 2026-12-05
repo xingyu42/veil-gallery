@@ -282,6 +282,7 @@ export function AdminMembersList({
   error,
   selfId,
   pendingUserId,
+  embedded = false,
   onRetry,
   onPageChange,
   onForceLogout,
@@ -296,6 +297,7 @@ export function AdminMembersList({
   error: string | null;
   selfId: number | null;
   pendingUserId: number | null;
+  embedded?: boolean;
   onRetry: () => void;
   onPageChange: (nextOffset: number) => void;
   onForceLogout: (member: AdminUserSummary) => void;
@@ -307,13 +309,17 @@ export function AdminMembersList({
     return (
       <div
         role="alert"
-        className="flex items-center justify-between gap-3 rounded-xl border border-status-danger/30 bg-status-danger/10 px-4 py-3 text-xs text-status-danger"
+        className={
+          embedded
+            ? "flex items-center justify-between gap-3 border-b border-status-danger/30 bg-status-danger/10 px-4 py-3 text-xs text-status-danger"
+            : "flex items-center justify-between gap-3 rounded-xl border border-status-danger/30 bg-status-danger/10 px-4 py-3 text-xs text-status-danger"
+        }
       >
         <span>{error}</span>
         <button
           type="button"
           onClick={onRetry}
-          className="rounded-full bg-surface px-3 py-1 text-xs font-medium text-foreground hover:bg-surface-hover"
+          className="rounded-full border border-border bg-surface px-3 py-1 text-xs font-medium text-foreground hover:bg-surface-hover"
         >
           重试
         </button>
@@ -326,10 +332,13 @@ export function AdminMembersList({
       <div
         role="status"
         aria-label="正在加载成员列表"
-        className="space-y-2.5"
+        className={embedded ? "space-y-2 p-4" : "space-y-2"}
       >
         {[0, 1, 2, 3].map((idx) => (
-          <div key={idx} className="h-20 animate-pulse rounded-xl bg-surface" />
+          <div
+            key={idx}
+            className="h-10 animate-pulse rounded-lg bg-background/60"
+          />
         ))}
       </div>
     );
@@ -339,25 +348,25 @@ export function AdminMembersList({
     return null;
   }
 
-  return (
-    <div className="space-y-3">
+  const content = (
+    <>
       {error && (
         <div
           role="alert"
-          className="flex items-center justify-between gap-3 rounded-xl border border-status-danger/30 bg-status-danger/10 px-4 py-3 text-xs text-status-danger"
+          className="flex items-center justify-between gap-3 border-b border-status-danger/30 bg-status-danger/10 px-4 py-3 text-xs text-status-danger"
         >
           <span>{error}</span>
           <button
             type="button"
             onClick={onRetry}
-            className="rounded-full bg-surface px-3 py-1 text-xs font-medium text-foreground hover:bg-surface-hover"
+            className="rounded-full border border-border bg-surface px-3 py-1 text-xs font-medium text-foreground hover:bg-surface-hover"
           >
             重试
           </button>
         </div>
       )}
 
-      <div className="overflow-hidden rounded-xl border border-border bg-surface">
+      {!embedded && (
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border px-4 py-3">
           <div className="flex items-center gap-2 text-xs text-muted">
             <Users className="h-3.5 w-3.5" strokeWidth={1.75} aria-hidden="true" />
@@ -385,152 +394,168 @@ export function AdminMembersList({
             </button>
           </div>
         </div>
+      )}
 
-        {data.items.length === 0 ? (
-          <div className="px-4 py-14 text-center text-xs text-muted">
-            没有符合条件的成员账号
-          </div>
-        ) : (
-          <div className="divide-y divide-border/60">
-            {data.items.map((member) => {
-              const isSelf = selfId !== null && member.id === selfId;
-              const isProtected = isSelf || member.role === "admin";
-              const isPending = pendingUserId === member.id;
-              const isDisabled = member.disabledAt !== null;
+      {data.items.length === 0 ? (
+        <div className="px-4 py-12 text-center text-xs text-muted">
+          没有符合条件的成员账号
+        </div>
+      ) : (
+        <div className="overflow-x-auto">
+          <table className="w-full min-w-[820px] border-collapse text-left text-xs">
+            <thead>
+              <tr className="border-b border-border bg-background/40 text-[11px] text-muted">
+                <th className="px-4 py-2.5 font-medium">成员</th>
+                <th className="px-4 py-2.5 font-medium">状态</th>
+                <th className="px-4 py-2.5 font-medium">邮箱</th>
+                <th className="px-4 py-2.5 font-medium">注册时间</th>
+                <th className="px-3 py-2.5 text-right font-medium">收藏</th>
+                <th className="px-3 py-2.5 text-right font-medium">点赞</th>
+                <th className="px-3 py-2.5 text-right font-medium">在线会话</th>
+                <th className="px-4 py-2.5 text-right font-medium">操作</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-border/60">
+              {data.items.map((member) => {
+                const isSelf = selfId !== null && member.id === selfId;
+                const isProtected = isSelf || member.role === "admin";
+                const isPending = pendingUserId === member.id;
+                const isDisabled = member.disabledAt !== null;
 
-              return (
-                <div
-                  key={member.id}
-                  className="flex flex-col gap-3 px-4 py-3.5 transition-colors duration-150 ease-[var(--ease-out)] hover:bg-surface-hover/50 lg:flex-row lg:items-center lg:justify-between"
-                >
-                  <div className="min-w-0 space-y-1">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <span className="text-sm font-medium text-foreground">
-                        {member.username}
-                      </span>
-                      <AdminStatusPill
-                        tone={member.role === "admin" ? "ok" : "neutral"}
-                        label={member.role === "admin" ? "管理员" : "成员"}
-                        dot={false}
-                      />
-                      <AdminStatusPill
-                        tone={isDisabled ? "danger" : "ok"}
-                        label={isDisabled ? "已停用" : "正常"}
-                      />
-                      {isSelf && (
+                return (
+                  <tr
+                    key={member.id}
+                    className="transition-colors duration-150 ease-[var(--ease-out)] hover:bg-surface-hover/50"
+                  >
+                    <td className="whitespace-nowrap px-4 py-2.5">
+                      <div className="flex items-center gap-2">
+                        <span className="font-medium text-foreground">
+                          {member.username}
+                        </span>
                         <AdminStatusPill
-                          tone="neutral"
-                          label="当前账号"
+                          tone={member.role === "admin" ? "ok" : "neutral"}
+                          label={member.role === "admin" ? "管理员" : "成员"}
                           dot={false}
                         />
-                      )}
-                    </div>
-
-                    <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-muted">
-                      <span className="font-mono text-[11px]">
-                        {member.hasEmail && member.emailMasked
-                          ? member.emailMasked
-                          : "未绑定邮箱"}
-                      </span>
-                      <span className="font-mono text-[11px] tabular-nums text-subtle">
-                        注册 {formatUtc8DateTime(member.createdAt)}
-                      </span>
-                      {isDisabled && member.disabledReason && (
-                        <span className="text-status-danger">
-                          停用原因：{member.disabledReason}
-                        </span>
-                      )}
-                    </div>
-                  </div>
-
-                  <div className="flex flex-wrap items-center justify-between gap-3 lg:justify-end">
-                    <div className="flex items-center gap-3 text-xs tabular-nums text-muted">
-                      <span>
-                        收藏{" "}
-                        <strong className="font-medium text-foreground">
-                          {member.bookmarkCount.toLocaleString()}
-                        </strong>
-                      </span>
-                      <span>
-                        点赞{" "}
-                        <strong className="font-medium text-foreground">
-                          {member.likeCount.toLocaleString()}
-                        </strong>
-                      </span>
-                      <span>
-                        在线会话{" "}
-                        <strong className="font-medium text-foreground">
-                          {member.activeSessionCount.toLocaleString()}
-                        </strong>
-                      </span>
-                    </div>
-
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      <button
-                        type="button"
-                        disabled={isSelf || isPending}
-                        onClick={() => onForceLogout(member)}
-                        className="inline-flex h-8 items-center gap-1 rounded-full border border-border bg-background/60 px-3 text-xs font-medium text-foreground transition-colors duration-150 ease-[var(--ease-out)] hover:bg-surface-hover disabled:opacity-40"
-                      >
-                        <LogOut
-                          className="h-3 w-3 text-muted"
-                          strokeWidth={1.75}
-                          aria-hidden="true"
-                        />
-                        <span>强退</span>
-                      </button>
-
-                      {isDisabled ? (
-                        <button
-                          type="button"
-                          disabled={isProtected || isPending}
-                          onClick={() => onUnban(member)}
-                          className="inline-flex h-8 items-center gap-1 rounded-full border border-border bg-background/60 px-3 text-xs font-medium text-foreground transition-colors duration-150 ease-[var(--ease-out)] hover:bg-surface-hover disabled:opacity-40"
-                        >
-                          <UserCheck
-                            className="h-3 w-3"
-                            strokeWidth={1.75}
-                            aria-hidden="true"
+                        {isSelf && (
+                          <AdminStatusPill
+                            tone="neutral"
+                            label="当前账号"
+                            dot={false}
                           />
-                          <span>解封</span>
-                        </button>
+                        )}
+                      </div>
+                    </td>
+                    <td className="px-4 py-2.5">
+                      <div className="flex flex-col items-start gap-1">
+                        <AdminStatusPill
+                          tone={isDisabled ? "danger" : "ok"}
+                          label={isDisabled ? "已停用" : "正常"}
+                        />
+                        {isDisabled && member.disabledReason && (
+                          <span className="max-w-[180px] truncate text-[11px] text-status-danger">
+                            停用原因：{member.disabledReason}
+                          </span>
+                        )}
+                      </div>
+                    </td>
+                    <td className="whitespace-nowrap px-4 py-2.5 font-mono text-[11px]">
+                      {member.hasEmail && member.emailMasked ? (
+                        <span className="text-muted">{member.emailMasked}</span>
                       ) : (
+                        <span className="text-subtle">未绑定邮箱</span>
+                      )}
+                    </td>
+                    <td className="whitespace-nowrap px-4 py-2.5 font-mono text-[11px] tabular-nums text-muted">
+                      {formatUtc8DateTime(member.createdAt)}
+                    </td>
+                    <td className="whitespace-nowrap px-3 py-2.5 text-right font-medium tabular-nums text-foreground">
+                      {member.bookmarkCount.toLocaleString()}
+                    </td>
+                    <td className="whitespace-nowrap px-3 py-2.5 text-right font-medium tabular-nums text-foreground">
+                      {member.likeCount.toLocaleString()}
+                    </td>
+                    <td className="whitespace-nowrap px-3 py-2.5 text-right font-medium tabular-nums text-foreground">
+                      {member.activeSessionCount.toLocaleString()}
+                    </td>
+                    <td className="whitespace-nowrap px-4 py-2.5 text-right">
+                      <div className="inline-flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          disabled={isSelf || isPending}
+                          onClick={() => onForceLogout(member)}
+                          className="inline-flex h-7 items-center gap-1 rounded-full border border-border bg-background/60 px-2.5 text-[11px] font-medium text-foreground transition-colors duration-150 ease-[var(--ease-out)] hover:bg-surface-hover disabled:opacity-40"
+                        >
+                          <LogOut
+                            className="h-3 w-3 text-muted"
+                            strokeWidth={1.75}
+                            aria-hidden="true"
+                          />
+                          <span>强退</span>
+                        </button>
+
+                        {isDisabled ? (
+                          <button
+                            type="button"
+                            disabled={isProtected || isPending}
+                            onClick={() => onUnban(member)}
+                            className="inline-flex h-7 items-center gap-1 rounded-full border border-border bg-background/60 px-2.5 text-[11px] font-medium text-foreground transition-colors duration-150 ease-[var(--ease-out)] hover:bg-surface-hover disabled:opacity-40"
+                          >
+                            <UserCheck
+                              className="h-3 w-3"
+                              strokeWidth={1.75}
+                              aria-hidden="true"
+                            />
+                            <span>解封</span>
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            disabled={isProtected || isPending}
+                            onClick={() => onOpenBan(member)}
+                            className="inline-flex h-7 items-center gap-1 rounded-full border border-status-warning/25 bg-status-warning/10 px-2.5 text-[11px] font-medium text-status-warning transition-colors duration-150 ease-[var(--ease-out)] hover:bg-status-warning/20 disabled:opacity-40"
+                          >
+                            <Ban
+                              className="h-3 w-3"
+                              strokeWidth={1.75}
+                              aria-hidden="true"
+                            />
+                            <span>停用</span>
+                          </button>
+                        )}
+
                         <button
                           type="button"
                           disabled={isProtected || isPending}
-                          onClick={() => onOpenBan(member)}
-                          className="inline-flex h-8 items-center gap-1 rounded-full border border-status-warning/25 bg-status-warning/10 px-3 text-xs font-medium text-status-warning transition-colors duration-150 ease-[var(--ease-out)] hover:bg-status-warning/20 disabled:opacity-40"
+                          onClick={() => onOpenDelete(member)}
+                          className="inline-flex h-7 items-center gap-1 rounded-full border border-status-danger/25 bg-status-danger/10 px-2.5 text-[11px] font-medium text-status-danger transition-colors duration-150 ease-[var(--ease-out)] hover:bg-status-danger/20 disabled:opacity-40"
                         >
-                          <Ban
+                          <Trash2
                             className="h-3 w-3"
                             strokeWidth={1.75}
                             aria-hidden="true"
                           />
-                          <span>停用</span>
+                          <span>删除</span>
                         </button>
-                      )}
+                      </div>
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </>
+  );
 
-                      <button
-                        type="button"
-                        disabled={isProtected || isPending}
-                        onClick={() => onOpenDelete(member)}
-                        className="inline-flex h-8 items-center gap-1 rounded-full border border-status-danger/25 bg-status-danger/10 px-3 text-xs font-medium text-status-danger transition-colors duration-150 ease-[var(--ease-out)] hover:bg-status-danger/20 disabled:opacity-40"
-                      >
-                        <Trash2
-                          className="h-3 w-3"
-                          strokeWidth={1.75}
-                          aria-hidden="true"
-                        />
-                        <span>删除</span>
-                      </button>
-                    </div>
-                  </div>
-                </div>
-              );
-            })}
-          </div>
-        )}
-      </div>
+  if (embedded) {
+    return content;
+  }
+
+  return (
+    <div className="overflow-hidden rounded-xl border border-border bg-surface">
+      {content}
     </div>
   );
 }
@@ -908,38 +933,54 @@ export default function AdminMembersTab({
         </div>
       )}
 
-      {/* Search + filter toolbar */}
-      <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-        <div
-          className="inline-flex flex-wrap items-center gap-0.5 self-start rounded-full border border-border bg-surface p-0.5"
-          role="group"
-          aria-label="成员状态筛选"
-        >
-          {ADMIN_USER_FILTERS.map((key) => {
-            const active = filter === key;
-            return (
-              <button
-                key={key}
-                type="button"
-                aria-pressed={active}
-                onClick={() => handleFilterChange(key)}
-                className={`rounded-full px-3 py-1 text-xs font-medium transition-colors duration-150 ease-[var(--ease-out)] ${
-                  active
-                    ? "bg-accent text-accent-foreground"
-                    : "text-muted hover:text-foreground"
-                }`}
-              >
-                {FILTER_LABELS[key]}
-              </button>
-            );
-          })}
+      {/* Unified member management panel */}
+      <section className="overflow-hidden rounded-xl border border-border bg-surface">
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border px-4 py-3">
+          <div className="flex items-center gap-2">
+            <Users
+              className="h-4 w-4 text-muted"
+              strokeWidth={1.75}
+              aria-hidden="true"
+            />
+            <h2 className="text-sm font-medium text-foreground">成员列表</h2>
+            {usersData && (
+              <span className="text-xs tabular-nums text-subtle">
+                共 {usersData.total.toLocaleString()} 位成员
+              </span>
+            )}
+          </div>
+
+          <div
+            className="inline-flex flex-wrap items-center gap-0.5 rounded-full border border-border bg-background/60 p-0.5"
+            role="group"
+            aria-label="成员状态筛选"
+          >
+            {ADMIN_USER_FILTERS.map((key) => {
+              const active = filter === key;
+              return (
+                <button
+                  key={key}
+                  type="button"
+                  aria-pressed={active}
+                  onClick={() => handleFilterChange(key)}
+                  className={`rounded-full px-3 py-1 text-xs font-medium transition-colors duration-150 ease-[var(--ease-out)] ${
+                    active
+                      ? "bg-accent text-accent-foreground"
+                      : "text-muted hover:text-foreground"
+                  }`}
+                >
+                  {FILTER_LABELS[key]}
+                </button>
+              );
+            })}
+          </div>
         </div>
 
         <form
           onSubmit={handleSearchSubmit}
-          className="flex w-full items-center gap-2 sm:w-auto sm:min-w-[300px]"
+          className="flex flex-wrap items-center justify-between gap-2 border-b border-border bg-background/30 px-4 py-2.5"
         >
-          <div className="relative flex-1">
+          <div className="relative min-w-[220px] flex-1 sm:max-w-md">
             <Search
               className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-subtle"
               strokeWidth={1.75}
@@ -955,46 +996,72 @@ export default function AdminMembersTab({
               className="h-9 w-full rounded-full border border-border bg-surface pl-9 pr-3 text-xs text-foreground placeholder:text-subtle transition-colors duration-150 ease-[var(--ease-out)] hover:bg-surface-hover focus:bg-surface-hover"
             />
           </div>
-          <button
-            type="submit"
-            className="h-9 shrink-0 rounded-full border border-border bg-surface px-3.5 text-xs font-medium text-foreground transition-colors duration-150 ease-[var(--ease-out)] hover:bg-surface-hover"
-          >
-            搜索
-          </button>
-          {(searchInput || appliedQuery) && (
-            <button
-              type="button"
-              onClick={handleClearSearch}
-              className="h-9 shrink-0 rounded-full border border-border bg-surface px-3 text-xs text-muted transition-colors duration-150 ease-[var(--ease-out)] hover:bg-surface-hover hover:text-foreground"
-            >
-              重置
-            </button>
-          )}
-        </form>
-      </div>
 
-      {/* Member list + paging */}
-      <AdminMembersList
-        data={usersData}
-        offset={offset}
-        pageSize={MEMBERS_PAGE_SIZE}
-        loading={usersLoading}
-        error={usersError}
-        selfId={selfId}
-        pendingUserId={pendingUserId}
-        onRetry={() => void loadUsers(appliedQuery, filter, offset)}
-        onPageChange={(nextOffset) => setOffset(nextOffset)}
-        onForceLogout={(member) => void handleForceLogout(member)}
-        onOpenBan={(member) => {
-          setBanError(null);
-          setBanTarget(member);
-        }}
-        onUnban={(member) => void handleUnban(member)}
-        onOpenDelete={(member) => {
-          setDeleteError(null);
-          setDeleteTarget(member);
-        }}
-      />
+          <div className="flex items-center gap-2">
+            <button
+              type="submit"
+              disabled={usersLoading}
+              className="h-8 shrink-0 rounded-full border border-border bg-surface px-3.5 text-xs font-medium text-foreground transition-colors duration-150 ease-[var(--ease-out)] hover:bg-surface-hover disabled:opacity-60"
+            >
+              搜索
+            </button>
+            {(searchInput || appliedQuery) && (
+              <button
+                type="button"
+                onClick={handleClearSearch}
+                className="h-8 shrink-0 rounded-full border border-border bg-surface px-3 text-xs text-muted transition-colors duration-150 ease-[var(--ease-out)] hover:bg-surface-hover hover:text-foreground"
+              >
+                重置
+              </button>
+            )}
+            {usersData && (
+              <>
+                <button
+                  type="button"
+                  disabled={usersLoading || offset <= 0}
+                  onClick={() =>
+                    setOffset(Math.max(0, offset - MEMBERS_PAGE_SIZE))
+                  }
+                  className="h-8 rounded-full border border-border bg-surface px-3 text-xs font-medium text-foreground transition-colors duration-150 ease-[var(--ease-out)] hover:bg-surface-hover disabled:opacity-45"
+                >
+                  上一页
+                </button>
+                <button
+                  type="button"
+                  disabled={usersLoading || !usersData.has_next}
+                  onClick={() => setOffset(usersData.next_offset)}
+                  className="h-8 rounded-full border border-border bg-surface px-3 text-xs font-medium text-foreground transition-colors duration-150 ease-[var(--ease-out)] hover:bg-surface-hover disabled:opacity-45"
+                >
+                  下一页
+                </button>
+              </>
+            )}
+          </div>
+        </form>
+
+        <AdminMembersList
+          data={usersData}
+          offset={offset}
+          pageSize={MEMBERS_PAGE_SIZE}
+          loading={usersLoading}
+          error={usersError}
+          selfId={selfId}
+          pendingUserId={pendingUserId}
+          embedded
+          onRetry={() => void loadUsers(appliedQuery, filter, offset)}
+          onPageChange={(nextOffset) => setOffset(nextOffset)}
+          onForceLogout={(member) => void handleForceLogout(member)}
+          onOpenBan={(member) => {
+            setBanError(null);
+            setBanTarget(member);
+          }}
+          onUnban={(member) => void handleUnban(member)}
+          onOpenDelete={(member) => {
+            setDeleteError(null);
+            setDeleteTarget(member);
+          }}
+        />
+      </section>
 
       <BanMemberDialog
         member={banTarget}
