@@ -14,6 +14,7 @@ await mocks;
 
 import { AuthContext, AuthProvider } from "@/components/AuthProvider";
 import GalleryEngagementBar from "@/components/GalleryEngagementBar";
+import { InteractionsProvider } from "@/components/InteractionsProvider";
 
 beforeEach(() => {
   vi.clearAllMocks();
@@ -36,15 +37,19 @@ describe("GalleryEngagementBar", () => {
     expect(html).toContain('aria-label="收藏 Test Gallery"');
   });
 
-  it("renders cleanly inside AuthProvider and authenticated AuthContext.Provider", () => {
+  it("renders cleanly inside AuthProvider + InteractionsProvider and authenticated AuthContext.Provider", () => {
     const visitorHtml = renderToStaticMarkup(
       createElement(
         AuthProvider,
         null,
-        createElement(GalleryEngagementBar, {
-          galleryId: 447,
-          galleryTitle: "Test Gallery",
-        })
+        createElement(
+          InteractionsProvider,
+          null,
+          createElement(GalleryEngagementBar, {
+            galleryId: 447,
+            galleryTitle: "Test Gallery",
+          })
+        )
       )
     );
     expect(visitorHtml).toContain("喜欢");
@@ -106,8 +111,9 @@ describe("GalleryEngagementBar", () => {
     expect(src).toContain("/api/galleries/");
     expect(src).toContain("/api/me/likes/");
     expect(src).toContain("/api/me/bookmarks/");
-    expect(src).toContain("veil-interactions");
-    expect(src).toContain("veil:interaction-change");
+    expect(src).toContain("INTERACTIONS_BROADCAST_CHANNEL");
+    expect(src).toContain("INTERACTION_CHANGE_EVENT");
+    expect(src).toContain("notifyInteractionChange");
     expect(src).toContain("registerPendingActionHandler");
   });
 });

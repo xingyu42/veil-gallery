@@ -49,12 +49,14 @@ export interface InteractionBroadcastMessage {
   galleryId: number;
   bookmarked?: boolean;
   liked?: boolean;
+  likeCount?: number;
 }
 
 export interface InteractionChangeEventDetail {
   galleryId: number;
   bookmarked?: boolean;
   liked?: boolean;
+  likeCount?: number;
 }
 
 export const ME_INTERACTIONS_MAX_IDS = 50;

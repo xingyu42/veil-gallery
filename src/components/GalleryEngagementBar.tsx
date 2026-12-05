@@ -1,47 +1,29 @@
 "use client";
 
 import { Bookmark, Heart } from "lucide-react";
-import { useCallback, useEffect, useId, useRef, useState } from "react";
-import { ACCOUNT_UNAVAILABLE_MESSAGE } from "@/lib/account-types";
+import {
+  useCallback,
+  useContext,
+  useEffect,
+  useId,
+  useRef,
+  useState,
+} from "react";
+import {
+  ACCOUNT_UNAVAILABLE_MESSAGE,
+  INTERACTIONS_BROADCAST_CHANNEL,
+  INTERACTION_CHANGE_EVENT,
+  type InteractionBroadcastMessage,
+  type InteractionChangeEventDetail,
+} from "@/lib/account-types";
 import { useAuth } from "./AuthProvider";
-
-const INTERACTION_SYNC_CHANNEL = "veil-interactions";
-const INTERACTION_CHANGE_EVENT = "veil:interaction-change";
-
-interface InteractionChangeDetail {
-  type: "bookmark" | "like";
-  galleryId: number;
-  active: boolean;
-  likeCount?: number;
-  sourceId?: string;
-}
+import { InteractionsContext } from "./InteractionsProvider";
 
 interface EngagementPayload {
   likeCount?: unknown;
   authenticated?: unknown;
   bookmarked?: unknown;
   liked?: unknown;
-}
-
-function broadcastInteractionChange(detail: InteractionChangeDetail): void {
-  if (typeof window !== "undefined") {
-    try {
-      window.dispatchEvent(
-        new CustomEvent(INTERACTION_CHANGE_EVENT, { detail })
-      );
-    } catch {
-      // Ignore environments restricting custom events.
-    }
-  }
-  if (typeof BroadcastChannel !== "undefined") {
-    try {
-      const channel = new BroadcastChannel(INTERACTION_SYNC_CHANNEL);
-      channel.postMessage(detail);
-      channel.close();
-    } catch {
-      // Ignore environments restricting BroadcastChannel.
-    }
-  }
 }
 
 async function sendInteractionMutation(
@@ -105,11 +87,13 @@ export default function GalleryEngagementBar({
   galleryTitle: string;
 }) {
   const {
+    user,
     authenticated,
     openAuthModal,
     refreshSession,
     registerPendingActionHandler,
   } = useAuth();
+  const interactions = useContext(InteractionsContext);
 
   const instanceId = useId();
   const [liked, setLiked] = useState(false);
@@ -126,6 +110,54 @@ export default function GalleryEngagementBar({
   const bookmarkBusyRef = useRef(false);
   const likeSeqRef = useRef(0);
   const bookmarkSeqRef = useRef(0);
+  const activeUserIdRef = useRef<number | null>(user?.id ?? null);
+  activeUserIdRef.current = user?.id ?? null;
+  const hasInteractionsProviderRef = useRef(false);
+  hasInteractionsProviderRef.current = interactions !== null;
+
+  const emitInteractionChange = useCallback(
+    (detail: InteractionChangeEventDetail) => {
+      if (interactions) {
+        interactions.notifyInteractionChange(detail);
+        return;
+      }
+      if (typeof window !== "undefined") {
+        try {
+          window.dispatchEvent(
+            new CustomEvent(INTERACTION_CHANGE_EVENT, {
+              detail: { ...detail, sourceId: instanceId },
+            })
+          );
+        } catch {
+          // Ignore environments restricting custom events.
+        }
+      }
+      if (typeof BroadcastChannel !== "undefined" && activeUserIdRef.current) {
+        try {
+          const channel = new BroadcastChannel(INTERACTIONS_BROADCAST_CHANNEL);
+          const msg: InteractionBroadcastMessage = {
+            type: "interaction-changed",
+            userId: activeUserIdRef.current,
+            galleryId: detail.galleryId,
+            ...(typeof detail.bookmarked === "boolean"
+              ? { bookmarked: detail.bookmarked }
+              : {}),
+            ...(typeof detail.liked === "boolean"
+              ? { liked: detail.liked }
+              : {}),
+            ...(typeof detail.likeCount === "number"
+              ? { likeCount: detail.likeCount }
+              : {}),
+          };
+          channel.postMessage(msg);
+          channel.close();
+        } catch {
+          // Ignore environments restricting BroadcastChannel.
+        }
+      }
+    },
+    [instanceId, interactions]
+  );
 
   const commitLikedState = useCallback(
     (nextLiked: boolean, nextCount: number | null) => {
@@ -203,37 +235,29 @@ export default function GalleryEngagementBar({
       if (payload.sourceId === instanceId) return;
       if (payload.galleryId !== galleryId) return;
 
-      if (payload.type === "bookmark") {
-        const nextActive =
-          typeof payload.active === "boolean"
-            ? payload.active
-            : typeof payload.bookmarked === "boolean"
-              ? payload.bookmarked
-              : null;
-        if (nextActive !== null && !bookmarkBusyRef.current) {
-          bookmarkSeqRef.current += 1;
-          commitBookmarkedState(nextActive);
-        }
-        return;
+      if (typeof payload.bookmarked === "boolean" && !bookmarkBusyRef.current) {
+        bookmarkSeqRef.current += 1;
+        commitBookmarkedState(payload.bookmarked);
       }
 
-      if (payload.type === "like") {
-        const nextActive =
-          typeof payload.active === "boolean"
-            ? payload.active
-            : typeof payload.liked === "boolean"
-              ? payload.liked
-              : null;
-        if (!likeBusyRef.current) {
-          likeSeqRef.current += 1;
-          const nextLiked = nextActive ?? likedRef.current;
-          const nextCount =
-            typeof payload.likeCount === "number" &&
-            Number.isFinite(payload.likeCount)
-              ? Math.max(0, Math.floor(payload.likeCount))
+      if (
+        (typeof payload.liked === "boolean" ||
+          typeof payload.likeCount === "number") &&
+        !likeBusyRef.current
+      ) {
+        likeSeqRef.current += 1;
+        const nextLiked =
+          typeof payload.liked === "boolean" ? payload.liked : likedRef.current;
+        const nextCount =
+          typeof payload.likeCount === "number" &&
+          Number.isFinite(payload.likeCount)
+            ? Math.max(0, Math.floor(payload.likeCount))
+            : typeof payload.liked === "boolean" &&
+                payload.liked !== likedRef.current &&
+                likeCountRef.current !== null
+              ? Math.max(0, likeCountRef.current + (payload.liked ? 1 : -1))
               : likeCountRef.current;
-          commitLikedState(nextLiked, nextCount);
-        }
+        commitLikedState(nextLiked, nextCount);
       }
     };
 
@@ -246,11 +270,20 @@ export default function GalleryEngagementBar({
     }
 
     let channel: BroadcastChannel | null = null;
-    if (typeof BroadcastChannel !== "undefined") {
+    if (!interactions && typeof BroadcastChannel !== "undefined") {
       try {
-        channel = new BroadcastChannel(INTERACTION_SYNC_CHANNEL);
+        channel = new BroadcastChannel(INTERACTIONS_BROADCAST_CHANNEL);
         channel.onmessage = (event: MessageEvent<unknown>) => {
-          applyExternalChange(event.data);
+          const msg = event.data as Partial<InteractionBroadcastMessage> | null;
+          if (!msg || typeof msg !== "object") return;
+          if (msg.type !== "interaction-changed") return;
+          if (
+            activeUserIdRef.current !== null &&
+            msg.userId !== activeUserIdRef.current
+          ) {
+            return;
+          }
+          applyExternalChange(msg);
         };
       } catch {
         channel = null;
@@ -267,7 +300,7 @@ export default function GalleryEngagementBar({
         // Ignore close errors.
       }
     };
-  }, [commitBookmarkedState, commitLikedState, galleryId, instanceId]);
+  }, [commitBookmarkedState, commitLikedState, galleryId, instanceId, interactions]);
 
   const executeLikeMutation = useCallback(
     async (nextLiked: boolean) => {
@@ -316,12 +349,10 @@ export default function GalleryEngagementBar({
             : optimisticCount ?? 0;
 
         commitLikedState(confirmedLiked, confirmedCount);
-        broadcastInteractionChange({
-          type: "like",
+        emitInteractionChange({
           galleryId,
-          active: confirmedLiked,
+          liked: confirmedLiked,
           likeCount: confirmedCount,
-          sourceId: instanceId,
         });
       } finally {
         likeSeqRef.current += 1;
@@ -329,7 +360,13 @@ export default function GalleryEngagementBar({
         setLikePending(false);
       }
     },
-    [commitLikedState, galleryId, instanceId, openAuthModal, refreshSession]
+    [
+      commitLikedState,
+      emitInteractionChange,
+      galleryId,
+      openAuthModal,
+      refreshSession,
+    ]
   );
 
   const executeBookmarkMutation = useCallback(
@@ -366,11 +403,9 @@ export default function GalleryEngagementBar({
             : nextBookmarked;
 
         commitBookmarkedState(confirmedBookmarked);
-        broadcastInteractionChange({
-          type: "bookmark",
+        emitInteractionChange({
           galleryId,
-          active: confirmedBookmarked,
-          sourceId: instanceId,
+          bookmarked: confirmedBookmarked,
         });
       } finally {
         bookmarkSeqRef.current += 1;
@@ -380,8 +415,8 @@ export default function GalleryEngagementBar({
     },
     [
       commitBookmarkedState,
+      emitInteractionChange,
       galleryId,
-      instanceId,
       openAuthModal,
       refreshSession,
     ]
@@ -392,7 +427,10 @@ export default function GalleryEngagementBar({
       if (action.galleryId !== galleryId) return;
       if (action.type === "like") {
         await executeLikeMutation(true);
-      } else if (action.type === "bookmark") {
+      } else if (
+        action.type === "bookmark" &&
+        !hasInteractionsProviderRef.current
+      ) {
         await executeBookmarkMutation(true);
       }
     });

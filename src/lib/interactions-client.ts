@@ -145,6 +145,10 @@ export function createInteractionsStore(deps: InteractionsStoreDeps) {
           ? { bookmarked: detail.bookmarked }
           : {}),
         ...(typeof detail.liked === "boolean" ? { liked: detail.liked } : {}),
+        ...(typeof detail.likeCount === "number" &&
+        Number.isFinite(detail.likeCount)
+          ? { likeCount: Math.max(0, Math.floor(detail.likeCount)) }
+          : {}),
       };
       channel.postMessage(payload);
     } catch {
@@ -432,6 +436,10 @@ export function createInteractionsStore(deps: InteractionsStoreDeps) {
         ? { bookmarked: detail.bookmarked }
         : {}),
       ...(typeof detail.liked === "boolean" ? { liked: detail.liked } : {}),
+      ...(typeof detail.likeCount === "number" &&
+      Number.isFinite(detail.likeCount)
+        ? { likeCount: Math.max(0, Math.floor(detail.likeCount)) }
+        : {}),
     };
 
     if (userId !== null) {
@@ -456,6 +464,9 @@ export function createInteractionsStore(deps: InteractionsStoreDeps) {
         ? { bookmarked: msg.bookmarked }
         : {}),
       ...(typeof msg.liked === "boolean" ? { liked: msg.liked } : {}),
+      ...(typeof msg.likeCount === "number" && Number.isFinite(msg.likeCount)
+        ? { likeCount: Math.max(0, Math.floor(msg.likeCount)) }
+        : {}),
     };
     applyDelta(detail);
     dispatchLocalChangeEvent(detail);

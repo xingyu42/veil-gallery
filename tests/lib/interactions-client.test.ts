@@ -206,10 +206,23 @@ describe("interactions-client", () => {
 
     // Incoming BroadcastChannel message from same user updates state + emits local event
     const localEvents: CustomEvent[] = [];
+    const postedBroadcasts: unknown[] = [];
+    class SyncBroadcastChannel {
+      name: string;
+      constructor(name: string) {
+        this.name = name;
+      }
+      postMessage(msg: unknown) {
+        postedBroadcasts.push(msg);
+      }
+      close() {}
+    }
     const store2 = createInteractionsStore({
       fetchImpl: fetchMock,
       onOpenAuthModal: vi.fn(),
       onChange: vi.fn(),
+      createBroadcastChannel: (name) =>
+        new SyncBroadcastChannel(name) as unknown as BroadcastChannel,
       dispatchWindowEvent: (e) => localEvents.push(e as CustomEvent),
     });
     store2.setUser(12);
@@ -219,6 +232,7 @@ describe("interactions-client", () => {
       galleryId: 77,
       bookmarked: true,
       liked: true,
+      likeCount: 9,
     });
     expect(store2.getSnapshot().bookmarkedIds.has(77)).toBe(true);
     expect(store2.getSnapshot().likedIds.has(77)).toBe(true);
@@ -227,6 +241,29 @@ describe("interactions-client", () => {
       galleryId: 77,
       bookmarked: true,
       liked: true,
+      likeCount: 9,
+    });
+
+    // External notifyInteractionChange syncs store + broadcasts + emits local event
+    store2.notifyInteractionChange({
+      galleryId: 78,
+      liked: true,
+      likeCount: 15,
+    });
+    expect(store2.getSnapshot().likedIds.has(78)).toBe(true);
+    expect(postedBroadcasts).toEqual([
+      {
+        type: "interaction-changed",
+        userId: 12,
+        galleryId: 78,
+        liked: true,
+        likeCount: 15,
+      },
+    ]);
+    expect(localEvents[1]!.detail).toEqual({
+      galleryId: 78,
+      liked: true,
+      likeCount: 15,
     });
 
     // Different user broadcast is ignored
