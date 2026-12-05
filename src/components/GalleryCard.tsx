@@ -1,51 +1,300 @@
 "use client";
 
 import Link from "next/link";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Bookmark } from "lucide-react";
 import RemoteImage from "./RemoteImage";
-import type { GalleryListItem } from "@/lib/types";
+import { imageUrl } from "@/lib/api";
+import { parseGalleryTitle } from "@/lib/gallery-title";
+import { useSavedGalleries } from "@/lib/saved-galleries";
+import type { GalleryImagePage, GalleryListItem } from "@/lib/types";
+
+const HOVER_FETCH_DELAY_MS = 160;
+const PREVIEW_LIMIT = 6;
+const MIN_CARD_RATIO = 0.52;
+const MAX_CARD_RATIO = 1.85;
+const FALLBACK_CARD_RATIO = 0.75;
+
+/** Module-level frame cache so revisiting or re-hovering costs zero extra API calls. */
+const previewFrameCache = new Map<number, number[]>();
+const preloadedUrls = new Set<string>();
+
+function preloadImageUrl(url: string): void {
+  if (typeof window === "undefined" || preloadedUrls.has(url)) return;
+  preloadedUrls.add(url);
+  const img = new window.Image();
+  img.referrerPolicy = "no-referrer";
+  img.src = url;
+}
+
+function clampCardRatio(raw: number): number {
+  return Math.min(MAX_CARD_RATIO, Math.max(MIN_CARD_RATIO, raw));
+}
+
+function getExplicitRatio(gallery: GalleryListItem): number | null {
+  const w = gallery.cover?.width;
+  const h = gallery.cover?.height;
+  if (typeof w === "number" && typeof h === "number" && w > 0 && h > 0) {
+    return clampCardRatio(w / h);
+  }
+  return null;
+}
 
 function CoverPlaceholder({ label }: { label: string }) {
   return (
-    <div className="flex h-full flex-col items-center justify-center gap-1 text-xs text-[color:var(--muted)]">
+    <div className="flex h-full flex-col items-center justify-center gap-1 text-xs text-subtle">
       <span>{label}</span>
     </div>
   );
 }
 
-export default function GalleryCard({ gallery }: { gallery: GalleryListItem }) {
-  const coverId = gallery.cover?.image_id;
-  const title = gallery.title || `Gallery #${gallery.id}`;
+export default function GalleryCard({
+  gallery,
+  priority = false,
+  ratioOverride,
+  onRatioDetected,
+}: {
+  gallery: GalleryListItem;
+  priority?: boolean;
+  ratioOverride?: number;
+  onRatioDetected?: (id: number, ratio: number) => void;
+}) {
+  const coverId = gallery.cover?.image_id ?? null;
+  const title = gallery.title || `图集 #${gallery.id}`;
   const href = `/gallery/${gallery.id}`;
+  const explicitRatio = getExplicitRatio(gallery);
+  const [localMeasuredRatio, setLocalMeasuredRatio] = useState<number | null>(
+    null
+  );
+  const ratio =
+    explicitRatio ?? ratioOverride ?? localMeasuredRatio ?? FALLBACK_CARD_RATIO;
+
+  const parsed = useMemo(
+    () => parseGalleryTitle(title, gallery.series_number),
+    [title, gallery.series_number]
+  );
+
+  const { isSaved, toggleSaved } = useSavedGalleries();
+  const saved = isSaved(gallery.id);
+
+  const [frames, setFrames] = useState<number[]>(() => {
+    const cached = previewFrameCache.get(gallery.id);
+    if (cached && cached.length > 0) return cached;
+    return coverId ? [coverId] : [];
+  });
+  const [hovering, setHovering] = useState(false);
+  const [activeFrameIdx, setActiveFrameIdx] = useState(0);
+  const hoverTimerRef = useRef<number | null>(null);
+  const fetchingRef = useRef(false);
+
+  useEffect(() => {
+    return () => {
+      if (hoverTimerRef.current !== null) {
+        window.clearTimeout(hoverTimerRef.current);
+      }
+    };
+  }, []);
+
+  const handleCoverLoad = useCallback(
+    (naturalWidth?: number, naturalHeight?: number) => {
+      if (
+        explicitRatio !== null ||
+        typeof naturalWidth !== "number" ||
+        typeof naturalHeight !== "number" ||
+        !(naturalWidth > 0) ||
+        !(naturalHeight > 0)
+      ) {
+        return;
+      }
+      const nextRatio = clampCardRatio(naturalWidth / naturalHeight);
+      if (onRatioDetected) {
+        onRatioDetected(gallery.id, nextRatio);
+      } else {
+        setLocalMeasuredRatio(nextRatio);
+      }
+    },
+    [explicitRatio, gallery.id, onRatioDetected]
+  );
+
+  const ensurePreviewFrames = async () => {
+    const cached = previewFrameCache.get(gallery.id);
+    if (cached && cached.length > 0) {
+      setFrames(cached);
+      return;
+    }
+    if (fetchingRef.current || gallery.image_count <= 1) return;
+    fetchingRef.current = true;
+    try {
+      const response = await fetch(
+        `/api/gallery/${gallery.id}/images?offset=0&limit=${PREVIEW_LIMIT}&total=${gallery.image_count}`
+      );
+      if (!response.ok) return;
+      const data = (await response.json()) as GalleryImagePage;
+      const uploadedIds = (data.items ?? [])
+        .filter(
+          (img) =>
+            (img.status === "active" || !img.status) && img.uploaded !== false
+        )
+        .map((img) => img.id);
+
+      const merged: number[] = [];
+      if (coverId && coverId > 0) merged.push(coverId);
+      for (const id of uploadedIds) {
+        if (!merged.includes(id)) merged.push(id);
+      }
+      const bounded = merged.slice(0, PREVIEW_LIMIT);
+      if (bounded.length > 0) {
+        previewFrameCache.set(gallery.id, bounded);
+        setFrames(bounded);
+        for (const id of bounded) {
+          preloadImageUrl(imageUrl(id));
+        }
+      }
+    } catch {
+      // Silent degradation: keep cover image intact when preview fetch fails.
+    } finally {
+      fetchingRef.current = false;
+    }
+  };
+
+  const handlePointerEnter = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (e.pointerType !== "mouse") return;
+    setHovering(true);
+    if (hoverTimerRef.current !== null) {
+      window.clearTimeout(hoverTimerRef.current);
+    }
+    hoverTimerRef.current = window.setTimeout(() => {
+      void ensurePreviewFrames();
+    }, HOVER_FETCH_DELAY_MS);
+  };
+
+  const handlePointerLeave = () => {
+    setHovering(false);
+    setActiveFrameIdx(0);
+    if (hoverTimerRef.current !== null) {
+      window.clearTimeout(hoverTimerRef.current);
+      hoverTimerRef.current = null;
+    }
+  };
+
+  const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (e.pointerType !== "mouse" || frames.length <= 1) return;
+    const rect = e.currentTarget.getBoundingClientRect();
+    if (rect.width <= 0) return;
+    const progress = Math.min(
+      0.999,
+      Math.max(0, (e.clientX - rect.left) / rect.width)
+    );
+    const nextIdx = Math.floor(progress * frames.length);
+    if (nextIdx !== activeFrameIdx) {
+      setActiveFrameIdx(nextIdx);
+    }
+  };
+
+  const activeFrameId = frames[activeFrameIdx] ?? coverId;
+  const showScrubOverlay = hovering && frames.length > 1;
+  const brandIssueLabel = [parsed.brand, parsed.issue].filter(Boolean).join(" ");
 
   return (
-    <Link
-      href={href}
-      target="_blank"
-      rel="noopener noreferrer"
-      prefetch={false}
-      className="group relative block overflow-hidden rounded-lg bg-card ring-1 ring-border transition duration-300 hover:ring-accent/50"
+    <article
+      className="group relative min-w-0"
+      onPointerEnter={handlePointerEnter}
+      onPointerLeave={handlePointerLeave}
+      onPointerMove={handlePointerMove}
     >
-      <div className="relative aspect-[3/4] w-full overflow-hidden bg-placeholder">
-        {coverId ? (
-          <RemoteImage
-            id={coverId}
-            alt={title}
-            className="h-full w-full object-cover transition duration-500 group-hover:scale-105"
-            placeholderClassName="h-full w-full animate-pulse bg-placeholder"
-            fallback={<CoverPlaceholder label="图片不可用" />}
-          />
-        ) : (
-          <CoverPlaceholder label="No Cover" />
-        )}
-        <div className="absolute inset-0 bg-gradient-to-t from-black/80 via-transparent to-transparent opacity-90" />
-        <div className="absolute bottom-0 left-0 right-0 p-3 keep-white">
-          <h3 className="line-clamp-2 text-sm font-medium text-white">{title}</h3>
-          <div className="mt-1 flex items-center justify-between text-xs text-white/70">
-            <span>{gallery.category || "—"}</span>
-            <span>{gallery.image_count} 张</span>
-          </div>
+      <Link
+        href={href}
+        target="_blank"
+        rel="noopener noreferrer"
+        prefetch={false}
+        className="block focus-visible:rounded-xl"
+      >
+        <div
+          style={{ aspectRatio: String(ratio) }}
+          className="relative w-full overflow-hidden rounded-xl bg-placeholder"
+        >
+          {coverId ? (
+            <RemoteImage
+              id={coverId}
+              alt={title}
+              priority={priority}
+              onLoad={handleCoverLoad}
+              className="h-full w-full object-cover transition-opacity duration-150 ease-[var(--ease-out)]"
+              placeholderClassName="h-full w-full animate-pulse bg-placeholder"
+              fallback={<CoverPlaceholder label="图片暂不可用" />}
+            />
+          ) : (
+            <CoverPlaceholder label="暂无封面" />
+          )}
+
+          {showScrubOverlay && activeFrameId && activeFrameId !== coverId && (
+            // eslint-disable-next-line @next/next/no-img-element
+            <img
+              src={imageUrl(activeFrameId)}
+              alt=""
+              aria-hidden="true"
+              decoding="async"
+              referrerPolicy="no-referrer"
+              className="pointer-events-none absolute inset-0 h-full w-full object-cover"
+            />
+          )}
+
+          {showScrubOverlay && (
+            <div
+              aria-hidden="true"
+              className="pointer-events-none absolute inset-x-2.5 top-2 z-10 flex gap-1"
+            >
+              {frames.map((frameId, idx) => (
+                <span
+                  key={frameId}
+                  className={`h-0.5 flex-1 rounded-full transition-colors duration-150 ${
+                    idx === activeFrameIdx ? "bg-white" : "bg-white/35"
+                  }`}
+                />
+              ))}
+            </div>
+          )}
+
+          {showScrubOverlay && (
+            <span className="keep-white pointer-events-none absolute left-2.5 top-4 z-10 rounded-md bg-black/65 px-1.5 py-0.5 text-[11px] font-medium tabular-nums backdrop-blur-sm">
+              {activeFrameIdx + 1} / {gallery.image_count}P
+            </span>
+          )}
+
+          {brandIssueLabel && (
+            <span className="keep-white pointer-events-none absolute bottom-2.5 left-2.5 z-10 max-w-[calc(100%-20px)] truncate rounded-md bg-black/65 px-2 py-0.5 text-[11px] opacity-0 backdrop-blur-sm transition-opacity duration-150 ease-[var(--ease-out)] group-hover:opacity-100 group-focus-within:opacity-100">
+              {brandIssueLabel}
+            </span>
+          )}
         </div>
-      </div>
-    </Link>
+
+        <div className="mt-1.5 flex items-baseline justify-between gap-2 px-0.5">
+          <h3 className="min-w-0 truncate text-[13px] leading-snug text-foreground/90 transition-colors duration-150 group-hover:text-foreground">
+            {parsed.primaryTitle}
+          </h3>
+          <span className="shrink-0 text-[11px] tabular-nums text-subtle">
+            {gallery.image_count}P
+          </span>
+        </div>
+      </Link>
+
+      <button
+        type="button"
+        onClick={() => toggleSaved(gallery)}
+        aria-label={saved ? `取消收藏 ${parsed.primaryTitle}` : `收藏 ${parsed.primaryTitle}`}
+        aria-pressed={saved}
+        title={saved ? "取消收藏" : "收藏图集"}
+        className={`absolute right-2.5 top-3 z-20 flex h-8 w-8 items-center justify-center rounded-full backdrop-blur-sm transition-opacity duration-150 ease-[var(--ease-out)] active:scale-95 ${
+          saved
+            ? "bg-black/65 text-saved opacity-100"
+            : "bg-black/55 text-white opacity-0 hover:bg-black/75 focus-visible:opacity-100 group-hover:opacity-100 group-focus-within:opacity-100 max-md:opacity-85 [@media(hover:none)]:opacity-85"
+        }`}
+      >
+        <Bookmark
+          className={`h-3.5 w-3.5 ${saved ? "fill-saved text-saved" : "text-white"}`}
+          strokeWidth={2}
+        />
+      </button>
+    </article>
   );
 }

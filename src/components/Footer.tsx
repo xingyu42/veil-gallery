@@ -1,11 +1,9 @@
 export default function Footer() {
   return (
-    <footer className="mt-auto border-t border-border bg-header py-10">
-      <div className="mx-auto max-w-7xl px-4 text-center text-sm text-subtle sm:px-6">
-        <p className="font-serif tracking-widest text-muted">VEIL GALLERY</p>
-        <p className="mt-2">
-          现代时尚写真 · 图片来源于公开 API
-        </p>
+    <footer className="mt-auto border-t border-border py-6">
+      <div className="mx-auto flex max-w-[1800px] items-center justify-between px-3 text-xs text-subtle sm:px-6">
+        <span className="font-medium text-muted">Veil</span>
+        <span>高清写真图集索引</span>
       </div>
     </footer>
   );

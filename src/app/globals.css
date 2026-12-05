@@ -1,41 +1,49 @@
 @import "tailwindcss";
 
 /*
- * Semantic color tokens — switch theme by changing variables only.
- * Components should use text-foreground / text-muted / text-subtle /
- * bg-card / border-border / bg-header / bg-placeholder instead of
- * hard-coded text-white/* (which broke on dark overlays in light mode).
+ * Neutral photo-first semantic color tokens.
+ * Default surface is deep charcoal (#0f0f10) with crisp pure-white (#ffffff)
+ * available via html.light. Zero decorative tint so photos own the color field.
  */
 :root {
-  --background: #0a0a0a;
-  --foreground: #f5f5f5;
-  --muted: rgba(255, 255, 255, 0.55);
-  --subtle: rgba(255, 255, 255, 0.38);
-  --accent: #c9a87c;
-  --accent-foreground: #17120c;
-  --card: rgba(255, 255, 255, 0.05);
-  --border: rgba(255, 255, 255, 0.12);
-  --header-bg: rgba(0, 0, 0, 0.7);
-  --placeholder: #18181b;
-  --status-warning: #fde68a;
-  --status-danger: #fca5a5;
-  --hero-glow: rgba(201, 168, 124, 0.14);
+  --background: #0f0f10;
+  --surface: #18181b;
+  --surface-hover: #232328;
+  --foreground: #f4f4f6;
+  --muted: #a1a1aa;
+  --subtle: #868690;
+  --accent: #f4f4f6;
+  --accent-foreground: #0f0f10;
+  --saved: #e5484d;
+  --card: #161619;
+  --border: rgba(255, 255, 255, 0.08);
+  --header-bg: rgba(15, 15, 16, 0.84);
+  --placeholder: #19191d;
+  --status-warning: #fbbf24;
+  --status-danger: #f87171;
+  --scrollbar-thumb: rgba(255, 255, 255, 0.16);
+  --scrollbar-thumb-hover: rgba(255, 255, 255, 0.28);
+  --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
 }
 
 html.light {
-  --background: #f4f2ee;
-  --foreground: #1a1a1a;
-  --muted: rgba(0, 0, 0, 0.55);
-  --subtle: rgba(0, 0, 0, 0.38);
-  --accent: #806036;
+  --background: #ffffff;
+  --surface: #f4f4f5;
+  --surface-hover: #e4e4e7;
+  --foreground: #111113;
+  --muted: #52525b;
+  --subtle: #6b6b74;
+  --accent: #111113;
   --accent-foreground: #ffffff;
-  --card: rgba(0, 0, 0, 0.04);
-  --border: rgba(0, 0, 0, 0.12);
-  --header-bg: rgba(244, 242, 238, 0.85);
-  --placeholder: #e5e2dc;
-  --status-warning: #92400e;
-  --status-danger: #b42318;
-  --hero-glow: rgba(128, 96, 54, 0.1);
+  --saved: #dc2626;
+  --card: #f4f4f5;
+  --border: rgba(0, 0, 0, 0.08);
+  --header-bg: rgba(255, 255, 255, 0.86);
+  --placeholder: #f1f1f3;
+  --status-warning: #b45309;
+  --status-danger: #dc2626;
+  --scrollbar-thumb: rgba(0, 0, 0, 0.18);
+  --scrollbar-thumb-hover: rgba(0, 0, 0, 0.32);
 }
 
 /**
@@ -44,15 +52,18 @@ html.light {
  * even when the page is in light mode.
  */
 .theme-dark {
-  --background: #09090b;
-  --foreground: #f4f4f5;
-  --muted: rgba(255, 255, 255, 0.55);
-  --subtle: rgba(255, 255, 255, 0.4);
-  --accent: #c9a87c;
-  --accent-foreground: #17120c;
-  --card: rgba(255, 255, 255, 0.06);
-  --border: rgba(255, 255, 255, 0.12);
-  --placeholder: #18181b;
+  --background: #0f0f10;
+  --surface: #18181b;
+  --surface-hover: #232328;
+  --foreground: #f4f4f6;
+  --muted: #a1a1aa;
+  --subtle: #868690;
+  --accent: #f4f4f6;
+  --accent-foreground: #0f0f10;
+  --saved: #e5484d;
+  --card: #161619;
+  --border: rgba(255, 255, 255, 0.08);
+  --placeholder: #19191d;
   color-scheme: dark;
   background-color: var(--background);
   color: var(--foreground);
@@ -60,23 +71,30 @@ html.light {
 
 @theme inline {
   --color-background: var(--background);
+  --color-surface: var(--surface);
+  --color-surface-hover: var(--surface-hover);
   --color-foreground: var(--foreground);
   --color-muted: var(--muted);
   --color-subtle: var(--subtle);
   --color-accent: var(--accent);
   --color-accent-foreground: var(--accent-foreground);
+  --color-saved: var(--saved);
   --color-card: var(--card);
   --color-border: var(--border);
   --color-header: var(--header-bg);
   --color-placeholder: var(--placeholder);
   --color-status-warning: var(--status-warning);
   --color-status-danger: var(--status-danger);
-  --font-sans: var(--font-geist-sans), ui-sans-serif, system-ui, sans-serif;
-  --font-serif: var(--font-playfair), ui-serif, Georgia, serif;
+  --font-sans: var(--font-sans-latin), "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", ui-sans-serif, system-ui, sans-serif;
+  --font-mono: var(--font-mono-latin), ui-monospace, monospace;
 }
 
 html {
   color-scheme: dark;
+  overflow-x: clip;
+  scrollbar-gutter: stable;
+  scrollbar-width: thin;
+  scrollbar-color: var(--scrollbar-thumb) transparent;
 }
 html.light {
   color-scheme: light;
@@ -87,12 +105,39 @@ body {
   color: var(--foreground);
   font-family: var(--font-sans);
   min-height: 100vh;
-  transition: background-color 0.25s ease, color 0.25s ease;
+  overflow-x: clip;
+  caret-color: var(--foreground);
+  transition: background-color 200ms var(--ease-out), color 200ms var(--ease-out);
+}
+
+::selection {
+  background: var(--foreground);
+  color: var(--background);
+}
+
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: var(--scrollbar-thumb);
+  border-radius: 9999px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: var(--scrollbar-thumb-hover);
 }
 
 :where(a, button, input, select, [tabindex]):focus-visible {
-  outline: 2px solid var(--accent);
+  outline: 2px solid var(--foreground);
   outline-offset: 2px;
+}
+
+a,
+button {
+  text-underline-offset: 4px;
 }
 
 .break-inside-avoid {
@@ -113,4 +158,15 @@ html.light .theme-icon-light {
 .keep-white,
 .keep-white * {
   color: #fff !important;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    scroll-behavior: auto !important;
+    transition-duration: 0.01ms !important;
+  }
 }

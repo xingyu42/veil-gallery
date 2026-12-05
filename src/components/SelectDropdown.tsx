@@ -1,6 +1,7 @@
 "use client";
 
 import * as Select from "@radix-ui/react-select";
+import { Check, ChevronDown } from "lucide-react";
 import { useRef, useState } from "react";
 
 export interface SelectOption {
@@ -73,23 +74,15 @@ export default function SelectDropdown({
               event.stopPropagation();
             }
           }}
-          className={`group flex h-11 w-full cursor-pointer touch-manipulation items-center justify-between gap-2 rounded-xl border border-border bg-card px-3.5 text-left text-sm text-foreground transition hover:border-accent/40 focus:border-accent/60 focus:outline-none data-[state=open]:border-accent/60 [&>span]:truncate ${triggerClassName}`}
+          className={`group flex h-11 w-full cursor-pointer touch-manipulation items-center justify-between gap-2 rounded-full border border-border bg-surface px-4 text-left text-xs text-foreground transition-colors duration-150 ease-[var(--ease-out)] hover:bg-surface-hover data-[state=open]:bg-surface-hover [&>span]:truncate ${triggerClassName}`}
         >
           <Select.Value />
           <Select.Icon asChild>
-            <svg
-              xmlns="http://www.w3.org/2000/svg"
-              viewBox="0 0 24 24"
-              fill="none"
-              stroke="currentColor"
-              strokeWidth="2"
-              strokeLinecap="round"
-              strokeLinejoin="round"
+            <ChevronDown
               aria-hidden="true"
-              className="h-4 w-4 shrink-0 text-muted transition-transform duration-200 group-data-[state=open]:rotate-180 group-data-[state=open]:text-accent"
-            >
-              <path d="m6 9 6 6 6-6" />
-            </svg>
+              strokeWidth={1.75}
+              className="h-3.5 w-3.5 shrink-0 text-muted transition-transform duration-150 ease-[var(--ease-out)] group-data-[state=open]:rotate-180 group-data-[state=open]:text-foreground"
+            />
           </Select.Icon>
         </Select.Trigger>
 
@@ -100,14 +93,14 @@ export default function SelectDropdown({
             onPointerDownOutside={() => {
               lastClosedAtRef.current = Date.now();
             }}
-            className="z-50 max-h-72 min-w-[var(--radix-select-trigger-width)] overflow-hidden rounded-xl border border-border bg-background/95 text-foreground shadow-xl shadow-black/15 backdrop-blur-md"
+            className="z-50 max-h-72 min-w-[var(--radix-select-trigger-width)] overflow-hidden rounded-xl border border-border bg-surface text-foreground shadow-lg shadow-black/25"
           >
             <Select.Viewport className="max-h-72 p-1.5">
               {options.map((option) => (
                 <Select.Item
                   key={option.value || EMPTY_VALUE}
                   value={encodeValue(option.value)}
-                  className="relative flex w-full cursor-pointer touch-manipulation select-none items-center justify-between gap-3 rounded-lg py-2 pl-3 pr-8 text-sm outline-none transition data-[highlighted]:bg-card data-[state=checked]:bg-accent/15 data-[state=checked]:font-medium data-[state=checked]:text-accent"
+                  className="relative flex w-full cursor-pointer touch-manipulation select-none items-center justify-between gap-3 rounded-lg py-2 pl-3 pr-8 text-xs outline-none transition-colors duration-150 ease-[var(--ease-out)] data-[highlighted]:bg-surface-hover data-[state=checked]:font-medium data-[state=checked]:text-foreground"
                 >
                   <Select.ItemText>{option.label}</Select.ItemText>
                   {option.count !== undefined && option.count > 0 && (
@@ -115,20 +108,8 @@ export default function SelectDropdown({
                       {option.count}
                     </span>
                   )}
-                  <Select.ItemIndicator className="absolute right-2.5 inline-flex items-center justify-center text-accent">
-                    <svg
-                      xmlns="http://www.w3.org/2000/svg"
-                      viewBox="0 0 24 24"
-                      fill="none"
-                      stroke="currentColor"
-                      strokeWidth="2.2"
-                      strokeLinecap="round"
-                      strokeLinejoin="round"
-                      aria-hidden="true"
-                      className="h-3.5 w-3.5"
-                    >
-                      <path d="M20 6 9 17l-5-5" />
-                    </svg>
+                  <Select.ItemIndicator className="absolute right-2.5 inline-flex items-center justify-center text-foreground">
+                    <Check aria-hidden="true" strokeWidth={2} className="h-3.5 w-3.5" />
                   </Select.ItemIndicator>
                 </Select.Item>
               ))}

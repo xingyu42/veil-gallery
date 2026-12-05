@@ -22,7 +22,7 @@ interface Props {
    * Default false keeps lazy loading for offscreen tiles.
    */
   priority?: boolean;
-  onLoad?: () => void;
+  onLoad?: (naturalWidth?: number, naturalHeight?: number) => void;
   onError?: () => void;
 }
 
@@ -102,7 +102,8 @@ export default function RemoteImage({
     settledRef.current = true;
     if (ok) {
       setLoaded(true);
-      onLoad?.();
+      const img = imgRef.current;
+      onLoad?.(img?.naturalWidth, img?.naturalHeight);
     } else {
       setFailed(true);
       onError?.();

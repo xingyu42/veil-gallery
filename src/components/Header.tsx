@@ -3,13 +3,22 @@
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { type FormEvent, useState } from "react";
+import { Bookmark, Moon, Search, Sun } from "lucide-react";
 import { useTheme } from "./ThemeProvider";
+import { useSavedGalleries } from "@/lib/saved-galleries";
+
+const NAV_ITEMS = [
+  { href: "/", label: "发现" },
+  { href: "/popular", label: "热门" },
+  { href: "/tags", label: "标签" },
+] as const;
 
 export default function Header() {
   const { toggle } = useTheme();
   const router = useRouter();
   const pathname = usePathname();
   const [query, setQuery] = useState("");
+  const { count } = useSavedGalleries();
 
   const handleSearchSubmit = (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault();
@@ -29,109 +38,100 @@ export default function Header() {
 
   return (
     <header className="sticky top-0 z-50 border-b border-border bg-header backdrop-blur-xl">
-      <div className="mx-auto flex h-14 max-w-7xl items-center justify-between px-4 sm:px-6">
+      <div className="mx-auto flex h-14 max-w-[1800px] items-center gap-3 px-3 sm:gap-5 sm:px-6">
         <Link
           href="/"
-          className="group flex items-center gap-2 font-serif text-xl tracking-widest text-foreground"
+          className="shrink-0 text-base font-semibold tracking-tight text-foreground transition-opacity duration-150 ease-[var(--ease-out)] hover:opacity-80"
         >
-          <span className="text-accent transition group-hover:text-accent">
-            VEIL
-          </span>
-          <span className="hidden text-xs font-sans font-light tracking-normal text-muted sm:inline">
-            GALLERY
-          </span>
+          Veil
         </Link>
 
-        <nav className="flex items-center gap-4 text-sm font-medium text-muted sm:gap-5">
-          <Link href="/" className="transition hover:text-accent">
-            首页
-          </Link>
-          <Link href="/galleries" className="transition hover:text-accent">
-            图集
-          </Link>
-          <Link href="/popular" className="transition hover:text-accent">
-            热门
-          </Link>
-          <Link href="/tags" className="transition hover:text-accent">
-            标签
-          </Link>
-
-          <form
-            onSubmit={handleSearchSubmit}
-            role="search"
-            className="hidden items-center md:flex"
-          >
-            <div className="relative flex items-center">
-              <input
-                type="search"
-                value={query}
-                onChange={(e) => setQuery(e.target.value)}
-                placeholder="搜索图集、期号..."
-                aria-label="搜索图集"
-                className="h-8 w-44 rounded-full border border-border bg-card pl-3 pr-8 text-xs text-foreground placeholder:text-subtle transition focus:w-56 focus:border-accent/60 focus:outline-none"
-              />
-              <button
-                type="submit"
-                aria-label="执行搜索"
-                title="搜索"
-                className="absolute right-2 flex h-5 w-5 items-center justify-center text-muted transition hover:text-accent"
+        <nav
+          aria-label="主导航"
+          className="flex shrink-0 items-center gap-3.5 text-sm sm:gap-5"
+        >
+          {NAV_ITEMS.map((item) => {
+            const active =
+              item.href === "/"
+                ? pathname === "/"
+                : pathname.startsWith(item.href);
+            return (
+              <Link
+                key={item.href}
+                href={item.href}
+                aria-current={active ? "page" : undefined}
+                className={`py-1 transition-colors duration-150 ease-[var(--ease-out)] ${
+                  active
+                    ? "font-medium text-foreground"
+                    : "text-muted hover:text-foreground"
+                }`}
               >
-                <svg
-                  xmlns="http://www.w3.org/2000/svg"
-                  width="14"
-                  height="14"
-                  viewBox="0 0 24 24"
-                  fill="none"
-                  stroke="currentColor"
-                  strokeWidth="2"
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                >
-                  <circle cx="11" cy="11" r="8" />
-                  <path d="m21 21-4.3-4.3" />
-                </svg>
-              </button>
-            </div>
-          </form>
+                {item.label}
+              </Link>
+            );
+          })}
+        </nav>
 
+        <form
+          onSubmit={handleSearchSubmit}
+          role="search"
+          className="hidden min-w-0 flex-1 justify-center md:flex"
+        >
+          <div className="relative flex w-full max-w-md items-center">
+            <Search
+              className="pointer-events-none absolute left-3 h-3.5 w-3.5 text-subtle"
+              strokeWidth={1.75}
+              aria-hidden="true"
+            />
+            <input
+              type="search"
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              placeholder="搜索模特、厂牌、期号..."
+              aria-label="搜索图集"
+              className="h-9 w-full rounded-full bg-surface pl-9 pr-4 text-xs text-foreground placeholder:text-subtle transition-colors duration-150 ease-[var(--ease-out)] hover:bg-surface-hover focus:bg-surface-hover"
+            />
+          </div>
+        </form>
+
+        <div className="ml-auto flex shrink-0 items-center gap-1.5 sm:gap-2">
           <Link
             href="/search"
             aria-label="搜索"
             title="搜索"
-            className="flex h-8 w-8 items-center justify-center rounded-full border border-border text-muted transition hover:border-accent/50 hover:text-accent md:hidden"
+            className="flex h-8 w-8 items-center justify-center rounded-full text-muted transition-colors duration-150 ease-[var(--ease-out)] hover:bg-surface hover:text-foreground md:hidden"
           >
-            <svg
-              xmlns="http://www.w3.org/2000/svg"
-              width="15"
-              height="15"
-              viewBox="0 0 24 24"
-              fill="none"
-              stroke="currentColor"
-              strokeWidth="2"
-              strokeLinecap="round"
-              strokeLinejoin="round"
-            >
-              <circle cx="11" cy="11" r="8" />
-              <path d="m21 21-4.3-4.3" />
-            </svg>
+            <Search className="h-4 w-4" strokeWidth={1.75} />
+          </Link>
+
+          <Link
+            href="/?tab=saved"
+            aria-label={count > 0 ? `已收藏 ${count} 套` : "已收藏"}
+            title="已收藏"
+            className="inline-flex h-8 items-center gap-1.5 rounded-full px-2.5 text-xs text-muted transition-colors duration-150 ease-[var(--ease-out)] hover:bg-surface hover:text-foreground active:scale-95"
+          >
+            <Bookmark
+              className={`h-3.5 w-3.5 ${count > 0 ? "fill-saved text-saved" : ""}`}
+              strokeWidth={1.75}
+            />
+            {count > 0 && (
+              <span className="tabular-nums font-medium text-foreground">
+                {count}
+              </span>
+            )}
           </Link>
 
           <button
             type="button"
             onClick={toggle}
-            className="flex h-8 w-8 items-center justify-center rounded-full border border-border text-muted transition hover:border-accent/50 hover:text-accent"
-            aria-label="切换主题"
-            title="切换主题"
+            className="flex h-8 w-8 items-center justify-center rounded-full text-muted transition-colors duration-150 ease-[var(--ease-out)] hover:bg-surface hover:text-foreground active:scale-95"
+            aria-label="切换明暗主题"
+            title="切换明暗主题"
           >
-            <svg className="theme-icon-dark" xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-              <circle cx="12" cy="12" r="4" />
-              <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41" />
-            </svg>
-            <svg className="theme-icon-light" xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-              <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z" />
-            </svg>
+            <Sun className="theme-icon-dark h-4 w-4" strokeWidth={1.75} />
+            <Moon className="theme-icon-light h-4 w-4" strokeWidth={1.75} />
           </button>
-        </nav>
+        </div>
       </div>
     </header>
   );

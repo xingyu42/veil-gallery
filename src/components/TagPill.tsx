@@ -11,11 +11,11 @@ export default function TagPill({ name, count, href }: Props) {
   return (
     <Link
       href={target}
-      className="inline-flex items-center gap-1.5 rounded-full border border-border bg-card px-3 py-1.5 text-sm text-muted transition hover:border-accent/60 hover:bg-accent/10 hover:text-accent"
+      className="inline-flex items-center gap-1.5 rounded-md bg-surface px-2.5 py-1 text-xs text-muted transition-colors duration-150 ease-[var(--ease-out)] hover:bg-surface-hover hover:text-foreground"
     >
-      <span>{name}</span>
+      <span>#{name}</span>
       {typeof count === "number" && (
-        <span className="text-xs text-subtle">{count}</span>
+        <span className="tabular-nums text-[11px] text-subtle">{count}</span>
       )}
     </Link>
   );
