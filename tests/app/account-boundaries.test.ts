@@ -1,0 +1,114 @@
+import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { relative, resolve } from "node:path";
+import { describe, expect, it } from "vitest";
+
+const ROOT = process.cwd();
+
+function listFiles(dir: string): string[] {
+  const results: string[] = [];
+  for (const entry of readdirSync(dir)) {
+    const full = resolve(dir, entry);
+    if (statSync(full).isDirectory()) {
+      results.push(...listFiles(full));
+    } else if (/\.(ts|tsx)$/.test(entry)) {
+      results.push(full);
+    }
+  }
+  return results;
+}
+
+describe("Account & Personal Library architectural boundaries", () => {
+  it("retires legacy localStorage bookmarks and GalleryBookmarkButton completely", () => {
+    expect(existsSync(resolve(ROOT, "src/lib/saved-galleries.ts"))).toBe(
+      false
+    );
+    expect(
+      existsSync(resolve(ROOT, "src/components/GalleryBookmarkButton.tsx"))
+    ).toBe(false);
+
+    const srcFiles = listFiles(resolve(ROOT, "src"));
+    for (const file of srcFiles) {
+      const src = readFileSync(file, "utf8");
+      const rel = relative(ROOT, file).replace(/\\/g, "/");
+      expect(src, `${rel} must not reference saved-galleries`).not.toContain(
+        "saved-galleries"
+      );
+      expect(src, `${rel} must not reference useSavedGalleries`).not.toContain(
+        "useSavedGalleries"
+      );
+      expect(
+        src,
+        `${rel} must not reference GalleryBookmarkButton`
+      ).not.toContain("GalleryBookmarkButton");
+    }
+  });
+
+  it("keeps /gallery/[id] strictly cookie-free with 3600s ISR and /me free of cookies/headers", () => {
+    const galleryPageSrc = readFileSync(
+      resolve(ROOT, "src/app/gallery/[id]/page.tsx"),
+      "utf8"
+    );
+    expect(galleryPageSrc).toContain("export const revalidate = 3600");
+    expect(galleryPageSrc).not.toMatch(/\bcookies\b|\bheaders\b/);
+    expect(galleryPageSrc).not.toMatch(
+      /from\s+["']next\/headers["']/
+    );
+
+    const mePageSrc = readFileSync(resolve(ROOT, "src/app/me/page.tsx"), "utf8");
+    expect(mePageSrc).not.toMatch(/\bcookies\b|\bheaders\b/);
+    expect(mePageSrc).not.toMatch(/from\s+["']next\/headers["']/);
+  });
+
+  it("prevents client modules and pure account-types from importing server-only modules or Node builtins", () => {
+    const forbiddenImportRe =
+      /from\s+["'](?:@\/lib\/(?:db|redis|auth-crypto|auth-session|auth-csrf|auth-http|auth-verification|account-schema|email-resend)|\.\/(?:db|redis|auth-crypto|auth-session|auth-csrf|auth-http|auth-verification|account-schema|email-resend)|next\/server|next\/headers|node:[^"']+)["']/;
+
+    const clientSafeModules = [
+      resolve(ROOT, "src/lib/account-types.ts"),
+      resolve(ROOT, "src/lib/interactions-client.ts"),
+      resolve(ROOT, "src/lib/me-client.ts"),
+    ];
+
+    for (const file of listFiles(resolve(ROOT, "src"))) {
+      const src = readFileSync(file, "utf8");
+      if (/^["']use client["'];/m.test(src)) {
+        clientSafeModules.push(file);
+      }
+    }
+
+    expect(clientSafeModules.length).toBeGreaterThanOrEqual(8);
+
+    for (const file of clientSafeModules) {
+      const src = readFileSync(file, "utf8");
+      const rel = relative(ROOT, file).replace(/\\/g, "/");
+      expect(src, `${rel} must not import server/node modules`).not.toMatch(
+        forbiddenImportRe
+      );
+    }
+  });
+
+  it("keeps all /me and account UI copy free of backend/engineering jargon", () => {
+    const jargonRe =
+      /Neon|Postgres|Redis|API|源站|数据库|索引|Cookie|已上传图片|接口/;
+
+    const uiFiles = [
+      "src/app/me/page.tsx",
+      "src/components/MeClient.tsx",
+      "src/components/MeSettingsPanel.tsx",
+      "src/components/AuthModal.tsx",
+      "src/components/AuthProvider.tsx",
+      "src/components/Header.tsx",
+      "src/components/GalleryEngagementBar.tsx",
+      "src/components/GalleryViewTracker.tsx",
+      "src/lib/account-types.ts",
+      "src/lib/me-client.ts",
+    ];
+
+    for (const rel of uiFiles) {
+      const src = readFileSync(resolve(ROOT, rel), "utf8");
+      expect(src, `${rel} contains forbidden engineering jargon`).not.toMatch(
+        jargonRe
+      );
+    }
+  });
+});

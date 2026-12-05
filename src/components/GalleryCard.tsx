@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Bookmark } from "lucide-react";
+import { Bookmark, Heart, X } from "lucide-react";
 import RemoteImage from "./RemoteImage";
 import { imageUrl } from "@/lib/image-url";
 import { parseGalleryTitle } from "@/lib/gallery-title";
@@ -65,16 +65,25 @@ function CoverPlaceholder({ label }: { label: string }) {
   );
 }
 
+export interface GalleryCardAction {
+  kind: "unlike" | "remove";
+  label: string;
+  onTrigger: (galleryId: number) => void;
+  isPending?: (galleryId: number) => boolean;
+}
+
 export default function GalleryCard({
   gallery,
   priority = false,
   ratioOverride,
   onRatioDetected,
+  itemAction,
 }: {
   gallery: GalleryListItem;
   priority?: boolean;
   ratioOverride?: number;
   onRatioDetected?: (id: number, ratio: number) => void;
+  itemAction?: GalleryCardAction;
 }) {
   const coverId = gallery.cover?.image_id ?? null;
   const title = gallery.title || `图集 #${gallery.id}`;
@@ -222,6 +231,12 @@ export default function GalleryCard({
   const activeFrameId = frames[activeFrameIdx] ?? coverId;
   const showScrubOverlay = hovering && !coverFailed && frames.length > 1;
   const brandIssueLabel = [parsed.brand, parsed.issue].filter(Boolean).join(" ");
+  const itemActionPending = itemAction?.isPending
+    ? itemAction.isPending(gallery.id)
+    : false;
+  const itemActionAriaLabel = itemAction
+    ? `${itemAction.label} ${parsed.primaryTitle}`
+    : "";
 
   return (
     <article
@@ -292,6 +307,35 @@ export default function GalleryCard({
           </span>
         )}
 
+        {itemAction && (
+          <button
+            type="button"
+            disabled={itemActionPending}
+            onClick={() => itemAction.onTrigger(gallery.id)}
+            aria-label={itemActionAriaLabel}
+            title={itemAction.label}
+            className={`absolute right-12 top-3 z-20 hidden h-8 w-8 items-center justify-center rounded-full backdrop-blur-sm transition-opacity duration-150 ease-[var(--ease-out)] active:scale-95 disabled:opacity-60 md:flex [@media(hover:none)]:hidden ${
+              itemAction.kind === "unlike"
+                ? "bg-black/65 text-saved opacity-0 hover:bg-black/75 focus-visible:opacity-100 group-hover:opacity-100 group-focus-within:opacity-100"
+                : "bg-black/55 text-white opacity-0 hover:bg-black/75 focus-visible:opacity-100 group-hover:opacity-100 group-focus-within:opacity-100"
+            }`}
+          >
+            {itemAction.kind === "unlike" ? (
+              <Heart
+                className="h-3.5 w-3.5 fill-saved text-saved"
+                strokeWidth={2}
+                aria-hidden="true"
+              />
+            ) : (
+              <X
+                className="h-3.5 w-3.5 text-white"
+                strokeWidth={2}
+                aria-hidden="true"
+              />
+            )}
+          </button>
+        )}
+
         <button
           type="button"
           onClick={() => void toggleBookmark(gallery.id)}
@@ -328,6 +372,30 @@ export default function GalleryCard({
           <span className="text-[11px] tabular-nums text-subtle">
             {gallery.image_count}P
           </span>
+          {itemAction && (
+            <button
+              type="button"
+              disabled={itemActionPending}
+              onClick={() => itemAction.onTrigger(gallery.id)}
+              aria-label={itemActionAriaLabel}
+              title={itemAction.label}
+              className="relative z-20 -my-1.5 flex h-9 w-9 items-center justify-center rounded-full text-subtle transition-colors duration-150 ease-[var(--ease-out)] hover:text-foreground active:scale-95 disabled:opacity-60 md:hidden [@media(hover:none)]:flex"
+            >
+              {itemAction.kind === "unlike" ? (
+                <Heart
+                  className="h-3.5 w-3.5 fill-saved text-saved"
+                  strokeWidth={1.9}
+                  aria-hidden="true"
+                />
+              ) : (
+                <X
+                  className="h-3.5 w-3.5 text-muted"
+                  strokeWidth={1.9}
+                  aria-hidden="true"
+                />
+              )}
+            </button>
+          )}
           <button
             type="button"
             onClick={() => void toggleBookmark(gallery.id)}

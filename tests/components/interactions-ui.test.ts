@@ -30,7 +30,6 @@ vi.mock("next/link", () => ({
 }));
 
 import { AuthContext, AuthProvider, type AuthContextValue } from "@/components/AuthProvider";
-import GalleryBookmarkButton from "@/components/GalleryBookmarkButton";
 import GalleryCard from "@/components/GalleryCard";
 import HomeFeed from "@/components/HomeFeed";
 import {
@@ -149,7 +148,7 @@ describe("Ticket 02 Cloud Bookmarks & Batch Hydration UI", () => {
     expect(mountedHtml).toContain("Model");
   });
 
-  it("renders GalleryCard and GalleryBookmarkButton from useInteractions without adding like controls to cards", () => {
+  it("renders GalleryCard from useInteractions without adding like controls to cards", () => {
     const bookmarkedSet = new Set([447]);
     const cardHtml = renderToStaticMarkup(
       createElement(
@@ -162,26 +161,6 @@ describe("Ticket 02 Cloud Bookmarks & Batch Hydration UI", () => {
     expect(cardHtml).toContain("fill-saved text-saved");
     expect(cardHtml).not.toContain("点赞");
     expect(cardHtml).not.toContain("喜欢");
-
-    const btnHtml = renderToStaticMarkup(
-      createElement(
-        InteractionsContext.Provider,
-        { value: makeInteractionsValue({ bookmarkedIds: bookmarkedSet }) },
-        createElement(GalleryBookmarkButton, { gallery: SAMPLE_GALLERY })
-      )
-    );
-    expect(btnHtml).toContain('aria-pressed="true"');
-    expect(btnHtml).toContain("已收藏");
-
-    const unbookmarkedBtnHtml = renderToStaticMarkup(
-      createElement(
-        InteractionsContext.Provider,
-        { value: makeInteractionsValue() },
-        createElement(GalleryBookmarkButton, { gallery: SAMPLE_GALLERY })
-      )
-    );
-    expect(unbookmarkedBtnHtml).toContain('aria-pressed="false"');
-    expect(unbookmarkedBtnHtml).toContain(">收藏<");
   });
 
   it("shows 已收藏 channel in HomeFeed only for Members and renders calm Visitor prompt on ?tab=saved", () => {
@@ -253,9 +232,12 @@ describe("Ticket 02 Cloud Bookmarks & Batch Hydration UI", () => {
     expect(visitorSavedTabHtml).not.toContain("本地收藏");
   });
 
-  it("removes legacy saved-galleries, mounts InteractionsProvider in layout, and keeps client modules free of server imports and jargon", () => {
+  it("removes legacy saved-galleries and GalleryBookmarkButton, mounts InteractionsProvider in layout, and keeps client modules free of server imports and jargon", () => {
     expect(
       existsSync(resolve(process.cwd(), "src/lib/saved-galleries.ts"))
+    ).toBe(false);
+    expect(
+      existsSync(resolve(process.cwd(), "src/components/GalleryBookmarkButton.tsx"))
     ).toBe(false);
 
     const layoutSrc = readFileSync(
@@ -272,7 +254,6 @@ describe("Ticket 02 Cloud Bookmarks & Batch Hydration UI", () => {
       "src/components/InteractionsProvider.tsx",
       "src/components/MasonryGrid.tsx",
       "src/components/GalleryCard.tsx",
-      "src/components/GalleryBookmarkButton.tsx",
       "src/components/HomeFeed.tsx",
     ];
     for (const relPath of clientFiles) {

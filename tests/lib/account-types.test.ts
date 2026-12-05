@@ -6,7 +6,9 @@ import {
   INTERACTIONS_BROADCAST_CHANNEL,
   INTERACTION_CHANGE_EVENT,
   ME_INTERACTIONS_MAX_IDS,
+  ME_TABS,
   UNBOUND_EMAIL_WARNING,
+  normalizeMeTab,
   parsePositiveIntId,
   parsePositiveIntIdList,
   validateEmail,
@@ -139,5 +141,18 @@ describe("account-types", () => {
     expect(capped).toHaveLength(50);
     expect(capped[0]).toBe(1);
     expect(capped[49]).toBe(50);
+  });
+
+  it("normalizes /me tab params safely to bookmarks fallback", () => {
+    expect(ME_TABS).toEqual(["bookmarks", "likes", "history", "settings"]);
+    expect(normalizeMeTab("bookmarks")).toBe("bookmarks");
+    expect(normalizeMeTab("likes")).toBe("likes");
+    expect(normalizeMeTab("  history  ")).toBe("history");
+    expect(normalizeMeTab("settings")).toBe("settings");
+    expect(normalizeMeTab(["history", "likes"])).toBe("history");
+    expect(normalizeMeTab("bogus")).toBe("bookmarks");
+    expect(normalizeMeTab("")).toBe("bookmarks");
+    expect(normalizeMeTab(undefined)).toBe("bookmarks");
+    expect(normalizeMeTab(null)).toBe("bookmarks");
   });
 });
