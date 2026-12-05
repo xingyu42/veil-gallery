@@ -10,10 +10,21 @@ CREATE TABLE IF NOT EXISTS users (
   email_lower TEXT UNIQUE,
   email_verified_at TIMESTAMPTZ,
   history_paused BOOLEAN NOT NULL DEFAULT FALSE,
+  role TEXT NOT NULL DEFAULT 'member' CHECK (role IN ('member', 'admin')),
+  must_change_password BOOLEAN NOT NULL DEFAULT FALSE,
+  disabled_at TIMESTAMPTZ,
+  disabled_reason TEXT,
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 `;
+
+const ALTER_USERS_COLUMNS_SQL = [
+  `ALTER TABLE users ADD COLUMN IF NOT EXISTS role TEXT NOT NULL DEFAULT 'member' CHECK (role IN ('member', 'admin'))`,
+  `ALTER TABLE users ADD COLUMN IF NOT EXISTS must_change_password BOOLEAN NOT NULL DEFAULT FALSE`,
+  `ALTER TABLE users ADD COLUMN IF NOT EXISTS disabled_at TIMESTAMPTZ`,
+  `ALTER TABLE users ADD COLUMN IF NOT EXISTS disabled_reason TEXT`,
+];
 
 const CREATE_USER_SESSIONS_TABLE_SQL = `
 CREATE TABLE IF NOT EXISTS user_sessions (
@@ -66,7 +77,24 @@ CREATE TABLE IF NOT EXISTS user_view_history (
 );
 `;
 
+const CREATE_ADMIN_AUDIT_LOGS_TABLE_SQL = `
+CREATE TABLE IF NOT EXISTS admin_audit_logs (
+  id BIGSERIAL PRIMARY KEY,
+  actor_user_id BIGINT REFERENCES users(id) ON DELETE SET NULL,
+  actor_username TEXT NOT NULL,
+  action TEXT NOT NULL,
+  target_type TEXT NOT NULL,
+  target_id TEXT,
+  summary TEXT NOT NULL,
+  metadata JSONB NOT NULL DEFAULT '{}'::jsonb,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+`;
+
 const CREATE_ACCOUNT_INDEXES_SQL = [
+  `CREATE INDEX IF NOT EXISTS users_created_at_idx ON users (created_at DESC)`,
+  `CREATE INDEX IF NOT EXISTS users_role_idx ON users (role) WHERE role = 'admin'`,
+  `CREATE INDEX IF NOT EXISTS users_disabled_at_idx ON users (disabled_at) WHERE disabled_at IS NOT NULL`,
   `CREATE INDEX IF NOT EXISTS user_sessions_user_expires_idx ON user_sessions (user_id, expires_at DESC)`,
   `CREATE INDEX IF NOT EXISTS user_sessions_expires_idx ON user_sessions (expires_at)`,
   `CREATE INDEX IF NOT EXISTS verification_codes_lookup_idx ON verification_codes (purpose, target_email_lower, created_at DESC) WHERE consumed_at IS NULL`,
@@ -75,11 +103,12 @@ const CREATE_ACCOUNT_INDEXES_SQL = [
   `CREATE INDEX IF NOT EXISTS user_likes_user_created_idx ON user_likes (user_id, created_at DESC)`,
   `CREATE INDEX IF NOT EXISTS user_likes_gallery_idx ON user_likes (gallery_id)`,
   `CREATE INDEX IF NOT EXISTS user_view_history_user_viewed_idx ON user_view_history (user_id, last_viewed_at DESC)`,
+  `CREATE INDEX IF NOT EXISTS admin_audit_logs_created_idx ON admin_audit_logs (created_at DESC, id DESC)`,
 ];
 
 /**
- * Idempotently initialize or migrate Member account and interaction tables
- * on Neon Postgres without altering the public `galleries` table.
+ * Idempotently initialize or migrate Member & admin account, interaction,
+ * and audit log tables on Neon Postgres without altering the public `galleries` table.
  */
 export async function ensureAccountSchema(db: DbClient): Promise<void> {
   await db.query(CREATE_USERS_TABLE_SQL);
@@ -88,6 +117,11 @@ export async function ensureAccountSchema(db: DbClient): Promise<void> {
   await db.query(CREATE_USER_BOOKMARKS_TABLE_SQL);
   await db.query(CREATE_USER_LIKES_TABLE_SQL);
   await db.query(CREATE_USER_VIEW_HISTORY_TABLE_SQL);
+  await db.query(CREATE_ADMIN_AUDIT_LOGS_TABLE_SQL);
+
+  for (const sql of ALTER_USERS_COLUMNS_SQL) {
+    await db.query(sql);
+  }
 
   for (const sql of CREATE_ACCOUNT_INDEXES_SQL) {
     await db.query(sql);

@@ -3,11 +3,13 @@ import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 import {
   ACCOUNT_UNAVAILABLE_MESSAGE,
+  ADMIN_TABS,
   INTERACTIONS_BROADCAST_CHANNEL,
   INTERACTION_CHANGE_EVENT,
   ME_INTERACTIONS_MAX_IDS,
   ME_TABS,
   UNBOUND_EMAIL_WARNING,
+  normalizeAdminTab,
   normalizeMeTab,
   parseMePaging,
   parsePositiveIntId,
@@ -155,6 +157,19 @@ describe("account-types", () => {
     expect(normalizeMeTab("")).toBe("bookmarks");
     expect(normalizeMeTab(undefined)).toBe("bookmarks");
     expect(normalizeMeTab(null)).toBe("bookmarks");
+  });
+
+  it("normalizes /admin tab params safely to overview fallback", () => {
+    expect(ADMIN_TABS).toEqual(["overview", "members", "catalog", "audit"]);
+    expect(normalizeAdminTab("overview")).toBe("overview");
+    expect(normalizeAdminTab("members")).toBe("members");
+    expect(normalizeAdminTab("  CATALOG  ")).toBe("catalog");
+    expect(normalizeAdminTab("audit")).toBe("audit");
+    expect(normalizeAdminTab(["audit", "members"])).toBe("audit");
+    expect(normalizeAdminTab("bogus")).toBe("overview");
+    expect(normalizeAdminTab("")).toBe("overview");
+    expect(normalizeAdminTab(undefined)).toBe("overview");
+    expect(normalizeAdminTab(null)).toBe("overview");
   });
 
   it("parses and clamps /me paging query params cleanly", () => {

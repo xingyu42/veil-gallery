@@ -69,6 +69,8 @@ function makeMember(overrides: Partial<AuthUser> = {}): AuthUser {
   return {
     id: 7,
     username: "Reader_07",
+    role: "member",
+    mustChangePassword: false,
     hasEmail: false,
     emailMasked: null,
     historyPaused: false,

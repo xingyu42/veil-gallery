@@ -1,5 +1,9 @@
 import { after, type NextRequest, type NextResponse } from "next/server";
-import { ACCOUNT_UNAVAILABLE_MESSAGE, type AuthUser } from "./account-types";
+import {
+  ACCOUNT_UNAVAILABLE_MESSAGE,
+  type AuthUser,
+  type UserRole,
+} from "./account-types";
 import {
   formatEmailMasked,
   generateSessionToken,
@@ -39,6 +43,8 @@ export interface CreatedSession {
 interface CachedSessionPayload {
   userId: number;
   username: string;
+  role: UserRole;
+  mustChangePassword: boolean;
   hasEmail: boolean;
   emailMasked: string | null;
   historyPaused: boolean;
@@ -80,9 +86,14 @@ export function mapUserRowToAuthUser(row: DbRow): AuthUser {
       ? formatEmailMasked(row.email)
       : null;
 
+  const role: UserRole = row.role === "admin" ? "admin" : "member";
+  const mustChangePassword = Boolean(row.must_change_password);
+
   return {
     id: Number(row.user_id ?? row.id),
     username: String(row.username ?? ""),
+    role,
+    mustChangePassword,
     hasEmail,
     emailMasked,
     historyPaused: Boolean(row.history_paused),
@@ -145,6 +156,8 @@ function parseCachedSession(raw: unknown): CachedSessionPayload | null {
   return {
     userId: rec.userId,
     username: rec.username,
+    role: rec.role === "admin" ? "admin" : "member",
+    mustChangePassword: Boolean(rec.mustChangePassword),
     hasEmail: Boolean(rec.hasEmail),
     emailMasked: typeof rec.emailMasked === "string" ? rec.emailMasked : null,
     historyPaused: Boolean(rec.historyPaused),
@@ -170,6 +183,8 @@ async function writeSessionCache(
   const payload: CachedSessionPayload = {
     userId: user.id,
     username: user.username,
+    role: user.role,
+    mustChangePassword: user.mustChangePassword,
     hasEmail: user.hasEmail,
     emailMasked: user.emailMasked,
     historyPaused: user.historyPaused,
@@ -254,13 +269,17 @@ function scheduleExpiredSessionCleanup(db: DbClient): void {
 }
 
 /**
- * Resolve the current session from `vg_session`.
- * - Returns null user with ZERO Redis/Neon calls when the cookie is absent.
+ * Resolve a raw `vg_session` token string into an authenticated active `AuthUser`
+ * (excluding disabled accounts).
+ * - Returns null user with ZERO Redis/Neon calls when the token is absent or blank.
  * - Reads Redis `auth:sess:{tokenHash}` first, falling back to Neon on miss.
- * - Throws `AccountDbUnavailableError` when a cookie is present, Redis misses, and Neon fails.
+ * - Throws `AccountDbUnavailableError` when a token is present, Redis misses, and Neon fails.
  */
-export async function getSession(req: Request): Promise<SessionResolution> {
-  const rawToken = readSessionTokenFromRequest(req);
+export async function resolveSessionByToken(
+  rawTokenInput: string | null | undefined
+): Promise<SessionResolution> {
+  const rawToken =
+    typeof rawTokenInput === "string" ? rawTokenInput.trim() : "";
   if (!rawToken) {
     return { user: null, tokenHash: null, refreshedCookieValue: null };
   }
@@ -282,6 +301,8 @@ export async function getSession(req: Request): Promise<SessionResolution> {
         const user: AuthUser = {
           id: cached.userId,
           username: cached.username,
+          role: cached.role,
+          mustChangePassword: cached.mustChangePassword,
           hasEmail: cached.hasEmail,
           emailMasked: cached.emailMasked,
           historyPaused: cached.historyPaused,
@@ -333,6 +354,8 @@ export async function getSession(req: Request): Promise<SessionResolution> {
       `SELECT
          u.id AS user_id,
          u.username,
+         u.role,
+         u.must_change_password,
          (u.email_lower IS NOT NULL AND u.email_verified_at IS NOT NULL) AS has_email,
          u.email,
          u.history_paused,
@@ -342,6 +365,7 @@ export async function getSession(req: Request): Promise<SessionResolution> {
        JOIN users u ON u.id = s.user_id
        WHERE s.token_hash = $1
          AND s.expires_at > NOW()
+         AND u.disabled_at IS NULL
        LIMIT 1`,
       [tokenHash]
     );
@@ -380,6 +404,14 @@ export async function getSession(req: Request): Promise<SessionResolution> {
 
   await writeSessionCache(tokenHash, user, effectiveExpiresAt);
   return { user, tokenHash, refreshedCookieValue };
+}
+
+/**
+ * Resolve the current session from the request's `vg_session` cookie.
+ */
+export async function getSession(req: Request): Promise<SessionResolution> {
+  const rawToken = readSessionTokenFromRequest(req);
+  return resolveSessionByToken(rawToken);
 }
 
 /**

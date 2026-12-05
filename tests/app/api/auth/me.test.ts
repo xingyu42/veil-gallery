@@ -85,6 +85,8 @@ describe("GET /api/auth/me", () => {
     const user = {
       id: 9,
       username: "Sakura_09",
+      role: "member" as const,
+      mustChangePassword: false,
       hasEmail: true,
       emailMasked: "sa***@qq.com",
       historyPaused: false,

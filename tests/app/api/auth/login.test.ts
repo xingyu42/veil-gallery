@@ -195,12 +195,60 @@ describe("POST /api/auth/login", () => {
       user: {
         id: 5,
         username: "Alice_01",
+        role: "member",
+        mustChangePassword: false,
         hasEmail: true,
         emailMasked: "al***@qq.com",
         historyPaused: true,
         createdAt: "2026-10-01T00:00:00.000Z",
       },
     });
+  });
+
+  it("verifies password BEFORE checking disabled_at and returns 403 for disabled accounts", async () => {
+    const queries: string[] = [];
+    mocks.getDb.mockReturnValue({
+      query: vi.fn(async (sql: string) => {
+        queries.push(sql);
+        return [
+          {
+            id: 9,
+            username: "BannedUser",
+            password_hash: "scrypt$16384$8$1$salt$hash",
+            role: "member",
+            must_change_password: false,
+            disabled_at: "2026-12-01T00:00:00.000Z",
+            email: null,
+            email_verified_at: null,
+            history_paused: false,
+            created_at: "2026-10-01T00:00:00.000Z",
+          },
+        ];
+      }),
+    });
+
+    // Wrong password on disabled user MUST still return 401 (no state leak)
+    mocks.verifyPasswordOrDummy.mockResolvedValueOnce(false);
+    const wrongPassRes = await POST(
+      makeLoginRequest({ username: "BannedUser", password: "wrong-password" })
+    );
+    expect(wrongPassRes.status).toBe(401);
+    expect(mocks.createSession).not.toHaveBeenCalled();
+
+    // Correct password on disabled user -> 403 without creating session
+    mocks.verifyPasswordOrDummy.mockResolvedValueOnce(true);
+    const disabledRes = await POST(
+      makeLoginRequest({ username: "BannedUser", password: "correct-password" })
+    );
+    expect(disabledRes.status).toBe(403);
+    expect(disabledRes.headers.get("Cache-Control")).toBe("private, no-store");
+    await expect(disabledRes.json()).resolves.toEqual({
+      error: "该账号已被停用",
+    });
+    expect(mocks.createSession).not.toHaveBeenCalled();
+    expect(queries[0]).toMatch(/disabled_at/i);
+    expect(queries[0]).toMatch(/role/i);
+    expect(queries[0]).toMatch(/must_change_password/i);
   });
 
   it("returns 400 on missing/empty fields and 503 when Neon is unavailable", async () => {

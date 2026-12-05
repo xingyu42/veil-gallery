@@ -61,7 +61,7 @@ describe("Account & Personal Library architectural boundaries", () => {
 
   it("prevents client modules and pure account-types from importing server-only modules or Node builtins", () => {
     const forbiddenImportRe =
-      /from\s+["'](?:@\/lib\/(?:db|redis|auth-crypto|auth-session|auth-csrf|auth-http|auth-verification|account-schema|email-resend)|\.\/(?:db|redis|auth-crypto|auth-session|auth-csrf|auth-http|auth-verification|account-schema|email-resend)|next\/server|next\/headers|node:[^"']+)["']/;
+      /from\s+["'](?:@\/lib\/(?:db|redis|auth-crypto|auth-session|auth-csrf|auth-http|auth-verification|account-schema|email-resend|admin-bootstrap|admin-auth|admin-audit)|\.\/(?:db|redis|auth-crypto|auth-session|auth-csrf|auth-http|auth-verification|account-schema|email-resend|admin-bootstrap|admin-auth|admin-audit)|next\/server|next\/headers|node:[^"']+)["']/;
 
     const clientSafeModules = [
       resolve(ROOT, "src/lib/account-types.ts"),
@@ -85,6 +85,26 @@ describe("Account & Personal Library architectural boundaries", () => {
         forbiddenImportRe
       );
     }
+  });
+
+  it("guards /admin with stealth notFound() and isolates instrumentation bootstrap to Node runtime", () => {
+    const adminPageSrc = readFileSync(
+      resolve(ROOT, "src/app/admin/page.tsx"),
+      "utf8"
+    );
+    expect(adminPageSrc).toContain("resolveServerAdmin");
+    expect(adminPageSrc).toContain("notFound");
+    expect(adminPageSrc).toMatch(/index:\s*false/);
+    expect(adminPageSrc).toMatch(/follow:\s*false/);
+
+    const instrumentationSrc = readFileSync(
+      resolve(ROOT, "src/instrumentation.ts"),
+      "utf8"
+    );
+    expect(instrumentationSrc).toContain('NEXT_RUNTIME === "nodejs"');
+    expect(instrumentationSrc).not.toMatch(
+      /^import\s+.*admin-bootstrap/m
+    );
   });
 
   it("keeps all /me and account UI copy free of backend/engineering jargon", () => {

@@ -62,6 +62,8 @@ const SAMPLE_GALLERY: GalleryListItem = {
 const MEMBER_USER: AuthUser = {
   id: 7,
   username: "Alice_01",
+  role: "member",
+  mustChangePassword: false,
   hasEmail: false,
   emailMasked: null,
   historyPaused: false,

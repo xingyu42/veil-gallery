@@ -32,6 +32,8 @@ import { POST, runtime } from "@/app/api/me/password/route";
 const MEMBER: AuthUser = {
   id: 31,
   username: "PwdMember",
+  role: "member",
+  mustChangePassword: false,
   hasEmail: false,
   emailMasked: null,
   historyPaused: false,
@@ -180,6 +182,10 @@ describe("POST /api/me/password", () => {
     await expect(okRes.json()).resolves.toEqual({ ok: true });
 
     expect(await verifyPassword("NewStrongPassword2!", updatedHash)).toBe(true);
+    const updateQuery = queries.find((q) =>
+      /UPDATE\s+users\s+SET\s+password_hash/i.test(q.sql)
+    );
+    expect(updateQuery?.sql).toMatch(/must_change_password\s*=\s*FALSE/i);
     expect(
       queries.some(
         (q) =>
@@ -189,8 +195,9 @@ describe("POST /api/me/password", () => {
       )
     ).toBe(true);
     expect(redis.del).toHaveBeenCalledWith(`auth:sess:${otherHash}`);
+    expect(redis.del).toHaveBeenCalledWith(`auth:sess:${currentHash}`);
     expect(store.has(`auth:sess:${otherHash}`)).toBe(false);
-    expect(store.has(`auth:sess:${currentHash}`)).toBe(true);
+    expect(store.has(`auth:sess:${currentHash}`)).toBe(false);
   });
 
   it("returns calm 503 when database is unavailable", async () => {

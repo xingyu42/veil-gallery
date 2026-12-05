@@ -41,6 +41,8 @@ import { DELETE, runtime } from "@/app/api/me/account/route";
 const MEMBER: AuthUser = {
   id: 41,
   username: "DeleteMe",
+  role: "member",
+  mustChangePassword: false,
   hasEmail: true,
   emailMasked: "de***@qq.com",
   historyPaused: false,
@@ -118,7 +120,7 @@ describe("DELETE /api/me/account", () => {
     const pwHash = await hashPassword("Pass123456!");
     const db: DbClient = {
       query: vi.fn(async (sql: string): Promise<DbRow[]> => {
-        if (/SELECT\s+password_hash\s+FROM\s+users/i.test(sql)) {
+        if (/SELECT\s+password_hash(?:,\s*role)?\s+FROM\s+users/i.test(sql)) {
           return [{ password_hash: pwHash }];
         }
         return [];
@@ -155,7 +157,7 @@ describe("DELETE /api/me/account", () => {
     const db: DbClient = {
       query: vi.fn(async (sql: string, params: unknown[] = []): Promise<DbRow[]> => {
         queries.push({ sql, params });
-        if (/SELECT\s+password_hash\s+FROM\s+users/i.test(sql)) {
+        if (/SELECT\s+password_hash(?:,\s*role)?\s+FROM\s+users/i.test(sql)) {
           return [{ password_hash: pwHash }];
         }
         if (/WITH\s+deleted_likes\s+AS/i.test(sql)) {
@@ -232,5 +234,23 @@ describe("DELETE /api/me/account", () => {
     await expect(unavailable.json()).resolves.toEqual({
       error: "账号服务暂时繁忙，请稍后再试",
     });
+  });
+
+  it("blocks admin self-deletion with 400 without touching the database", async () => {
+    const db: DbClient = { query: vi.fn() };
+    mocks.getDb.mockReturnValue(db);
+    mocks.getSession.mockResolvedValueOnce({
+      user: { ...MEMBER, id: 1, username: "admin", role: "admin" },
+      tokenHash: hashSessionToken("admin-session"),
+      refreshedCookieValue: null,
+    });
+
+    const res = await DELETE(makeReq({ currentPassword: "AdminPassword1!" }));
+    expect(res.status).toBe(400);
+    expect(res.headers.get("Cache-Control")).toBe("private, no-store");
+    await expect(res.json()).resolves.toEqual({
+      error: "管理员账号不能直接注销",
+    });
+    expect(db.query).not.toHaveBeenCalled();
   });
 });

@@ -138,6 +138,8 @@ describe("interactions-client", () => {
       {
         id: 9,
         username: "Member9",
+        role: "member",
+        mustChangePassword: false,
         hasEmail: false,
         emailMasked: null,
         historyPaused: false,

@@ -104,7 +104,7 @@ export async function POST(req: NextRequest) {
          WHERE id = $1
            AND EXISTS (SELECT 1 FROM consumed)
            AND NOT EXISTS (SELECT 1 FROM conflict)
-         RETURNING id, username, email, email_lower, email_verified_at, history_paused, created_at
+         RETURNING id, username, role, must_change_password, email, email_lower, email_verified_at, history_paused, created_at
        )
        SELECT
          EXISTS (SELECT 1 FROM conflict) AS has_conflict,
@@ -112,6 +112,8 @@ export async function POST(req: NextRequest) {
          EXISTS (SELECT 1 FROM consumed) AS code_consumed,
          u.id,
          u.username,
+         u.role,
+         u.must_change_password,
          u.email,
          u.email_lower,
          u.email_verified_at,

@@ -428,6 +428,7 @@ describe("POST /api/auth/password-reset/confirm", () => {
     expect(queries[2]!.sql).toMatch(/WITH\s+consumed\s+AS/i);
     expect(queries[2]!.sql).toMatch(/UPDATE\s+verification_codes/i);
     expect(queries[2]!.sql).toMatch(/UPDATE\s+users[\s\S]*password_hash/i);
+    expect(queries[2]!.sql).toMatch(/must_change_password\s*=\s*FALSE/i);
     expect(queries[2]!.sql).toMatch(/AND\s+EXISTS\s*\(\s*SELECT\s+1\s+FROM\s+consumed\s*\)/i);
     expect(await verifyPassword("NewStrongPassword1!", savedPasswordHash)).toBe(true);
     expect(mocks.revokeAllUserSessions).toHaveBeenCalledWith(db, 12);

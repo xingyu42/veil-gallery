@@ -9,6 +9,7 @@
     "lint": "eslint",
     "test": "vitest run",
     "db:migrate": "tsx scripts/db-migrate.ts",
+    "admin:reset-password": "tsx scripts/admin-reset-password.ts",
     "sync:galleries": "tsx scripts/sync-galleries.ts",
     "sync:tags": "tsx scripts/sync-tags.ts",
     "sync:enrichment": "tsx scripts/sync-enrichment.ts"

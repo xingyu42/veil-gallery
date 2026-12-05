@@ -209,6 +209,8 @@ describe("PATCH /api/me/settings", () => {
       user: {
         id: 33,
         username: "Reader_33",
+        role: "member",
+        mustChangePassword: false,
         hasEmail: true,
         emailMasked: "re***@qq.com",
         historyPaused: true,

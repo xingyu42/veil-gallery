@@ -83,6 +83,12 @@ export async function DELETE(req: NextRequest) {
   const ctx = await requireMemberContext(req, { requireDb: false });
   if (!ctx.ok) return ctx.response;
 
+  if (ctx.user.role === "admin") {
+    return ctx.withRefreshedCookie(
+      authJson({ error: "管理员账号不能直接注销" }, 400)
+    );
+  }
+
   const body = await parseJsonObject(req);
   if (!body) {
     return authJson({ error: "请求格式错误" }, 400);
@@ -98,7 +104,7 @@ export async function DELETE(req: NextRequest) {
 
   try {
     const authRows = await db.query(
-      `SELECT password_hash
+      `SELECT password_hash, role
        FROM users
        WHERE id = $1
        LIMIT 1`,
@@ -107,6 +113,11 @@ export async function DELETE(req: NextRequest) {
     const currentUser = authRows[0];
     if (!currentUser) {
       return clearSessionCookie(authJson({ error: "请先登录" }, 401));
+    }
+    if (currentUser.role === "admin") {
+      return ctx.withRefreshedCookie(
+        authJson({ error: "管理员账号不能直接注销" }, 400)
+      );
     }
 
     const passwordErr = await checkCurrentPasswordMatch(
