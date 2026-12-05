@@ -78,6 +78,7 @@ function makeAuthValue(
     authenticated: false,
     loading: false,
     emailEnabled: false,
+    registrationPaused: false,
     authModalOpen: false,
     authModalTab: "login",
     pendingAction: null,

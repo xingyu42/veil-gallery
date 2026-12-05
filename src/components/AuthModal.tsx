@@ -34,6 +34,7 @@ async function parseJsonResponse<T>(res: Response): Promise<T | null> {
 export default function AuthModal() {
   const {
     emailEnabled,
+    registrationPaused,
     authModalOpen,
     authModalTab,
     pendingAction,
@@ -106,6 +107,10 @@ export default function AuthModal() {
     setNotice(null);
 
     if (authModalTab === "register") {
+      if (registrationPaused) {
+        setError("当前暂停新用户注册，请稍后再试");
+        return;
+      }
       const usernameCheck = validateUsername(username);
       if (!usernameCheck.ok) {
         setError(usernameCheck.error);
@@ -562,6 +567,20 @@ export default function AuthModal() {
                   )}
                 </div>
 
+                {isRegister && registrationPaused && (
+                  <div
+                    role="status"
+                    className="flex items-start gap-2 rounded-lg border border-status-warning/30 bg-status-warning/10 px-3 py-2.5 text-xs leading-relaxed text-status-warning"
+                  >
+                    <Info
+                      className="mt-0.5 h-3.5 w-3.5 shrink-0"
+                      strokeWidth={1.75}
+                      aria-hidden="true"
+                    />
+                    <span>当前暂停新用户注册，请稍后再试；已有账号可直接登录</span>
+                  </div>
+                )}
+
                 {isRegister && (
                   <div className="flex items-start gap-2 rounded-lg bg-surface px-3 py-2.5 text-xs leading-relaxed text-muted">
                     <Info
@@ -584,13 +603,19 @@ export default function AuthModal() {
 
                 <button
                   type="submit"
-                  disabled={submitting}
+                  disabled={submitting || (isRegister && registrationPaused)}
                   className="inline-flex h-10 w-full items-center justify-center gap-2 rounded-full bg-accent px-4 text-xs font-medium text-accent-foreground transition-opacity duration-150 ease-[var(--ease-out)] hover:opacity-90 active:scale-[0.99] disabled:opacity-60"
                 >
                   {submitting && (
                     <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
                   )}
-                  <span>{isRegister ? "注册并登录" : "登录"}</span>
+                  <span>
+                    {isRegister
+                      ? registrationPaused
+                        ? "当前暂停注册"
+                        : "注册并登录"
+                      : "登录"}
+                  </span>
                 </button>
                 </form>
               </Tabs.Content>

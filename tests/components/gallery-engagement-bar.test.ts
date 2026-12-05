@@ -75,6 +75,7 @@ describe("GalleryEngagementBar", () => {
             authenticated: true,
             loading: false,
             emailEnabled: false,
+            registrationPaused: false,
             authModalOpen: false,
             authModalTab: "login",
             pendingAction: null,

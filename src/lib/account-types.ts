@@ -162,6 +162,54 @@ export interface AdminAuditLogsResponse {
   next_offset: number;
 }
 
+export type AdminUserFilter = "all" | "disabled" | "verified";
+
+export const ADMIN_USER_FILTERS: readonly AdminUserFilter[] = [
+  "all",
+  "disabled",
+  "verified",
+] as const;
+
+const ADMIN_USER_FILTER_SET = new Set<string>(ADMIN_USER_FILTERS);
+
+/**
+ * Normalize an arbitrary `?filter=` query value for `/api/admin/users`,
+ * defaulting safely to `"all"`.
+ */
+export function normalizeAdminUserFilter(
+  raw: string | string[] | null | undefined
+): AdminUserFilter {
+  const first = Array.isArray(raw) ? raw[0] : raw;
+  if (typeof first !== "string") return "all";
+  const normalized = first.trim().toLowerCase();
+  return ADMIN_USER_FILTER_SET.has(normalized)
+    ? (normalized as AdminUserFilter)
+    : "all";
+}
+
+export interface AdminUserSummary {
+  id: number;
+  username: string;
+  role: UserRole;
+  mustChangePassword: boolean;
+  hasEmail: boolean;
+  emailMasked: string | null;
+  disabledAt: string | null;
+  disabledReason: string | null;
+  historyPaused: boolean;
+  createdAt: string;
+  bookmarkCount: number;
+  likeCount: number;
+  activeSessionCount: number;
+}
+
+export interface AdminUsersResponse {
+  items: AdminUserSummary[];
+  total: number;
+  has_next: boolean;
+  next_offset: number;
+}
+
 export interface MeBookmarkMutationResponse {
   galleryId: number;
   bookmarked: boolean;

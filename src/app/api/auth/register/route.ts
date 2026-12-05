@@ -17,6 +17,7 @@ import {
 import { getDb } from "@/lib/db";
 import { isPgUniqueViolation, sanitizeDbErrorMessage } from "@/lib/db-error";
 import { checkAuthRegisterRateLimit } from "@/lib/rate-limit";
+import { isRegistrationPaused } from "@/lib/site-controls";
 
 export const runtime = "nodejs";
 
@@ -50,6 +51,10 @@ export async function POST(req: NextRequest) {
   const db = getDb();
   if (!db) {
     return authUnavailableResponse();
+  }
+
+  if (await isRegistrationPaused(db)) {
+    return authJson({ error: "当前暂停新用户注册，请稍后再试" }, 403);
   }
 
   try {
