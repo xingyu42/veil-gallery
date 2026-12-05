@@ -15,7 +15,7 @@ import { readSyncState } from "./search-sync-helpers";
 import type { CategoryItem, GalleryListItem, Paginated } from "./types";
 
 export const SEARCH_UNAVAILABLE = "SEARCH_UNAVAILABLE";
-export const SEARCH_UNAVAILABLE_MESSAGE = "搜索索引暂不可用，请稍后再试";
+export const SEARCH_UNAVAILABLE_MESSAGE = "搜索服务暂不可用，请稍后再试";
 
 const LOW_HIT_THRESHOLD = 5;
 const MAX_MODEL_ALIASES = 5;

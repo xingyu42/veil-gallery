@@ -139,8 +139,20 @@ describe("GalleryPage (/gallery/[id])", () => {
     const element = await GalleryPage({ params: Promise.resolve({ id: "447" }) });
     const html = renderToStaticMarkup(element);
 
-    expect(html).toContain("源站接口限流");
+    expect(html).toContain("当前访问较繁忙");
+    expect(html).not.toContain("源站");
     expect(m.after).not.toHaveBeenCalled();
+  });
+
+  it("masks raw upstream API paths when getGallery rejects with an unknown HTTP error", async () => {
+    m.getGallery.mockRejectedValue(new Error("API 502: /v1/gallery/447"));
+
+    const element = await GalleryPage({ params: Promise.resolve({ id: "447" }) });
+    const html = renderToStaticMarkup(element);
+
+    expect(html).toContain("内容加载失败");
+    expect(html).not.toContain("API 502");
+    expect(html).not.toContain("/v1/gallery/");
   });
 
   it("falls back to updateExistingEnrichmentFromDetail online when detail omits cover and uploaded_images", async () => {

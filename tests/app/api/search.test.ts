@@ -60,7 +60,7 @@ describe("GET /api/search", () => {
     expect(res.headers.get("Cache-Control")).toBe("no-store");
     await expect(res.json()).resolves.toEqual({
       error: "SEARCH_UNAVAILABLE",
-      message: "搜索索引暂不可用，请稍后再试",
+      message: "搜索服务暂不可用，请稍后再试",
     });
   });
 
@@ -75,7 +75,7 @@ describe("GET /api/search", () => {
     expect(res.headers.get("Cache-Control")).toBe("no-store");
     await expect(res.json()).resolves.toEqual({
       error: "SEARCH_UNAVAILABLE",
-      message: "搜索索引暂不可用，请稍后再试",
+      message: "搜索服务暂不可用，请稍后再试",
     });
   });
 

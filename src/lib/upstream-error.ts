@@ -68,15 +68,24 @@ export function getUpstreamHttpStatus(message: string, fallback: number): number
   return fallback;
 }
 
+const TECHNICAL_ERROR_RE =
+  /^(?:API\s+\d+|HTTP\s+\d+|TypeError|SyntaxError|Error\b)|\/v\d+\/|upstream|timeout|timed out|abort|fetch|network|econn|enotfound|socket/i;
+
+const RAW_API_LEAK_RE = /^API\s+\d+:|\/v\d+\//i;
+
 export function describeUpstreamError(
   message: string,
   rateLimitMessage: string,
-  forbiddenMessage = "源站拒绝访问，请稍后再试"
+  forbiddenMessage = "当前访问受限，请稍后再试",
+  fallbackMessage = "内容加载失败，请稍后重试"
 ): string {
   if (message === UPSTREAM_RATE_LIMIT) return rateLimitMessage;
   if (message === UPSTREAM_FORBIDDEN) return forbiddenMessage;
   if (message === GALLERY_BOUNDARY_UNAVAILABLE) {
-    return "图集索引暂时不可用，请稍后重试";
+    return "图集列表暂时不可用，请稍后重试";
+  }
+  if (!message.trim() || TECHNICAL_ERROR_RE.test(message)) {
+    return fallbackMessage;
   }
   return message;
 }
@@ -85,17 +94,24 @@ export function describeUpstreamError(
 export function upstreamJsonError(
   error: unknown,
   fallbackStatus = 500,
-  fallbackMessage = "error",
+  fallbackMessage = "请求处理失败，请稍后重试",
   extra?: Record<string, unknown>
 ): NextResponse {
-  const message = getErrorMessage(error, fallbackMessage);
+  const rawMessage = getErrorMessage(error, fallbackMessage);
+  const safeMessage =
+    rawMessage !== UPSTREAM_RATE_LIMIT &&
+    rawMessage !== UPSTREAM_FORBIDDEN &&
+    rawMessage !== GALLERY_BOUNDARY_UNAVAILABLE &&
+    RAW_API_LEAK_RE.test(rawMessage)
+      ? fallbackMessage
+      : rawMessage;
   const headers =
-    message === UPSTREAM_RATE_LIMIT
+    rawMessage === UPSTREAM_RATE_LIMIT
       ? rateLimitResponseHeaders(getRateLimitResetMs(error))
       : undefined;
 
   return NextResponse.json(
-    { error: message, ...extra },
-    { status: getUpstreamHttpStatus(message, fallbackStatus), headers }
+    { error: safeMessage, ...extra },
+    { status: getUpstreamHttpStatus(rawMessage, fallbackStatus), headers }
   );
 }

@@ -57,7 +57,7 @@ export default function GalleryImages({ gallery }: Props) {
       const known = new Set(imagesRef.current.map((image) => image.id));
       const fresh = (data.items || []).filter((image) => !known.has(image.id));
       if (fresh.length === 0) {
-        throw new Error("源站没有返回新的图片，请点击重试");
+        throw new Error("暂时没有加载到新的图片，请点击重试");
       }
 
       setImages((current) => {
@@ -71,7 +71,7 @@ export default function GalleryImages({ gallery }: Props) {
     } catch (caught) {
       const message = describeUpstreamError(
         getErrorMessage(caught, "后续图片加载失败"),
-        "源站限流中，请稍后再试"
+        "当前访问较繁忙，请稍后再试"
       );
       setError(message);
       return 0;

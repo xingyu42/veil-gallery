@@ -163,7 +163,7 @@ export default function TagsCloud({
           throw new Error(
             (errBody as { message?: string; error?: string }).message ||
               (errBody as { error?: string }).error ||
-              "标签索引暂不可用，请稍后再试"
+              "标签列表暂不可用，请稍后再试"
           );
         }
 
@@ -196,7 +196,7 @@ export default function TagsCloud({
             ? "标签加载超时，请稍后重试"
             : err instanceof Error
               ? err.message
-              : "标签索引暂不可用，请稍后再试"
+              : "标签列表暂不可用，请稍后再试"
         );
       } finally {
         clearTimeout(timer);
@@ -415,7 +415,7 @@ export default function TagsCloud({
       </form>
 
       {error && (
-        <div className="mb-6 rounded-xl border border-amber-500/30 bg-amber-500/10 px-4 py-4 text-center text-sm text-status-warning">
+        <div className="mb-6 rounded-xl border border-status-warning/30 bg-status-warning/10 px-4 py-4 text-center text-sm text-status-warning">
           <p>{error}</p>
           <button
             type="button"
@@ -465,7 +465,7 @@ export default function TagsCloud({
               ? `第 ${page.toLocaleString()} 页超出当前结果范围（共 ${totalPages.toLocaleString()} 页）`
               : activeQuery
                 ? `未找到与「${activeQuery}」匹配的标签`
-                : "标签索引暂无数据，请稍后再试"}
+                : "暂时没有可展示的标签，请稍后再试"}
           </p>
           {total > 0 && page > totalPages ? (
             <button

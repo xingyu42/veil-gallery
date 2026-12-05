@@ -32,7 +32,7 @@ describe("GET /api/tags", () => {
     expect(res.headers.get("Cache-Control")).toBe("no-store");
     await expect(res.json()).resolves.toEqual({
       error: "TAGS_UNAVAILABLE",
-      message: "标签索引暂不可用，请稍后再试",
+      message: "标签列表暂不可用，请稍后再试",
     });
   });
 
@@ -47,7 +47,7 @@ describe("GET /api/tags", () => {
     expect(res.headers.get("Cache-Control")).toBe("no-store");
     await expect(res.json()).resolves.toEqual({
       error: "TAGS_UNAVAILABLE",
-      message: "标签索引暂不可用，请稍后再试",
+      message: "标签列表暂不可用，请稍后再试",
     });
   });
 

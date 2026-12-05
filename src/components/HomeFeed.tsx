@@ -143,7 +143,7 @@ export default function HomeFeed({
     } catch (error) {
       if (controller.signal.aborted) return;
       const msg = error instanceof Error ? error.message : "图集加载失败";
-      const friendly = describeUpstreamError(msg, "源站限流中，请稍后再试");
+      const friendly = describeUpstreamError(msg, "当前访问较繁忙，请稍后再试");
       if (category === null) {
         setRetryError(friendly);
       } else {

@@ -788,7 +788,7 @@ export default function SearchClient({
       )}
 
       {error && (
-        <div className="mb-6 rounded-xl border border-amber-500/30 bg-amber-500/10 px-4 py-4 text-center text-sm text-status-warning">
+        <div className="mb-6 rounded-xl border border-status-warning/30 bg-status-warning/10 px-4 py-4 text-center text-sm text-status-warning">
           <p>{error}</p>
           <button
             type="button"
@@ -867,7 +867,7 @@ export default function SearchClient({
       </div>
 
       {!error && loadMoreError && items.length > 0 && (
-        <div className="mb-6 rounded-xl border border-amber-500/30 bg-amber-500/10 px-4 py-3 text-center text-sm text-status-warning">
+        <div className="mb-6 rounded-xl border border-status-warning/30 bg-status-warning/10 px-4 py-3 text-center text-sm text-status-warning">
           <p>{loadMoreError}</p>
           <button
             type="button"

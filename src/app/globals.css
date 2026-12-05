@@ -11,7 +11,7 @@
   --surface-hover: #232328;
   --foreground: #f4f4f6;
   --muted: #a1a1aa;
-  --subtle: #868690;
+  --subtle: #94949e;
   --accent: #f4f4f6;
   --accent-foreground: #0f0f10;
   --saved: #e5484d;
@@ -32,7 +32,7 @@ html.light {
   --surface-hover: #e4e4e7;
   --foreground: #111113;
   --muted: #52525b;
-  --subtle: #6b6b74;
+  --subtle: #5e5e67;
   --accent: #111113;
   --accent-foreground: #ffffff;
   --saved: #dc2626;
@@ -40,8 +40,8 @@ html.light {
   --border: rgba(0, 0, 0, 0.08);
   --header-bg: rgba(255, 255, 255, 0.86);
   --placeholder: #f1f1f3;
-  --status-warning: #b45309;
-  --status-danger: #dc2626;
+  --status-warning: #92400e;
+  --status-danger: #b91c1c;
   --scrollbar-thumb: rgba(0, 0, 0, 0.18);
   --scrollbar-thumb-hover: rgba(0, 0, 0, 0.32);
 }
@@ -57,14 +57,20 @@ html.light {
   --surface-hover: #232328;
   --foreground: #f4f4f6;
   --muted: #a1a1aa;
-  --subtle: #868690;
+  --subtle: #94949e;
   --accent: #f4f4f6;
   --accent-foreground: #0f0f10;
   --saved: #e5484d;
   --card: #161619;
   --border: rgba(255, 255, 255, 0.08);
+  --header-bg: rgba(15, 15, 16, 0.84);
   --placeholder: #19191d;
+  --status-warning: #fbbf24;
+  --status-danger: #f87171;
+  --scrollbar-thumb: rgba(255, 255, 255, 0.16);
+  --scrollbar-thumb-hover: rgba(255, 255, 255, 0.28);
   color-scheme: dark;
+  scrollbar-color: var(--scrollbar-thumb) transparent;
   background-color: var(--background);
   color: var(--foreground);
 }

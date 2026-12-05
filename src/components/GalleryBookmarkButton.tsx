@@ -20,7 +20,7 @@ export default function GalleryBookmarkButton({
       aria-label={saved ? `取消收藏 ${gallery.title}` : `收藏 ${gallery.title}`}
       className={`inline-flex shrink-0 items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-medium transition-colors duration-150 ease-[var(--ease-out)] active:scale-95 ${
         saved
-          ? "bg-saved/15 text-saved"
+          ? "bg-saved/15 text-foreground ring-1 ring-saved/30"
           : "bg-surface text-foreground hover:bg-surface-hover"
       }`}
     >

@@ -121,10 +121,10 @@ export default async function GalleryPage({ params }: Props) {
   return (
     <div className="mx-auto max-w-[1800px] px-3 pb-12 pt-4 sm:px-6 sm:pt-5">
       {error && (
-        <div className="mb-6 rounded-xl border border-red-500/30 bg-red-500/10 px-4 py-3 text-center text-sm text-status-danger">
+        <div className="mb-6 rounded-xl border border-status-danger/30 bg-status-danger/10 px-4 py-3 text-center text-sm text-status-danger">
           {describeUpstreamError(
             error,
-            "源站接口限流，请稍后再试（约 30 分钟）"
+            "当前访问较繁忙，请稍后再试"
           )}
         </div>
       )}

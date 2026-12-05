@@ -6,7 +6,7 @@ import {
   useState,
   type ReactNode,
 } from "react";
-import { imageUrl } from "@/lib/api";
+import { imageUrl } from "@/lib/image-url";
 
 interface Props {
   id: number;
@@ -177,10 +177,10 @@ export default function RemoteImage({
         <div
           className={
             fill
-              ? `absolute inset-0 ${placeholderClassName}`
+              ? `absolute inset-0 z-0 ${placeholderClassName}`
               : `min-h-[200px] min-w-[160px] ${placeholderClassName}`
           }
-          aria-hidden
+          aria-hidden="true"
         />
       )}
       {/* eslint-disable-next-line @next/next/no-img-element */}
@@ -189,7 +189,7 @@ export default function RemoteImage({
         ref={imgRef}
         src={src}
         alt={alt}
-        className={`${className} ${loaded ? "opacity-100" : "opacity-0"}`}
+        className={`${fill ? "relative " : ""}${className}${!fill && !loaded ? " opacity-0" : ""}`}
         loading={priority ? "eager" : "lazy"}
         fetchPriority={priority ? "high" : "auto"}
         decoding="async"

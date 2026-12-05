@@ -245,7 +245,7 @@ export async function getGalleryImages(
     .slice(0, safeLimit);
 
   if (items.length === 0 && safeOffset < total) {
-    throw new Error("源站没有返回新的图片");
+    throw new Error("暂时没有加载到新的图片，请稍后重试");
   }
 
   const nextOffset = safeOffset + items.length;

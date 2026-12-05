@@ -1,6 +1,12 @@
 "use client";
 
-import { useCallback, useLayoutEffect, useMemo, useRef, useState } from "react";
+import {
+  useCallback,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import GalleryCard from "./GalleryCard";
 import type { GalleryListItem } from "@/lib/types";
 
@@ -12,13 +18,29 @@ interface Props {
 const MIN_COVER_RATIO = 0.52;
 const MAX_COVER_RATIO = 1.85;
 const FALLBACK_COVER_RATIO = 0.75;
-const CAPTION_ALLOWANCE = 0.14;
+const ROW_UNIT_PX = 8;
 
 function getColumnCount(width: number): number {
   if (width >= 1360) return 5;
   if (width >= 1024) return 4;
   if (width >= 640) return 3;
   return 2;
+}
+
+function readGridMetrics(el: HTMLDivElement): {
+  cols: number;
+  colWidth: number;
+} {
+  const style = getComputedStyle(el);
+  const tracks = style.gridTemplateColumns.trim().split(/\s+/).filter(Boolean);
+  const cols =
+    tracks.length >= 2
+      ? tracks.length
+      : getColumnCount(el.clientWidth || window.innerWidth);
+  const gap = Number.parseFloat(style.columnGap) || 12;
+  const colWidth =
+    el.clientWidth > 0 ? Math.max(0, (el.clientWidth - gap * (cols - 1)) / cols) : 0;
+  return { cols, colWidth };
 }
 
 function clampRatio(raw: number): number {
@@ -46,24 +68,50 @@ function getNormalizedRatio(
 }
 
 /**
- * Shortest-column responsive masonry grid (2 / 3 / 4 / 5 columns).
- * Uses explicit cover dimensions when present, and refines from decoded
- * naturalWidth/naturalHeight when cover dimensions are missing.
+ * Shortest-column responsive masonry grid (2 / 3 / 4 / 5 columns) using a
+ * single flat CSS Grid parent so SSR renders exact breakpoint column counts and
+ * decode-time ratio refinements never move cards across DOM parents or remount.
  */
 export default function MasonryGrid({ items, priorityCount = 8 }: Props) {
   const containerRef = useRef<HTMLDivElement | null>(null);
-  const [cols, setCols] = useState(4);
+  const [metrics, setMetrics] = useState<{ cols: number; colWidth: number } | null>(
+    null
+  );
   const [measuredRatios, setMeasuredRatios] = useState<Record<number, number>>(
     {}
   );
+  const [measuredHeights, setMeasuredHeights] = useState<Record<number, number>>(
+    {}
+  );
+  const lockedColsRef = useRef<Map<number, number>>(new Map());
+  const prevColsRef = useRef<number | null>(null);
+  const itemObserverRef = useRef<ResizeObserver | null>(null);
+  const observedElsRef = useRef<Set<HTMLElement>>(new Set());
+  const pendingHeightsRef = useRef<Map<number, number>>(new Map());
+  const flushRafRef = useRef<number | null>(null);
 
   useLayoutEffect(() => {
     const el = containerRef.current;
     if (!el) return;
 
     const update = () => {
-      const next = getColumnCount(el.clientWidth || window.innerWidth);
-      setCols((prev) => (prev === next ? prev : next));
+      const next = readGridMetrics(el);
+      setMetrics((prev) => {
+        if (
+          prev &&
+          prev.cols === next.cols &&
+          Math.abs(prev.colWidth - next.colWidth) < 1
+        ) {
+          return prev;
+        }
+        if (
+          prev &&
+          (prev.cols !== next.cols || Math.abs(prev.colWidth - next.colWidth) >= 2)
+        ) {
+          setMeasuredHeights({});
+        }
+        return next;
+      });
     };
 
     update();
@@ -80,6 +128,83 @@ export default function MasonryGrid({ items, priorityCount = 8 }: Props) {
     };
   }, []);
 
+  useLayoutEffect(() => {
+    if (typeof ResizeObserver === "undefined") return;
+
+    const flush = () => {
+      flushRafRef.current = null;
+      if (pendingHeightsRef.current.size === 0) return;
+      const batch = new Map(pendingHeightsRef.current);
+      pendingHeightsRef.current.clear();
+      setMeasuredHeights((prev) => {
+        let changed = false;
+        const next = { ...prev };
+        batch.forEach((h, id) => {
+          const existing = next[id];
+          if (existing === undefined || Math.abs(existing - h) >= 1) {
+            next[id] = h;
+            changed = true;
+          }
+        });
+        return changed ? next : prev;
+      });
+    };
+
+    const observer = new ResizeObserver((entries) => {
+      for (const entry of entries) {
+        const target = entry.target as HTMLElement;
+        const rawId = target.dataset.masonryItem;
+        if (!rawId) continue;
+        const id = Number.parseInt(rawId, 10);
+        if (!Number.isFinite(id)) continue;
+        const height = Math.round(target.getBoundingClientRect().height);
+        if (height > 0) {
+          pendingHeightsRef.current.set(id, height);
+        }
+      }
+      if (pendingHeightsRef.current.size > 0 && flushRafRef.current === null) {
+        flushRafRef.current = window.requestAnimationFrame(flush);
+      }
+    });
+
+    itemObserverRef.current = observer;
+    const observed = observedElsRef.current;
+    const pending = pendingHeightsRef.current;
+
+    return () => {
+      if (flushRafRef.current !== null) {
+        window.cancelAnimationFrame(flushRafRef.current);
+        flushRafRef.current = null;
+      }
+      pending.clear();
+      observed.clear();
+      observer.disconnect();
+      itemObserverRef.current = null;
+    };
+  }, []);
+
+  useLayoutEffect(() => {
+    const container = containerRef.current;
+    const observer = itemObserverRef.current;
+    if (!container || !observer) return;
+
+    const observed = observedElsRef.current;
+    for (const el of Array.from(observed)) {
+      if (!el.isConnected) {
+        observer.unobserve(el);
+        observed.delete(el);
+      }
+    }
+
+    const itemNodes = container.querySelectorAll<HTMLElement>("[data-masonry-item]");
+    itemNodes.forEach((node) => {
+      if (!observed.has(node)) {
+        observed.add(node);
+        observer.observe(node);
+      }
+    });
+  }, [items, metrics?.cols]);
+
   const handleRatioDetected = useCallback((id: number, ratio: number) => {
     const clamped = clampRatio(ratio);
     setMeasuredRatios((prev) => {
@@ -91,40 +216,78 @@ export default function MasonryGrid({ items, priorityCount = 8 }: Props) {
     });
   }, []);
 
-  const columns = useMemo(() => {
-    const colBuckets: Array<{
-      item: GalleryListItem;
-      index: number;
-      ratio: number;
-    }[]> = Array.from({ length: cols }, () => []);
-    const heights = new Array<number>(cols).fill(0);
+  const masonryReady = Boolean(metrics && metrics.colWidth > 0);
 
-    items.forEach((item, index) => {
-      let shortest = 0;
-      for (let c = 1; c < cols; c++) {
-        if (heights[c] < heights[shortest]) shortest = c;
+  const placements = useMemo(() => {
+    if (!metrics || metrics.colWidth <= 0) {
+      return items.map((item, index) => ({
+        item,
+        index,
+        ratio: getNormalizedRatio(item, measuredRatios),
+        col: 0,
+        span: 1,
+      }));
+    }
+
+    const { cols, colWidth } = metrics;
+    if (prevColsRef.current !== cols) {
+      lockedColsRef.current.clear();
+      prevColsRef.current = cols;
+    }
+    const currentIds = new Set(items.map((item) => item.id));
+    for (const id of lockedColsRef.current.keys()) {
+      if (!currentIds.has(id)) {
+        lockedColsRef.current.delete(id);
       }
-      const ratio = getNormalizedRatio(item, measuredRatios);
-      colBuckets[shortest].push({ item, index, ratio });
-      heights[shortest] += 1 / ratio + CAPTION_ALLOWANCE;
-    });
+    }
 
-    return colBuckets;
-  }, [items, cols, measuredRatios]);
+    const colHeights = new Array<number>(cols).fill(0);
+    const estimatedChromePx = cols <= 2 ? 54 : 44;
+
+    return items.map((item, index) => {
+      const ratio = getNormalizedRatio(item, measuredRatios);
+      const measuredH = measuredHeights[item.id];
+      const heightPx =
+        typeof measuredH === "number" && measuredH > 0
+          ? measuredH
+          : colWidth / ratio + estimatedChromePx;
+      const span = Math.max(1, Math.ceil(heightPx / ROW_UNIT_PX));
+
+      const locked = lockedColsRef.current.get(item.id);
+      let col: number;
+      if (locked !== undefined && locked >= 0 && locked < cols) {
+        col = locked;
+      } else {
+        col = 0;
+        for (let c = 1; c < cols; c++) {
+          if (colHeights[c] < colHeights[col]) col = c;
+        }
+        lockedColsRef.current.set(item.id, col);
+      }
+
+      colHeights[col] += span;
+      return { item, index, ratio, col, span };
+    });
+  }, [items, metrics, measuredRatios, measuredHeights]);
 
   return (
     <div
       ref={containerRef}
-      className="flex w-full items-start gap-2.5 sm:gap-3.5 lg:gap-4"
+      style={masonryReady ? { gridAutoRows: `${ROW_UNIT_PX}px` } : undefined}
+      className="grid grid-cols-2 items-start gap-x-2.5 sm:grid-cols-3 sm:gap-x-3.5 lg:grid-cols-4 lg:gap-x-4 min-[1360px]:grid-cols-5"
     >
-      {columns.map((colItems, colIdx) => (
+      {placements.map(({ item, index, ratio, col, span }) => (
         <div
-          key={colIdx}
-          className="flex min-w-0 flex-1 flex-col gap-3.5 sm:gap-5"
+          key={item.id}
+          style={
+            masonryReady
+              ? { gridColumn: col + 1, gridRowEnd: `span ${span}` }
+              : undefined
+          }
+          className="min-w-0"
         >
-          {colItems.map(({ item, index, ratio }) => (
+          <div data-masonry-item={item.id} className="min-w-0 pb-3.5 sm:pb-5">
             <GalleryCard
-              key={item.id}
               gallery={item}
               priority={index < priorityCount}
               ratioOverride={ratio}
@@ -132,7 +295,7 @@ export default function MasonryGrid({ items, priorityCount = 8 }: Props) {
                 hasExplicitSize(item) ? undefined : handleRatioDetected
               }
             />
-          ))}
+          </div>
         </div>
       ))}
     </div>

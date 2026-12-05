@@ -14,7 +14,7 @@ import {
 import type { Paginated, TagItem } from "./types";
 
 export const TAGS_UNAVAILABLE = "TAGS_UNAVAILABLE";
-export const TAGS_UNAVAILABLE_MESSAGE = "标签索引暂不可用，请稍后再试";
+export const TAGS_UNAVAILABLE_MESSAGE = "标签列表暂不可用，请稍后再试";
 
 export const DEFAULT_TAG_SYNC_DELAY_MS = 3500;
 export const DEFAULT_TAG_SYNC_BATCH_SIZE = 20_000;

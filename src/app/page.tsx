@@ -97,7 +97,7 @@ export default async function HomePage({ searchParams }: Props) {
       } catch (error) {
         initialError = describeUpstreamError(
           getErrorMessage(error, "图集加载失败"),
-          "源站限流中，请稍后再试"
+          "当前访问较繁忙，请稍后再试"
         );
       }
     }

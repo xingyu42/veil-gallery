@@ -3,7 +3,7 @@ export default function Footer() {
     <footer className="mt-auto border-t border-border py-6">
       <div className="mx-auto flex max-w-[1800px] items-center justify-between px-3 text-xs text-subtle sm:px-6">
         <span className="font-medium text-muted">Veil</span>
-        <span>高清写真图集索引</span>
+        <span>高清写真图集目录</span>
       </div>
     </footer>
   );
