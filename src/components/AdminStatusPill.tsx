@@ -3,12 +3,12 @@
 export type AdminStatusPillTone = "ok" | "warning" | "danger" | "neutral";
 
 const TONE_CLASSES: Record<AdminStatusPillTone, string> = {
-  ok: "bg-foreground/10 text-foreground ring-1 ring-inset ring-foreground/15",
+  ok: "bg-foreground/[0.08] text-foreground ring-1 ring-inset ring-foreground/15",
   warning:
-    "bg-status-warning/15 text-status-warning ring-1 ring-inset ring-status-warning/25",
+    "bg-status-warning/12 text-status-warning ring-1 ring-inset ring-status-warning/25",
   danger:
-    "bg-status-danger/15 text-status-danger ring-1 ring-inset ring-status-danger/25",
-  neutral: "bg-background/80 text-muted ring-1 ring-inset ring-border",
+    "bg-status-danger/12 text-status-danger ring-1 ring-inset ring-status-danger/25",
+  neutral: "bg-background/70 text-muted ring-1 ring-inset ring-border",
 };
 
 const DOT_CLASSES: Record<AdminStatusPillTone, string> = {
@@ -25,7 +25,7 @@ export interface AdminStatusPillProps {
 }
 
 /**
- * Compact flat status badge shared across `/admin` overview, member risk, and catalog tabs.
+ * Compact architectural status badge (`6px` radius) shared across `/admin` tabs.
  */
 export default function AdminStatusPill({
   tone,
@@ -34,7 +34,7 @@ export default function AdminStatusPill({
 }: AdminStatusPillProps) {
   return (
     <span
-      className={`inline-flex h-6 items-center gap-1.5 rounded-full px-2.5 text-xs font-medium leading-none ${TONE_CLASSES[tone]}`}
+      className={`inline-flex h-[22px] items-center gap-1.5 rounded-md px-2 text-xs font-medium leading-none ${TONE_CLASSES[tone]}`}
     >
       {dot && (
         <span
@@ -42,7 +42,7 @@ export default function AdminStatusPill({
           aria-hidden="true"
         />
       )}
-      <span className="translate-y-px">{label}</span>
+      <span>{label}</span>
     </span>
   );
 }
