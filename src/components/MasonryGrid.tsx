@@ -2,12 +2,15 @@
 
 import {
   useCallback,
+  useEffect,
   useLayoutEffect,
   useMemo,
   useRef,
   useState,
 } from "react";
+import { useAuth } from "./AuthProvider";
 import GalleryCard from "./GalleryCard";
+import { useInteractions } from "./InteractionsProvider";
 import type { GalleryListItem } from "@/lib/types";
 
 interface Props {
@@ -73,6 +76,8 @@ function getNormalizedRatio(
  * decode-time ratio refinements never move cards across DOM parents or remount.
  */
 export default function MasonryGrid({ items, priorityCount = 8 }: Props) {
+  const { authenticated } = useAuth();
+  const { hydrateIds } = useInteractions();
   const containerRef = useRef<HTMLDivElement | null>(null);
   const [metrics, setMetrics] = useState<{ cols: number; colWidth: number } | null>(
     null
@@ -127,6 +132,11 @@ export default function MasonryGrid({ items, priorityCount = 8 }: Props) {
       observer.disconnect();
     };
   }, []);
+
+  useEffect(() => {
+    if (!authenticated || items.length === 0) return;
+    void hydrateIds(items.map((item) => item.id));
+  }, [authenticated, items, hydrateIds]);
 
   useLayoutEffect(() => {
     if (typeof ResizeObserver === "undefined") return;

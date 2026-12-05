@@ -3,7 +3,12 @@ import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 import {
   ACCOUNT_UNAVAILABLE_MESSAGE,
+  INTERACTIONS_BROADCAST_CHANNEL,
+  INTERACTION_CHANGE_EVENT,
+  ME_INTERACTIONS_MAX_IDS,
   UNBOUND_EMAIL_WARNING,
+  parsePositiveIntId,
+  parsePositiveIntIdList,
   validateEmail,
   validatePassword,
   validateUsername,
@@ -106,5 +111,33 @@ describe("account-types", () => {
     });
     expect(validateVerificationCode("12345").ok).toBe(false);
     expect(validateVerificationCode("12345a").ok).toBe(false);
+  });
+
+  it("parses positive 32-bit gallery IDs, deduplicates lists, and caps at 50", () => {
+    expect(ME_INTERACTIONS_MAX_IDS).toBe(50);
+    expect(INTERACTIONS_BROADCAST_CHANNEL).toBe("veil-interactions");
+    expect(INTERACTION_CHANGE_EVENT).toBe("veil:interaction-change");
+
+    expect(parsePositiveIntId("447")).toBe(447);
+    expect(parsePositiveIntId(" 12 ")).toBe(12);
+    expect(parsePositiveIntId(99)).toBe(99);
+    expect(parsePositiveIntId("0")).toBeNull();
+    expect(parsePositiveIntId("-5")).toBeNull();
+    expect(parsePositiveIntId("12abc")).toBeNull();
+    expect(parsePositiveIntId("1.5")).toBeNull();
+    expect(parsePositiveIntId("2147483648")).toBeNull();
+    expect(parsePositiveIntId(null)).toBeNull();
+
+    expect(parsePositiveIntIdList("3, 1, 3, -2, 0, abc, 2147483648, 2")).toEqual([
+      3, 1, 2,
+    ]);
+    expect(parsePositiveIntIdList("")).toEqual([]);
+    expect(parsePositiveIntIdList(null)).toEqual([]);
+
+    const sixty = Array.from({ length: 60 }, (_, idx) => idx + 1).join(",");
+    const capped = parsePositiveIntIdList(sixty);
+    expect(capped).toHaveLength(50);
+    expect(capped[0]).toBe(1);
+    expect(capped[49]).toBe(50);
   });
 });
