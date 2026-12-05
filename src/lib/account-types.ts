@@ -3,6 +3,8 @@
  * Must NEVER import Node builtins or server-only modules.
  */
 
+import type { GalleryListItem } from "./types";
+
 export interface AuthUser {
   id: number;
   username: string;
@@ -22,6 +24,43 @@ export interface PendingInteractionAction {
   type: "bookmark" | "like";
   galleryId: number;
 }
+
+export interface MeBookmarksResponse {
+  items: GalleryListItem[];
+  total: number;
+  has_next: boolean;
+  next_offset: number;
+}
+
+export interface MeBookmarkMutationResponse {
+  galleryId: number;
+  bookmarked: boolean;
+}
+
+export interface MeInteractionsResponse {
+  authenticated: boolean;
+  bookmarks: number[];
+  likes: number[];
+}
+
+export interface InteractionBroadcastMessage {
+  type: "interaction-changed";
+  userId: number;
+  galleryId: number;
+  bookmarked?: boolean;
+  liked?: boolean;
+}
+
+export interface InteractionChangeEventDetail {
+  galleryId: number;
+  bookmarked?: boolean;
+  liked?: boolean;
+}
+
+export const ME_INTERACTIONS_MAX_IDS = 50;
+export const INTERACTIONS_BROADCAST_CHANNEL = "veil-interactions";
+export const INTERACTION_CHANGE_EVENT = "veil:interaction-change";
+const MAX_PG_INT32 = 2_147_483_647;
 
 export const USERNAME_MIN_LENGTH = 3;
 export const USERNAME_MAX_LENGTH = 24;
@@ -168,4 +207,50 @@ export function validateVerificationCode(
     return { ok: false, error: "请输入 6 位数字验证码" };
   }
   return { ok: true, code };
+}
+
+/**
+ * Parse a strict positive 32-bit integer gallery ID (`1..2147483647`).
+ */
+export function parsePositiveIntId(raw: unknown): number | null {
+  if (typeof raw === "number") {
+    return Number.isSafeInteger(raw) && raw > 0 && raw <= MAX_PG_INT32
+      ? raw
+      : null;
+  }
+  if (typeof raw !== "string") {
+    return null;
+  }
+  const trimmed = raw.trim();
+  if (!/^[1-9]\d*$/.test(trimmed)) {
+    return null;
+  }
+  const parsed = Number.parseInt(trimmed, 10);
+  if (!Number.isSafeInteger(parsed) || parsed <= 0 || parsed > MAX_PG_INT32) {
+    return null;
+  }
+  return parsed;
+}
+
+/**
+ * Parse a comma-separated list of positive 32-bit gallery IDs, preserving first-seen uniqueness
+ * and capping at `max` entries (default 50).
+ */
+export function parsePositiveIntIdList(
+  raw: string | null | undefined,
+  max = ME_INTERACTIONS_MAX_IDS
+): number[] {
+  if (!raw) return [];
+  const cap = Math.max(0, max);
+  if (cap === 0) return [];
+  const seen = new Set<number>();
+  const result: number[] = [];
+  for (const part of raw.split(",")) {
+    const id = parsePositiveIntId(part);
+    if (id === null || seen.has(id)) continue;
+    seen.add(id);
+    result.push(id);
+    if (result.length >= cap) break;
+  }
+  return result;
 }

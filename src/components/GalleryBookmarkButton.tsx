@@ -1,21 +1,29 @@
 "use client";
 
 import { Bookmark } from "lucide-react";
-import { useSavedGalleries } from "@/lib/saved-galleries";
+import { useEffect } from "react";
 import type { GalleryListItem } from "@/lib/types";
+import { useAuth } from "./AuthProvider";
+import { useInteractions } from "./InteractionsProvider";
 
 export default function GalleryBookmarkButton({
   gallery,
 }: {
   gallery: GalleryListItem;
 }) {
-  const { isSaved, toggleSaved } = useSavedGalleries();
-  const saved = isSaved(gallery.id);
+  const { authenticated } = useAuth();
+  const { hydrateIds, isBookmarked, toggleBookmark } = useInteractions();
+  const saved = isBookmarked(gallery.id);
+
+  useEffect(() => {
+    if (!authenticated) return;
+    void hydrateIds([gallery.id]);
+  }, [authenticated, gallery.id, hydrateIds]);
 
   return (
     <button
       type="button"
-      onClick={() => toggleSaved(gallery)}
+      onClick={() => void toggleBookmark(gallery.id)}
       aria-pressed={saved}
       aria-label={saved ? `取消收藏 ${gallery.title}` : `收藏 ${gallery.title}`}
       className={`inline-flex shrink-0 items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-medium transition-colors duration-150 ease-[var(--ease-out)] active:scale-95 ${

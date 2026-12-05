@@ -5,7 +5,15 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { Bookmark, ChevronDown } from "lucide-react";
 import InfiniteGalleries from "./InfiniteGalleries";
 import MasonryGrid from "./MasonryGrid";
-import { useSavedGalleries } from "@/lib/saved-galleries";
+import { useAuth } from "./AuthProvider";
+import { useInteractions } from "./InteractionsProvider";
+import {
+  ACCOUNT_UNAVAILABLE_MESSAGE,
+  INTERACTION_CHANGE_EVENT,
+  type InteractionChangeEventDetail,
+  type MeBookmarksResponse,
+} from "@/lib/account-types";
+import { safeAccountErrorCopy } from "@/lib/interactions-client";
 import type {
   CategoryItem,
   FeaturedTag,
@@ -76,8 +84,26 @@ export default function HomeFeed({
     initialCategory ? null : initialError
   );
   const abortRef = useRef<AbortController | null>(null);
+  const { authenticated, loading: authLoading, user, openAuthModal } = useAuth();
+  const { seedBookmarkedIds } = useInteractions();
+  const activeUserId = authenticated && user ? user.id : null;
 
-  const { savedItems, count: savedCount } = useSavedGalleries();
+  const [savedItems, setSavedItems] = useState<GalleryListItem[]>([]);
+  const [savedHasMore, setSavedHasMore] = useState(false);
+  const [savedLoading, setSavedLoading] = useState(false);
+  const [savedLoadingMore, setSavedLoadingMore] = useState(false);
+  const [savedError, setSavedError] = useState<string | null>(null);
+  const [savedLoadMoreError, setSavedLoadMoreError] = useState<string | null>(
+    null
+  );
+  const savedAbortRef = useRef<AbortController | null>(null);
+  const savedOffsetRef = useRef(0);
+  const savedHasMoreRef = useRef(false);
+  const savedLoadingMoreRef = useRef(false);
+  const savedSentinelRef = useRef<HTMLDivElement>(null);
+  const savedEpochRef = useRef(0);
+  const savedItemsRef = useRef<GalleryListItem[]>(savedItems);
+  savedItemsRef.current = savedItems;
 
   useEffect(() => {
     abortRef.current?.abort();
@@ -99,8 +125,195 @@ export default function HomeFeed({
   useEffect(() => {
     return () => {
       abortRef.current?.abort();
+      savedAbortRef.current?.abort();
     };
   }, []);
+
+  const loadSavedBookmarks = useCallback(
+    async (reset: boolean) => {
+      if (activeUserId === null) return;
+      if (!reset && (savedLoadingMoreRef.current || !savedHasMoreRef.current)) {
+        return;
+      }
+
+      if (reset) {
+        savedAbortRef.current?.abort();
+        savedEpochRef.current += 1;
+        savedLoadingMoreRef.current = false;
+        setSavedLoading(true);
+        setSavedLoadingMore(false);
+        setSavedError(null);
+        setSavedLoadMoreError(null);
+      } else {
+        savedLoadingMoreRef.current = true;
+        setSavedLoadingMore(true);
+        setSavedLoadMoreError(null);
+      }
+
+      const epoch = savedEpochRef.current;
+      const reqOffset = reset ? 0 : savedOffsetRef.current;
+      const controller = new AbortController();
+      savedAbortRef.current = controller;
+
+      try {
+        const res = await fetch(
+          `/api/me/bookmarks?limit=24&offset=${reqOffset}`,
+          {
+            method: "GET",
+            credentials: "same-origin",
+            cache: "no-store",
+            signal: controller.signal,
+          }
+        );
+
+        let data: Partial<MeBookmarksResponse> & { error?: string } = {};
+        try {
+          data = (await res.json()) as Partial<MeBookmarksResponse> & {
+            error?: string;
+          };
+        } catch {
+          data = {};
+        }
+
+        if (epoch !== savedEpochRef.current) return;
+
+        if (!res.ok) {
+          const message = safeAccountErrorCopy(data.error);
+          if (reset) {
+            setSavedError(message);
+          } else {
+            setSavedLoadMoreError(message);
+          }
+          return;
+        }
+
+        const nextItems = Array.isArray(data.items) ? data.items : [];
+        seedBookmarkedIds(nextItems.map((item) => item.id));
+
+        if (reset) {
+          setSavedItems(nextItems);
+          savedOffsetRef.current = data.next_offset ?? nextItems.length;
+        } else {
+          setSavedItems((prev) => {
+            const seen = new Set(prev.map((item) => item.id));
+            return [
+              ...prev,
+              ...nextItems.filter((item) => !seen.has(item.id)),
+            ];
+          });
+          savedOffsetRef.current =
+            data.next_offset ?? reqOffset + nextItems.length;
+        }
+        const nextHasMore = Boolean(data.has_next);
+        savedHasMoreRef.current = nextHasMore;
+        setSavedHasMore(nextHasMore);
+      } catch {
+        if (controller.signal.aborted || epoch !== savedEpochRef.current) {
+          return;
+        }
+        if (reset) {
+          setSavedError(ACCOUNT_UNAVAILABLE_MESSAGE);
+        } else {
+          setSavedLoadMoreError(ACCOUNT_UNAVAILABLE_MESSAGE);
+        }
+      } finally {
+        if (epoch === savedEpochRef.current) {
+          if (reset) {
+            setSavedLoading(false);
+          } else {
+            setSavedLoadingMore(false);
+            savedLoadingMoreRef.current = false;
+          }
+        }
+      }
+    },
+    [activeUserId, seedBookmarkedIds]
+  );
+
+  useEffect(() => {
+    if (activeUserId === null) {
+      savedAbortRef.current?.abort();
+      savedEpochRef.current += 1;
+      savedLoadingMoreRef.current = false;
+      savedOffsetRef.current = 0;
+      savedHasMoreRef.current = false;
+      setSavedItems([]);
+      setSavedHasMore(false);
+      setSavedLoading(false);
+      setSavedLoadingMore(false);
+      setSavedError(null);
+      setSavedLoadMoreError(null);
+      return;
+    }
+
+    if (activeTab === "saved") {
+      void loadSavedBookmarks(true);
+    }
+  }, [activeTab, activeUserId, loadSavedBookmarks]);
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const onInteractionChange = (event: Event) => {
+      const detail = (event as CustomEvent<InteractionChangeEventDetail>)
+        .detail;
+      if (!detail || typeof detail.galleryId !== "number") return;
+
+      if (detail.bookmarked === false) {
+        setSavedItems((prev) => {
+          const next = prev.filter((item) => item.id !== detail.galleryId);
+          if (next.length !== prev.length) {
+            savedOffsetRef.current = Math.max(0, savedOffsetRef.current - 1);
+          }
+          return next;
+        });
+      } else if (
+        detail.bookmarked === true &&
+        activeTab === "saved" &&
+        authenticated &&
+        !savedItemsRef.current.some((item) => item.id === detail.galleryId)
+      ) {
+        void loadSavedBookmarks(true);
+      }
+    };
+    window.addEventListener(INTERACTION_CHANGE_EVENT, onInteractionChange);
+    return () => {
+      window.removeEventListener(INTERACTION_CHANGE_EVENT, onInteractionChange);
+    };
+  }, [activeTab, authenticated, loadSavedBookmarks]);
+
+  useEffect(() => {
+    const el = savedSentinelRef.current;
+    if (
+      !el ||
+      activeTab !== "saved" ||
+      !authenticated ||
+      !savedHasMore ||
+      savedLoading ||
+      savedError ||
+      savedLoadMoreError
+    ) {
+      return;
+    }
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries[0]?.isIntersecting) {
+          void loadSavedBookmarks(false);
+        }
+      },
+      { rootMargin: "600px 0px" }
+    );
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [
+    activeTab,
+    authenticated,
+    loadSavedBookmarks,
+    savedError,
+    savedHasMore,
+    savedItems.length,
+    savedLoadMoreError,
+    savedLoading,
+  ]);
 
   useEffect(() => {
     if (!categoriesExpanded) return;
@@ -271,23 +484,20 @@ export default function HomeFeed({
               最新
             </button>
 
-            <button
-              type="button"
-              aria-pressed={activeTab === "saved"}
-              onClick={selectSaved}
-              className={`relative inline-flex items-center gap-1.5 py-2 transition-colors duration-150 ease-[var(--ease-out)] ${
-                activeTab === "saved"
-                  ? "font-medium text-foreground after:absolute after:inset-x-0 after:bottom-0 after:h-[1.5px] after:bg-foreground"
-                  : "text-muted hover:text-foreground"
-              }`}
-            >
-              <span>已收藏</span>
-              {savedCount > 0 && (
-                <span className="tabular-nums text-[11px] text-subtle">
-                  {savedCount}
-                </span>
-              )}
-            </button>
+            {authenticated && (
+              <button
+                type="button"
+                aria-pressed={activeTab === "saved"}
+                onClick={selectSaved}
+                className={`relative inline-flex items-center gap-1.5 py-2 transition-colors duration-150 ease-[var(--ease-out)] ${
+                  activeTab === "saved"
+                    ? "font-medium text-foreground after:absolute after:inset-x-0 after:bottom-0 after:h-[1.5px] after:bg-foreground"
+                    : "text-muted hover:text-foreground"
+                }`}
+              >
+                <span>已收藏</span>
+              </button>
+            )}
 
             {visibleCategories.map((cat) => {
               const active = activeTab === "feed" && activeCategory === cat.name;
@@ -397,8 +607,91 @@ export default function HomeFeed({
       )}
 
       {activeTab === "saved" ? (
-        savedItems.length > 0 ? (
-          <MasonryGrid items={savedItems} />
+        !authenticated && authLoading ? (
+          <MasonryLoadingSkeleton />
+        ) : !authenticated ? (
+          <div className="flex flex-col items-center justify-center rounded-xl border border-border bg-surface px-4 py-20 text-center">
+            <Bookmark
+              className="mb-3 h-5 w-5 text-subtle"
+              strokeWidth={1.75}
+              aria-hidden="true"
+            />
+            <p className="text-sm text-foreground">登录后查看收藏的图集</p>
+            <p className="mt-1 text-xs text-subtle">
+              登录或注册后即可在各设备间同步你收藏的图集
+            </p>
+            <div className="mt-5 flex items-center gap-2.5">
+              <button
+                type="button"
+                onClick={() => openAuthModal("login")}
+                className="rounded-full bg-accent px-4 py-2 text-xs font-medium text-accent-foreground transition-opacity duration-150 ease-[var(--ease-out)] hover:opacity-90 active:scale-95"
+              >
+                登录
+              </button>
+              <button
+                type="button"
+                onClick={selectLatest}
+                className="rounded-full bg-background px-4 py-2 text-xs font-medium text-foreground transition-colors duration-150 ease-[var(--ease-out)] hover:bg-surface-hover active:scale-95"
+              >
+                回到最新图流
+              </button>
+            </div>
+          </div>
+        ) : savedLoading ? (
+          <MasonryLoadingSkeleton />
+        ) : savedError && savedItems.length === 0 ? (
+          <div
+            role="alert"
+            className="rounded-xl border border-border bg-surface px-4 py-16 text-center"
+          >
+            <p className="text-sm text-muted">{savedError}</p>
+            <button
+              type="button"
+              onClick={() => void loadSavedBookmarks(true)}
+              className="mt-4 rounded-full bg-accent px-4 py-2 text-xs font-medium text-accent-foreground transition-opacity duration-150 ease-[var(--ease-out)] hover:opacity-90 active:scale-95"
+            >
+              重试
+            </button>
+          </div>
+        ) : savedItems.length > 0 ? (
+          <div>
+            <MasonryGrid items={savedItems} />
+            <div
+              ref={savedSentinelRef}
+              className="flex min-h-24 items-center justify-center py-6"
+            >
+              {savedLoadingMore && (
+                <div
+                  role="status"
+                  aria-live="polite"
+                  className="flex items-center gap-2.5 text-xs text-subtle"
+                >
+                  <div className="h-5 w-5 animate-spin rounded-full border-2 border-foreground/20 border-t-foreground" />
+                  <span>加载中…</span>
+                </div>
+              )}
+            </div>
+            {savedLoadMoreError && (
+              <div
+                role="alert"
+                className="py-4 text-center text-sm text-status-danger"
+              >
+                {savedLoadMoreError}
+                <button
+                  type="button"
+                  onClick={() => void loadSavedBookmarks(false)}
+                  className="ml-3 text-foreground underline underline-offset-4 transition-colors duration-150 hover:text-muted"
+                >
+                  重试
+                </button>
+              </div>
+            )}
+            {!savedLoadingMore && !savedHasMore && (
+              <p className="py-6 text-center text-xs tabular-nums text-subtle">
+                已加载全部 {savedItems.length} 套收藏图集
+              </p>
+            )}
+          </div>
         ) : (
           <div className="flex flex-col items-center justify-center rounded-xl border border-border bg-surface px-4 py-20 text-center">
             <Bookmark
@@ -408,7 +701,7 @@ export default function HomeFeed({
             />
             <p className="text-sm text-foreground">还没有收藏图集</p>
             <p className="mt-1 text-xs text-subtle">
-              浏览时点击任意封面右上角的书签按钮即可加入本地收藏
+              浏览时点击任意封面右上角的书签按钮即可加入收藏
             </p>
             <button
               type="button"

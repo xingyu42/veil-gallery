@@ -6,7 +6,7 @@ import { Bookmark } from "lucide-react";
 import RemoteImage from "./RemoteImage";
 import { imageUrl } from "@/lib/image-url";
 import { parseGalleryTitle } from "@/lib/gallery-title";
-import { useSavedGalleries } from "@/lib/saved-galleries";
+import { useInteractions } from "./InteractionsProvider";
 import type { GalleryImagePage, GalleryListItem } from "@/lib/types";
 
 const HOVER_FETCH_DELAY_MS = 160;
@@ -91,8 +91,8 @@ export default function GalleryCard({
     [title, gallery.series_number]
   );
 
-  const { isSaved, toggleSaved } = useSavedGalleries();
-  const saved = isSaved(gallery.id);
+  const { isBookmarked, toggleBookmark } = useInteractions();
+  const saved = isBookmarked(gallery.id);
 
   const [frames, setFrames] = useState<number[]>(() => {
     const cached = previewFrameCache.get(gallery.id);
@@ -294,7 +294,7 @@ export default function GalleryCard({
 
         <button
           type="button"
-          onClick={() => toggleSaved(gallery)}
+          onClick={() => void toggleBookmark(gallery.id)}
           aria-label={saved ? `取消收藏 ${parsed.primaryTitle}` : `收藏 ${parsed.primaryTitle}`}
           aria-pressed={saved}
           title={saved ? "取消收藏" : "收藏图集"}
@@ -330,7 +330,7 @@ export default function GalleryCard({
           </span>
           <button
             type="button"
-            onClick={() => toggleSaved(gallery)}
+            onClick={() => void toggleBookmark(gallery.id)}
             aria-label={saved ? `取消收藏 ${parsed.primaryTitle}` : `收藏 ${parsed.primaryTitle}`}
             aria-pressed={saved}
             title={saved ? "取消收藏" : "收藏图集"}
