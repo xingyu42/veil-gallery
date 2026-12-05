@@ -98,9 +98,9 @@ describe("GalleryPage (/gallery/[id])", () => {
     const element = await GalleryPage({ params: Promise.resolve({ id: "447" }) });
     const html = renderToStaticMarkup(element);
 
-    // Clickable category -> /galleries?category=...
+    // Clickable category -> /?category=...
     expect(html).toContain(
-      `href="/galleries?category=${encodeURIComponent("XingYan星颜社")}"`
+      `href="/?category=${encodeURIComponent("XingYan星颜社")}"`
     );
     // Clickable model links -> /search?q=...
     expect(html).toContain(

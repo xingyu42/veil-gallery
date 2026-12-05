@@ -111,25 +111,23 @@ export default function GalleryImages({ gallery }: Props) {
             <button
               type="button"
               onClick={() => setActiveIndex(idx)}
-              className="group relative h-full w-full cursor-zoom-in overflow-hidden rounded-lg bg-placeholder text-left ring-1 ring-border transition hover:ring-accent/40 focus:ring-2 focus:ring-accent/60"
+              className="group relative h-full w-full cursor-zoom-in overflow-hidden rounded-lg bg-placeholder text-left"
               aria-label={`放大查看 ${gallery.title} 第 ${img.sort_order} 张`}
             >
               <RemoteImage
                 id={img.id}
                 alt={`${gallery.title} #${img.sort_order}`}
-                className="h-full w-full object-cover transition duration-300 group-hover:scale-[1.02] group-hover:opacity-95"
+                className="h-full w-full object-cover transition-opacity duration-150 ease-[var(--ease-out)] group-hover:opacity-95"
                 priority={idx < PRIORITY_IMAGE_COUNT}
               />
-              <div className="pointer-events-none absolute inset-0 flex items-center justify-center bg-black/0 opacity-0 transition group-hover:bg-black/20 group-hover:opacity-100">
-                <span className="keep-white rounded-full bg-black/55 px-3 py-1 text-xs text-white backdrop-blur-sm">
-                  点击放大
-                </span>
-              </div>
+              <span className="keep-white pointer-events-none absolute left-2 top-2 rounded-md bg-black/60 px-1.5 py-0.5 text-[11px] tabular-nums opacity-0 backdrop-blur-sm transition-opacity duration-150 ease-[var(--ease-out)] group-hover:opacity-100">
+                {img.sort_order} / {total}
+              </span>
             </button>
           );
         },
       })),
-    [images, gallery.title]
+    [images, gallery.title, total]
   );
 
   if (images.length === 0) {
@@ -142,8 +140,8 @@ export default function GalleryImages({ gallery }: Props) {
 
       <div ref={sentinelRef} className="flex min-h-24 items-center justify-center py-6">
         {loading && (
-          <div className="flex items-center gap-3 text-sm text-subtle">
-            <div className="h-5 w-5 animate-spin rounded-full border-2 border-accent/30 border-t-accent" />
+          <div className="flex items-center gap-3 text-xs text-subtle">
+            <div className="h-5 w-5 animate-spin rounded-full border-2 border-foreground/20 border-t-foreground" />
             正在加载更多图片…
           </div>
         )}
@@ -151,13 +149,15 @@ export default function GalleryImages({ gallery }: Props) {
           <button
             type="button"
             onClick={() => void loadMore()}
-            className="rounded-full border border-border px-4 py-2 text-sm text-muted transition hover:border-accent/50 hover:text-accent"
+            className="rounded-full bg-surface px-4 py-2 text-xs text-foreground transition-colors duration-150 ease-[var(--ease-out)] hover:bg-surface-hover active:scale-95"
           >
             加载失败，点击重试
           </button>
         )}
         {!loading && !hasMore && (
-          <p className="text-sm text-subtle">已加载全部 {images.length} 张图片</p>
+          <p className="text-xs tabular-nums text-subtle">
+            已加载全部 {images.length} 张图片
+          </p>
         )}
       </div>
 
