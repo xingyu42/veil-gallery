@@ -11,6 +11,7 @@ const mocks = vi.hoisted(() => ({
   rollbackGalleryLikeScores: vi.fn(),
   scheduleMissingGalleryEnrichment: vi.fn(),
   scheduleMissingGalleriesEnrichment: vi.fn(),
+  isGalleryHidden: vi.fn(),
 }));
 
 vi.mock("@/lib/db", () => ({
@@ -46,6 +47,10 @@ vi.mock("@/lib/account-galleries", async (importOriginal) => {
     scheduleMissingGalleriesEnrichment: mocks.scheduleMissingGalleriesEnrichment,
   };
 });
+
+vi.mock("@/lib/gallery-hidden", () => ({
+  isGalleryHidden: mocks.isGalleryHidden,
+}));
 
 import { AccountDbUnavailableError } from "@/lib/auth-session";
 import { GET, runtime as listRuntime } from "@/app/api/me/likes/route";
@@ -102,6 +107,7 @@ beforeEach(() => {
   mocks.applyGalleryLikeScore.mockResolvedValue(undefined);
   mocks.rollbackGalleryLikeScores.mockResolvedValue(undefined);
   mocks.scheduleMissingGalleryEnrichment.mockResolvedValue(undefined);
+  mocks.isGalleryHidden.mockResolvedValue(false);
 });
 
 describe("GET /api/me/likes", () => {
@@ -356,6 +362,43 @@ describe("PUT / DELETE /api/me/likes/[galleryId]", () => {
     expect(res.status).toBe(200);
     expect(mocks.applyGalleryLikeScore).toHaveBeenCalledWith(7, 888, undefined);
     expect(mocks.scheduleMissingGalleryEnrichment).toHaveBeenCalledWith(db, 888);
+  });
+
+  it("blocks PUT with 404 before DB write or applyGalleryLikeScore when gallery is hidden, while leaving DELETE idempotent", async () => {
+    const db: DbClient = {
+      query: vi.fn(async (sql: string): Promise<DbRow[]> => {
+        if (/DELETE\s+FROM\s+user_likes/i.test(sql)) {
+          return [{ created_at: "2026-12-05T14:00:00.000Z" }];
+        }
+        if (/COUNT\(\*\)/i.test(sql)) return [{ like_count: 0 }];
+        return [];
+      }),
+    };
+    mocks.getDb.mockReturnValue(db);
+    mocks.isGalleryHidden.mockResolvedValueOnce(true);
+
+    const hiddenPut = await PUT(makeMutateReq("PUT", "447"), {
+      params: Promise.resolve({ galleryId: "447" }),
+    });
+    expect(hiddenPut.status).toBe(404);
+    expect(hiddenPut.headers.get("Cache-Control")).toBe("private, no-store");
+    await expect(hiddenPut.json()).resolves.toEqual({ error: "图集不存在" });
+    expect(mocks.isGalleryHidden).toHaveBeenCalledWith(447, db);
+    expect(db.query).not.toHaveBeenCalled();
+    expect(mocks.applyGalleryLikeScore).not.toHaveBeenCalled();
+    expect(mocks.scheduleMissingGalleryEnrichment).not.toHaveBeenCalled();
+
+    // DELETE remains allowed even for a hidden gallery so Members can clean old likes.
+    mocks.isGalleryHidden.mockResolvedValue(true);
+    const delRes = await DELETE(makeMutateReq("DELETE", "447"), {
+      params: Promise.resolve({ galleryId: "447" }),
+    });
+    expect(delRes.status).toBe(200);
+    await expect(delRes.json()).resolves.toEqual({
+      galleryId: 447,
+      liked: false,
+      likeCount: 0,
+    });
   });
 
   it("deletes like with created_at rollback and returns 503 on Neon failure", async () => {

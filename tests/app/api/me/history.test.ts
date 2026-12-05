@@ -10,6 +10,7 @@ const mocks = vi.hoisted(() => ({
   checkMeInteractRateLimit: vi.fn(),
   scheduleMissingGalleryEnrichment: vi.fn(),
   scheduleMissingGalleriesEnrichment: vi.fn(),
+  isGalleryHidden: vi.fn(),
 }));
 
 vi.mock("@/lib/db", () => ({
@@ -37,6 +38,10 @@ vi.mock("@/lib/account-galleries", async (importOriginal) => {
     scheduleMissingGalleriesEnrichment: mocks.scheduleMissingGalleriesEnrichment,
   };
 });
+
+vi.mock("@/lib/gallery-hidden", () => ({
+  isGalleryHidden: mocks.isGalleryHidden,
+}));
 
 import { DELETE, GET, runtime } from "@/app/api/me/history/route";
 import {
@@ -105,6 +110,7 @@ beforeEach(() => {
     resetMs: 0,
   });
   mocks.scheduleMissingGalleryEnrichment.mockResolvedValue(undefined);
+  mocks.isGalleryHidden.mockResolvedValue(false);
 });
 
 describe("GET /api/me/history", () => {
@@ -523,6 +529,40 @@ describe("POST /api/me/history/[galleryId]", () => {
     });
     expect(queryErr.status).toBe(503);
     errSpy.mockRestore();
+  });
+
+  it("blocks POST with 404 before DB write or enrichment when gallery is hidden, while leaving DELETE idempotent", async () => {
+    const queries: Array<{ sql: string; params: unknown[] }> = [];
+    const db: DbClient = {
+      query: vi.fn(async (sql: string, params: unknown[] = []): Promise<DbRow[]> => {
+        queries.push({ sql, params });
+        return [];
+      }),
+    };
+    mocks.getDb.mockReturnValue(db);
+    mocks.getSession.mockResolvedValue({
+      user: makeMember(),
+      tokenHash: "hash-21",
+      refreshedCookieValue: null,
+    });
+    mocks.isGalleryHidden.mockResolvedValueOnce(true);
+
+    const hiddenPost = await POST_ITEM(makeItemHistoryRequest("POST", "447"), {
+      params: Promise.resolve({ galleryId: "447" }),
+    });
+    expect(hiddenPost.status).toBe(404);
+    expect(hiddenPost.headers.get("Cache-Control")).toBe("private, no-store");
+    await expect(hiddenPost.json()).resolves.toEqual({ error: "图集不存在" });
+    expect(mocks.isGalleryHidden).toHaveBeenCalledWith(447, db);
+    expect(queries).toHaveLength(0);
+    expect(mocks.scheduleMissingGalleryEnrichment).not.toHaveBeenCalled();
+
+    mocks.isGalleryHidden.mockResolvedValue(true);
+    const delRes = await DELETE_ITEM(makeItemHistoryRequest("DELETE", "447"), {
+      params: Promise.resolve({ galleryId: "447" }),
+    });
+    expect(delRes.status).toBe(200);
+    await expect(delRes.json()).resolves.toEqual({ ok: true });
   });
 });
 

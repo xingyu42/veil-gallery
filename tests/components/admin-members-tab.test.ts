@@ -232,6 +232,11 @@ describe("AdminMembersTab & AdminConsole integration", () => {
     expect(src.startsWith('"use client";')).toBe(true);
     expect(src).toContain("@radix-ui/react-switch");
     expect(src).toContain("@radix-ui/react-dialog");
+    expect(src).toContain("AdminStatusPill");
+    expect(src).toContain("@/lib/admin-client");
+    expect(src).not.toMatch(/\bfunction\s+MemberBadge\b/);
+    expect(src).not.toMatch(/\bfunction\s+requestAdminJson\b/);
+    expect(src).not.toMatch(/\bfunction\s+formatDateTime\b/);
     expect(src).not.toMatch(/\bsetInterval\b/);
     expect(src).not.toMatch(
       /Neon|Postgres|Redis|API|源站|数据库|索引|Cookie|已上传图片|接口/

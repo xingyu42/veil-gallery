@@ -3,6 +3,7 @@ import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 import {
   ACCOUNT_UNAVAILABLE_MESSAGE,
+  ADMIN_GALLERY_FILTERS,
   ADMIN_TABS,
   ADMIN_USER_FILTERS,
   INTERACTIONS_BROADCAST_CHANNEL,
@@ -10,12 +11,15 @@ import {
   ME_INTERACTIONS_MAX_IDS,
   ME_TABS,
   UNBOUND_EMAIL_WARNING,
+  normalizeAdminGalleryFilter,
   normalizeAdminTab,
   normalizeAdminUserFilter,
   normalizeMeTab,
   parseMePaging,
   parsePositiveIntId,
   parsePositiveIntIdList,
+  toIsoString,
+  toOptionalIso,
   validateEmail,
   validatePassword,
   validateUsername,
@@ -200,5 +204,40 @@ describe("account-types", () => {
     expect(normalizeAdminUserFilter("  VERIFIED  ")).toBe("verified");
     expect(normalizeAdminUserFilter("unknown")).toBe("all");
     expect(normalizeAdminUserFilter(null)).toBe("all");
+  });
+
+  it("normalizes admin gallery filter values safely to all fallback", () => {
+    expect(ADMIN_GALLERY_FILTERS).toEqual(["all", "hidden", "unenriched"]);
+    expect(normalizeAdminGalleryFilter("all")).toBe("all");
+    expect(normalizeAdminGalleryFilter("hidden")).toBe("hidden");
+    expect(normalizeAdminGalleryFilter("  UNENRICHED  ")).toBe("unenriched");
+    expect(normalizeAdminGalleryFilter(["hidden", "all"])).toBe("hidden");
+    expect(normalizeAdminGalleryFilter("unknown")).toBe("all");
+    expect(normalizeAdminGalleryFilter(null)).toBe("all");
+  });
+
+  it("normalizes database timestamps via toOptionalIso and toIsoString cleanly", () => {
+    const epoch = "1970-01-01T00:00:00.000Z";
+    expect(toOptionalIso(null)).toBeNull();
+    expect(toOptionalIso(undefined)).toBeNull();
+    expect(toOptionalIso("")).toBeNull();
+    expect(toOptionalIso(new Date("2026-10-10T12:00:00.000Z"))).toBe(
+      "2026-10-10T12:00:00.000Z"
+    );
+    expect(toOptionalIso(new Date(Number.NaN))).toBeNull();
+    expect(toOptionalIso("2026-10-10T12:00:00Z")).toBe(
+      "2026-10-10T12:00:00.000Z"
+    );
+    expect(toOptionalIso("unparseable")).toBe("unparseable");
+
+    expect(toIsoString(null)).toBe(epoch);
+    expect(toIsoString(undefined)).toBe(epoch);
+    expect(toIsoString("")).toBe(epoch);
+    expect(toIsoString(new Date("2026-12-06T01:00:00.000Z"))).toBe(
+      "2026-12-06T01:00:00.000Z"
+    );
+    expect(toIsoString("2026-12-06T01:00:00+00:00")).toBe(
+      "2026-12-06T01:00:00.000Z"
+    );
   });
 });

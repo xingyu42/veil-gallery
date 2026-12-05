@@ -17,6 +17,7 @@ vi.mock("@/lib/redis", () => ({
 import {
   getSiteControls,
   isRegistrationPaused,
+  parseSiteControlsValue,
   setRegistrationPaused,
   SITE_CONTROLS_CACHE_KEY,
   SITE_CONTROLS_CACHE_TTL_S,
@@ -28,6 +29,18 @@ beforeEach(() => {
 });
 
 describe("site-controls", () => {
+  it("exports parseSiteControlsValue handling JSON strings, objects, and invalid shapes safely", () => {
+    expect(parseSiteControlsValue({ registrationPaused: true })).toEqual({
+      registrationPaused: true,
+    });
+    expect(parseSiteControlsValue('{"registrationPaused":false}')).toEqual({
+      registrationPaused: false,
+    });
+    expect(parseSiteControlsValue("{invalid")).toBeNull();
+    expect(parseSiteControlsValue({ registrationPaused: "yes" })).toBeNull();
+    expect(parseSiteControlsValue(null)).toBeNull();
+  });
+
   it("returns cached registrationPaused immediately from Redis with zero Neon queries", async () => {
     const db: DbClient = { query: vi.fn() };
     const redis = {

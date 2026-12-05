@@ -65,6 +65,7 @@ describe("Account & Personal Library architectural boundaries", () => {
 
     const clientSafeModules = [
       resolve(ROOT, "src/lib/account-types.ts"),
+      resolve(ROOT, "src/lib/admin-client.ts"),
       resolve(ROOT, "src/lib/interactions-client.ts"),
       resolve(ROOT, "src/lib/me-client.ts"),
     ];
@@ -122,7 +123,10 @@ describe("Account & Personal Library architectural boundaries", () => {
       "src/components/GalleryEngagementBar.tsx",
       "src/components/GalleryViewTracker.tsx",
       "src/components/AdminMembersTab.tsx",
+      "src/components/AdminCatalogTab.tsx",
+      "src/components/AdminStatusPill.tsx",
       "src/lib/account-types.ts",
+      "src/lib/admin-client.ts",
       "src/lib/me-client.ts",
     ];
 

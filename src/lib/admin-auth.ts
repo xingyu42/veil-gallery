@@ -7,7 +7,6 @@ import {
   requireAccountDb,
 } from "./auth-http";
 import {
-  AccountDbUnavailableError,
   SESSION_COOKIE_NAME,
   applySessionCookie,
   getSession,
@@ -51,10 +50,7 @@ export async function requireAdminContext(
   let session;
   try {
     session = await getSession(req);
-  } catch (error) {
-    if (error instanceof AccountDbUnavailableError) {
-      return { ok: false, response: authUnavailableResponse() };
-    }
+  } catch {
     return { ok: false, response: authUnavailableResponse() };
   }
 

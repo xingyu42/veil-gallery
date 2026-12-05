@@ -22,12 +22,13 @@ import {
   useState,
 } from "react";
 import {
-  ACCOUNT_UNAVAILABLE_MESSAGE,
   ADMIN_USER_FILTERS,
   type AdminUserFilter,
   type AdminUserSummary,
   type AdminUsersResponse,
 } from "@/lib/account-types";
+import { formatUtc8DateTime, requestAdminJson } from "@/lib/admin-client";
+import AdminStatusPill from "./AdminStatusPill";
 import { useAuth } from "./AuthProvider";
 
 const MEMBERS_PAGE_SIZE = 24;
@@ -41,71 +42,6 @@ const FILTER_LABELS: Record<AdminUserFilter, string> = {
 export interface AdminMembersTabProps {
   currentAdminId?: number;
   refreshSignal?: number;
-}
-
-function formatDateTime(iso: string): string {
-  const ms = Date.parse(iso);
-  if (!Number.isFinite(ms)) return iso || "—";
-  // Deterministic UTC+8 string prevents SSR/client timezone hydration mismatches.
-  return new Date(ms + 8 * 3_600_000)
-    .toISOString()
-    .slice(0, 19)
-    .replace("T", " ");
-}
-
-async function requestAdminJson<T>(
-  url: string,
-  init: RequestInit = {}
-): Promise<{ ok: true; data: T } | { ok: false; error: string }> {
-  try {
-    const res = await fetch(url, {
-      credentials: "same-origin",
-      cache: "no-store",
-      ...init,
-    });
-    const body = (await res.json().catch(() => null)) as
-      | (T & { error?: string })
-      | null;
-    if (!res.ok) {
-      return {
-        ok: false,
-        error:
-          typeof body?.error === "string" && body.error
-            ? body.error
-            : `请求失败 (${res.status})`,
-      };
-    }
-    return { ok: true, data: (body ?? {}) as T };
-  } catch (error) {
-    if (error instanceof DOMException && error.name === "AbortError") {
-      return { ok: false, error: "" };
-    }
-    return { ok: false, error: ACCOUNT_UNAVAILABLE_MESSAGE };
-  }
-}
-
-function MemberBadge({
-  tone,
-  label,
-}: {
-  tone: "admin" | "normal" | "disabled" | "neutral";
-  label: string;
-}) {
-  const cls =
-    tone === "admin"
-      ? "bg-foreground/15 text-foreground"
-      : tone === "normal"
-        ? "bg-foreground/10 text-foreground"
-        : tone === "disabled"
-          ? "bg-status-danger/15 text-status-danger"
-          : "bg-background text-muted";
-  return (
-    <span
-      className={`inline-flex items-center rounded-full px-2 py-0.5 text-[11px] font-medium ${cls}`}
-    >
-      {label}
-    </span>
-  );
 }
 
 export function BanMemberDialog({
@@ -471,15 +407,17 @@ export function AdminMembersList({
                     <span className="text-sm font-medium text-foreground">
                       {member.username}
                     </span>
-                    <MemberBadge
-                      tone={member.role === "admin" ? "admin" : "neutral"}
+                    <AdminStatusPill
+                      tone={member.role === "admin" ? "ok" : "neutral"}
                       label={member.role === "admin" ? "管理员" : "成员"}
                     />
-                    <MemberBadge
-                      tone={isDisabled ? "disabled" : "normal"}
+                    <AdminStatusPill
+                      tone={isDisabled ? "danger" : "ok"}
                       label={isDisabled ? "已停用" : "正常"}
                     />
-                    {isSelf && <MemberBadge tone="neutral" label="当前账号" />}
+                    {isSelf && (
+                      <AdminStatusPill tone="neutral" label="当前账号" />
+                    )}
                   </div>
 
                   <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-muted">
@@ -489,7 +427,7 @@ export function AdminMembersList({
                         : "未绑定邮箱"}
                     </span>
                     <span className="tabular-nums text-subtle">
-                      注册 {formatDateTime(member.createdAt)}
+                      注册 {formatUtc8DateTime(member.createdAt)}
                     </span>
                     {isDisabled && member.disabledReason && (
                       <span className="text-status-danger">
@@ -902,8 +840,8 @@ export default function AdminMembersTab({
             </label>
           </div>
 
-          <MemberBadge
-            tone={registrationPaused ? "disabled" : "normal"}
+          <AdminStatusPill
+            tone={registrationPaused ? "danger" : "ok"}
             label={
               !regLoaded
                 ? "读取中"

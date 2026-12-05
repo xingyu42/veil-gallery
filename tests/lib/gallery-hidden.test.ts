@@ -132,7 +132,10 @@ describe("gallery-hidden", () => {
 
     expect(queries).toHaveLength(1);
     expect(queries[0]!.sql).toMatch(
-      /INSERT\s+INTO\s+galleries\s*\(\s*id,\s*title,\s*search_title,\s*uploaded_images,\s*cover_image_id,\s*hidden_at\s*\)/i
+      /INSERT\s+INTO\s+galleries\s*\(\s*id,\s*title,\s*search_title,\s*uploaded_images,\s*cover_image_id,\s*updated_at,\s*hidden_at\s*\)/i
+    );
+    expect(queries[0]!.sql).toMatch(
+      /VALUES\s*\(\s*\$1,\s*\$2,\s*'',\s*0,\s*NULL,\s*'1970-01-01T00:00:00\.000Z'::timestamptz,\s*NOW\(\)\s*\)/i
     );
     expect(queries[0]!.sql).toMatch(
       /ON\s+CONFLICT\s*\(\s*id\s*\)\s+DO\s+UPDATE\s+SET\s+hidden_at\s*=\s*COALESCE\(\s*galleries\.hidden_at,\s*NOW\(\)\s*\)/i

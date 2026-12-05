@@ -208,7 +208,8 @@ describe("POST /api/admin/users/[id]/ban", () => {
     expect(cteCall!.sql).toMatch(/UPDATE\s+users/i);
     expect(cteCall!.sql).toMatch(/DELETE\s+FROM\s+user_sessions/i);
     expect(cteCall!.sql).toMatch(/DELETE\s+FROM\s+user_likes/i);
-    expect(cteCall!.params).toEqual([12, "刷赞账号"]);
+    expect(cteCall!.sql).toMatch(/WHERE\s+user_id\s*=\s*\$1\s+AND\s+\$3::boolean/i);
+    expect(cteCall!.params).toEqual([12, "刷赞账号", true]);
 
     expect(mocks.evictSessionCaches).toHaveBeenCalledWith(["tok-1", "tok-2"]);
     expect(mocks.rollbackGalleryLikeScores).toHaveBeenCalledWith(
@@ -271,7 +272,9 @@ describe("POST /api/admin/users/[id]/ban", () => {
 
     const cteCall = queries.find((q) => /WITH\s+banned_user\s+AS/i.test(q.sql));
     expect(cteCall).toBeDefined();
-    expect(cteCall!.sql).not.toMatch(/DELETE\s+FROM\s+user_likes/i);
+    expect(cteCall!.sql).toMatch(/DELETE\s+FROM\s+user_likes/i);
+    expect(cteCall!.sql).toMatch(/WHERE\s+user_id\s*=\s*\$1\s+AND\s+\$3::boolean/i);
+    expect(cteCall!.params).toEqual([15, null, false]);
     expect(mocks.evictSessionCaches).toHaveBeenCalledWith(["tok-15"]);
     expect(mocks.rollbackGalleryLikeScores).not.toHaveBeenCalled();
     expect(mocks.recordAdminAuditLog).toHaveBeenCalledWith(

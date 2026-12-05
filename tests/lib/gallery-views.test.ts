@@ -284,6 +284,64 @@ describe("gallery info storage", () => {
     expect(redis.hgetall).not.toHaveBeenCalled();
     expect(page.items.map((item) => item.id)).toEqual([10088, 10089]);
   });
+
+  it("filters hidden members via smismember when available, advances next_offset, and fails open if smismember throws", async () => {
+    const boardPipeline = {
+      zcard: vi.fn(),
+      zrange: vi.fn(),
+      exec: vi.fn().mockResolvedValue([3, ["10088", "10089", "10090"]]),
+    };
+    const smismember = vi.fn().mockResolvedValue([0, 1, 0]);
+    const hmget = vi.fn().mockResolvedValue({
+      "10088": {
+        title: "Visible 1",
+        cover_id: 501,
+        category: "A",
+        image_count: 12,
+        updated_at: "2026-08-22T00:00:00.000Z",
+      },
+      "10090": {
+        title: "Visible 2",
+        cover_id: 503,
+        category: "C",
+        image_count: 16,
+        updated_at: "2026-08-22T02:00:00.000Z",
+      },
+    });
+    mocks.getRedis.mockReturnValue({
+      pipeline: vi.fn(() => boardPipeline),
+      smismember,
+      hmget,
+    });
+    const { getPopularGalleries } = await import("@/lib/gallery-views");
+
+    const page = await getPopularGalleries({ window: "all", limit: 2, offset: 0 });
+    expect(smismember).toHaveBeenCalledWith("gallery:hidden", [
+      "10088",
+      "10089",
+      "10090",
+    ]);
+    expect(hmget).toHaveBeenCalledWith("gallery:info", "10088", "10090");
+    expect(page.items.map((item) => item.id)).toEqual([10088, 10090]);
+    expect(page.next_offset).toBe(3);
+    expect(page.has_next).toBe(false);
+
+    // If all members are hidden, skips hmget cleanly
+    boardPipeline.exec.mockResolvedValueOnce([2, ["10089", "10091"]]);
+    smismember.mockResolvedValueOnce([1, 1]);
+    hmget.mockClear();
+    const allHiddenPage = await getPopularGalleries({ window: "all", limit: 2 });
+    expect(allHiddenPage.items).toEqual([]);
+    expect(hmget).not.toHaveBeenCalled();
+
+    // Fail-open when smismember throws
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+    boardPipeline.exec.mockResolvedValueOnce([1, ["10088"]]);
+    smismember.mockRejectedValueOnce(new Error("redis err"));
+    const fallbackPage = await getPopularGalleries({ window: "all", limit: 2 });
+    expect(fallbackPage.items.map((item) => item.id)).toEqual([10088]);
+    warnSpy.mockRestore();
+  });
 });
 
 describe("like counts & composite popularity score", () => {

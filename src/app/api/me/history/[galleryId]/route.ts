@@ -11,6 +11,7 @@ import {
   requireMemberContext,
 } from "@/lib/auth-http";
 import { sanitizeDbErrorMessage } from "@/lib/db-error";
+import { isGalleryHidden } from "@/lib/gallery-hidden";
 import { checkMeInteractRateLimit } from "@/lib/rate-limit";
 
 export const runtime = "nodejs";
@@ -52,6 +53,10 @@ export async function POST(
   const dbResult = requireAccountDb();
   if (!dbResult.ok) return dbResult.response;
   const { db } = dbResult;
+
+  if (await isGalleryHidden(galleryId, db)) {
+    return ctx.withRefreshedCookie(authJson({ error: "图集不存在" }, 404));
+  }
 
   try {
     await db.query(

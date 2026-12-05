@@ -1,7 +1,7 @@
 import { NextRequest } from "next/server";
 import {
   type AdminGalleriesResponse,
-  type AdminGalleryFilter,
+  normalizeAdminGalleryFilter,
   parseMePaging,
   parsePositiveIntId,
 } from "@/lib/account-types";
@@ -16,11 +16,6 @@ import { DISPLAYABLE_GALLERY_SQL, escapeLikePattern } from "@/lib/search-sql";
 
 export const runtime = "nodejs";
 
-function normalizeFilter(raw: string | null): AdminGalleryFilter {
-  if (raw === "hidden" || raw === "unenriched") return raw;
-  return "all";
-}
-
 /**
  * Search and filter catalog galleries for Administrators (`all | hidden | unenriched`).
  * Prioritizes exact numeric `id` match when `q` is a positive integer.
@@ -31,7 +26,7 @@ export async function GET(req: NextRequest) {
 
   const sp = req.nextUrl.searchParams;
   const q = sp.get("q")?.trim() ?? "";
-  const filter = normalizeFilter(sp.get("filter")?.trim() ?? null);
+  const filter = normalizeAdminGalleryFilter(sp.get("filter"));
   const { limit, offset } = parseMePaging(sp, 24, 48);
 
   const whereParts: string[] = [];

@@ -10,6 +10,7 @@ const mocks = vi.hoisted(() => ({
   getSession: vi.fn(),
   checkMeInteractRateLimit: vi.fn(),
   scheduleMissingGalleryEnrichment: vi.fn(),
+  isGalleryHidden: vi.fn(),
   recordGalleryView: vi.fn(),
   adjustGalleryPopularityScore: vi.fn(),
   redisIncr: vi.fn(),
@@ -34,6 +35,10 @@ vi.mock("@/lib/rate-limit", () => ({
 
 vi.mock("@/lib/account-galleries", () => ({
   scheduleMissingGalleryEnrichment: mocks.scheduleMissingGalleryEnrichment,
+}));
+
+vi.mock("@/lib/gallery-hidden", () => ({
+  isGalleryHidden: mocks.isGalleryHidden,
 }));
 
 vi.mock("@/lib/gallery-views", () => ({
@@ -91,6 +96,7 @@ beforeEach(() => {
     resetMs: 60_000,
   });
   mocks.scheduleMissingGalleryEnrichment.mockResolvedValue(undefined);
+  mocks.isGalleryHidden.mockResolvedValue(false);
 });
 
 describe("PUT / DELETE /api/me/bookmarks/[galleryId]", () => {
@@ -208,6 +214,43 @@ describe("PUT / DELETE /api/me/bookmarks/[galleryId]", () => {
     );
     expect(routeSrc).not.toContain("gallery-views");
     expect(routeSrc).not.toContain("gallery:pv");
+  });
+
+  it("blocks PUT with 404 before DB write or enrichment when gallery is hidden, while leaving DELETE idempotent", async () => {
+    const queries: Array<{ sql: string; params: unknown[] }> = [];
+    const db: DbClient = {
+      query: vi.fn(async (sql: string, params: unknown[] = []) => {
+        queries.push({ sql, params });
+        return [];
+      }),
+    };
+    mocks.getDb.mockReturnValue(db);
+    mocks.getSession.mockResolvedValue({
+      user: MEMBER_USER,
+      tokenHash: "hash-21",
+      refreshedCookieValue: null,
+    });
+    mocks.isGalleryHidden.mockResolvedValueOnce(true);
+
+    const hiddenPut = await PUT(makeRequest("PUT", "447"), {
+      params: Promise.resolve({ galleryId: "447" }),
+    });
+    expect(hiddenPut.status).toBe(404);
+    expect(hiddenPut.headers.get("Cache-Control")).toBe("private, no-store");
+    await expect(hiddenPut.json()).resolves.toEqual({ error: "图集不存在" });
+    expect(mocks.isGalleryHidden).toHaveBeenCalledWith(447, db);
+    expect(queries).toHaveLength(0);
+    expect(mocks.scheduleMissingGalleryEnrichment).not.toHaveBeenCalled();
+
+    mocks.isGalleryHidden.mockResolvedValue(true);
+    const delRes = await DELETE(makeRequest("DELETE", "447"), {
+      params: Promise.resolve({ galleryId: "447" }),
+    });
+    expect(delRes.status).toBe(200);
+    await expect(delRes.json()).resolves.toEqual({
+      galleryId: 447,
+      bookmarked: false,
+    });
   });
 
   it("idempotently deletes bookmarks and never touches gallery-views", async () => {

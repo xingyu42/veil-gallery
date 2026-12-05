@@ -1,4 +1,8 @@
-import type { AdminGallerySummary } from "./account-types";
+import {
+  type AdminGallerySummary,
+  toIsoString,
+  toOptionalIso,
+} from "./account-types";
 import type { DbRow } from "./db";
 
 export const ADMIN_GALLERY_SELECT_COLUMNS = `
@@ -13,16 +17,6 @@ export const ADMIN_GALLERY_SELECT_COLUMNS = `
   g.updated_at,
   COALESCE((SELECT COUNT(*)::int FROM user_likes ul WHERE ul.gallery_id = g.id), 0) AS like_count
 `;
-
-function toOptionalIso(value: unknown): string | null {
-  if (value === null || value === undefined || value === "") return null;
-  if (value instanceof Date) return value.toISOString();
-  if (typeof value === "string") {
-    const ms = Date.parse(value);
-    return Number.isFinite(ms) ? new Date(ms).toISOString() : value;
-  }
-  return null;
-}
 
 /**
  * Map a `galleries` row (with `like_count`) to a serialized `AdminGallerySummary`.
@@ -45,6 +39,6 @@ export function mapAdminGalleryRow(row: DbRow): AdminGallerySummary {
     likeCount: Math.max(0, Number(row.like_count ?? 0) || 0),
     hiddenAt: toOptionalIso(row.hidden_at),
     enrichedAt: toOptionalIso(row.enriched_at),
-    updatedAt: toOptionalIso(row.updated_at) ?? new Date(0).toISOString(),
+    updatedAt: toIsoString(row.updated_at),
   };
 }

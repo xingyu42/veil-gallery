@@ -31,9 +31,11 @@ import {
   normalizeAdminTab,
   validatePassword,
 } from "@/lib/account-types";
+import { formatUtc8DateTime, requestAdminJson } from "@/lib/admin-client";
 import { changeMePassword } from "@/lib/me-client";
 import AdminCatalogTab from "./AdminCatalogTab";
 import AdminMembersTab from "./AdminMembersTab";
+import AdminStatusPill from "./AdminStatusPill";
 import { useAuth } from "./AuthProvider";
 import PasswordInput from "./PasswordInput";
 
@@ -52,72 +54,6 @@ const TAB_LABELS: Record<AdminTab, string> = {
   catalog: "内容与榜单",
   audit: "操作日志",
 };
-
-function formatDateTime(iso: string): string {
-  const ms = Date.parse(iso);
-  if (!Number.isFinite(ms)) return iso || "—";
-  // Deterministic UTC+8 string prevents SSR/client timezone hydration mismatches.
-  return new Date(ms + 8 * 3_600_000)
-    .toISOString()
-    .slice(0, 19)
-    .replace("T", " ");
-}
-
-async function fetchAdminJson<T>(
-  url: string,
-  signal?: AbortSignal
-): Promise<{ ok: true; data: T } | { ok: false; error: string }> {
-  try {
-    const res = await fetch(url, {
-      method: "GET",
-      credentials: "same-origin",
-      cache: "no-store",
-      ...(signal ? { signal } : {}),
-    });
-    const body = (await res.json().catch(() => null)) as
-      | (T & { error?: string })
-      | null;
-    if (!res.ok) {
-      return {
-        ok: false,
-        error:
-          typeof body?.error === "string" && body.error
-            ? body.error
-            : `请求失败 (${res.status})`,
-      };
-    }
-    return { ok: true, data: (body ?? {}) as T };
-  } catch (error) {
-    if (error instanceof DOMException && error.name === "AbortError") {
-      return { ok: false, error: "" };
-    }
-    return { ok: false, error: "网络请求失败，请稍后重试" };
-  }
-}
-
-function StatusPill({
-  tone,
-  label,
-}: {
-  tone: "ok" | "warning" | "danger" | "neutral";
-  label: string;
-}) {
-  const cls =
-    tone === "ok"
-      ? "bg-foreground/10 text-foreground"
-      : tone === "warning"
-        ? "bg-status-warning/15 text-status-warning"
-        : tone === "danger"
-          ? "bg-status-danger/15 text-status-danger"
-          : "bg-background text-muted";
-  return (
-    <span
-      className={`inline-flex items-center rounded-full px-2.5 py-0.5 text-[11px] font-medium ${cls}`}
-    >
-      {label}
-    </span>
-  );
-}
 
 function MetricCard({
   label,
@@ -202,7 +138,7 @@ export function AdminOverviewSection({
                 服务健康与运行状态
               </h2>
               <span className="text-xs tabular-nums text-subtle">
-                最近检查：{formatDateTime(overview.checkedAt)}
+                最近检查：{formatUtc8DateTime(overview.checkedAt)}
               </span>
             </div>
 
@@ -217,7 +153,7 @@ export function AdminOverviewSection({
                     />
                     <span>Neon Postgres</span>
                   </div>
-                  <StatusPill
+                  <AdminStatusPill
                     tone={
                       overview.services.db.ok
                         ? "ok"
@@ -256,7 +192,7 @@ export function AdminOverviewSection({
                     />
                     <span>Upstash Redis</span>
                   </div>
-                  <StatusPill
+                  <AdminStatusPill
                     tone={
                       overview.services.redis.ok
                         ? "ok"
@@ -295,7 +231,7 @@ export function AdminOverviewSection({
                     />
                     <span>Resend 邮件</span>
                   </div>
-                  <StatusPill
+                  <AdminStatusPill
                     tone={overview.services.emailEnabled ? "ok" : "neutral"}
                     label={
                       overview.services.emailEnabled ? "已启用" : "未启用"
@@ -319,7 +255,7 @@ export function AdminOverviewSection({
                     />
                     <span>开放注册</span>
                   </div>
-                  <StatusPill
+                  <AdminStatusPill
                     tone={
                       overview.services.registrationPaused ? "warning" : "ok"
                     }
@@ -420,7 +356,7 @@ export function AdminOverviewSection({
                           {item.key}
                         </td>
                         <td className="px-4 py-2.5 tabular-nums text-muted">
-                          {formatDateTime(item.updatedAt)}
+                          {formatUtc8DateTime(item.updatedAt)}
                         </td>
                         <td className="px-4 py-2.5 font-mono text-[11px] tabular-nums text-muted">
                           {formatSyncSummary(item.summary)}
@@ -541,7 +477,7 @@ export function AdminAuditSection({
                   className="border-b border-border/60 last:border-b-0"
                 >
                   <td className="whitespace-nowrap px-4 py-2.5 tabular-nums text-muted">
-                    {formatDateTime(log.createdAt)}
+                    {formatUtc8DateTime(log.createdAt)}
                   </td>
                   <td className="whitespace-nowrap px-4 py-2.5 font-medium text-foreground">
                     {log.actorUsername}
@@ -625,9 +561,9 @@ export default function AdminConsole({
     setOverviewLoading(true);
     setOverviewError(null);
 
-    const res = await fetchAdminJson<AdminOverviewResponse>(
+    const res = await requestAdminJson<AdminOverviewResponse>(
       "/api/admin/overview",
-      controller.signal
+      { method: "GET", signal: controller.signal }
     );
     if (controller.signal.aborted) return;
 
@@ -647,9 +583,9 @@ export default function AdminConsole({
     setAuditLoading(true);
     setAuditError(null);
 
-    const res = await fetchAdminJson<AdminAuditLogsResponse>(
+    const res = await requestAdminJson<AdminAuditLogsResponse>(
       `/api/admin/audit-logs?limit=${AUDIT_PAGE_SIZE}&offset=${offset}`,
-      controller.signal
+      { method: "GET", signal: controller.signal }
     );
     if (controller.signal.aborted) return;
 

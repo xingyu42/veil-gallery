@@ -3,6 +3,7 @@ import {
   ACCOUNT_UNAVAILABLE_MESSAGE,
   type AuthUser,
   type UserRole,
+  toIsoString,
 } from "./account-types";
 import {
   formatEmailMasked,
@@ -54,20 +55,6 @@ interface CachedSessionPayload {
 
 function sessionCacheKey(tokenHash: string): string {
   return `${SESSION_CACHE_PREFIX}${tokenHash}`;
-}
-
-function toIsoString(value: unknown): string {
-  if (value instanceof Date) {
-    return value.toISOString();
-  }
-  if (typeof value === "string") {
-    const parsed = Date.parse(value);
-    if (Number.isFinite(parsed)) {
-      return new Date(parsed).toISOString();
-    }
-    return value;
-  }
-  return new Date(0).toISOString();
 }
 
 /**

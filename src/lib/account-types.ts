@@ -68,6 +68,17 @@ export const ME_TABS: readonly MeTab[] = [
 
 const ME_TAB_SET = new Set<string>(ME_TABS);
 
+function normalizeEnumParam<T extends string>(
+  raw: string | string[] | null | undefined,
+  allowed: ReadonlySet<string>,
+  fallback: T
+): T {
+  const first = Array.isArray(raw) ? raw[0] : raw;
+  if (typeof first !== "string") return fallback;
+  const normalized = first.trim().toLowerCase();
+  return allowed.has(normalized) ? (normalized as T) : fallback;
+}
+
 /**
  * Normalize an arbitrary `?tab=` query value to one of the four `/me` tabs,
  * defaulting safely to `"bookmarks"`.
@@ -75,10 +86,7 @@ const ME_TAB_SET = new Set<string>(ME_TABS);
 export function normalizeMeTab(
   raw: string | string[] | null | undefined
 ): MeTab {
-  const first = Array.isArray(raw) ? raw[0] : raw;
-  if (typeof first !== "string") return "bookmarks";
-  const normalized = first.trim().toLowerCase();
-  return ME_TAB_SET.has(normalized) ? (normalized as MeTab) : "bookmarks";
+  return normalizeEnumParam(raw, ME_TAB_SET, "bookmarks");
 }
 
 export type AdminTab = "overview" | "members" | "catalog" | "audit";
@@ -99,10 +107,7 @@ const ADMIN_TAB_SET = new Set<string>(ADMIN_TABS);
 export function normalizeAdminTab(
   raw: string | string[] | null | undefined
 ): AdminTab {
-  const first = Array.isArray(raw) ? raw[0] : raw;
-  if (typeof first !== "string") return "overview";
-  const normalized = first.trim().toLowerCase();
-  return ADMIN_TAB_SET.has(normalized) ? (normalized as AdminTab) : "overview";
+  return normalizeEnumParam(raw, ADMIN_TAB_SET, "overview");
 }
 
 export interface AdminServiceProbe {
@@ -179,12 +184,7 @@ const ADMIN_USER_FILTER_SET = new Set<string>(ADMIN_USER_FILTERS);
 export function normalizeAdminUserFilter(
   raw: string | string[] | null | undefined
 ): AdminUserFilter {
-  const first = Array.isArray(raw) ? raw[0] : raw;
-  if (typeof first !== "string") return "all";
-  const normalized = first.trim().toLowerCase();
-  return ADMIN_USER_FILTER_SET.has(normalized)
-    ? (normalized as AdminUserFilter)
-    : "all";
+  return normalizeEnumParam(raw, ADMIN_USER_FILTER_SET, "all");
 }
 
 export interface AdminUserSummary {
@@ -211,6 +211,24 @@ export interface AdminUsersResponse {
 }
 
 export type AdminGalleryFilter = "all" | "hidden" | "unenriched";
+
+export const ADMIN_GALLERY_FILTERS: readonly AdminGalleryFilter[] = [
+  "all",
+  "hidden",
+  "unenriched",
+] as const;
+
+const ADMIN_GALLERY_FILTER_SET = new Set<string>(ADMIN_GALLERY_FILTERS);
+
+/**
+ * Normalize an arbitrary `?filter=` query value for `/api/admin/galleries`,
+ * defaulting safely to `"all"`.
+ */
+export function normalizeAdminGalleryFilter(
+  raw: string | string[] | null | undefined
+): AdminGalleryFilter {
+  return normalizeEnumParam(raw, ADMIN_GALLERY_FILTER_SET, "all");
+}
 
 export interface AdminGallerySummary {
   id: number;
@@ -503,4 +521,28 @@ export function parseMePaging(
   const offset = Number.isFinite(parsedOffset) ? Math.max(0, parsedOffset) : 0;
 
   return { limit, offset };
+}
+
+/**
+ * Normalize a timestamp (`Date | string | null | undefined`) into an ISO-8601 string,
+ * returning `null` when absent, empty, or non-date.
+ */
+export function toOptionalIso(value: unknown): string | null {
+  if (value === null || value === undefined || value === "") return null;
+  if (value instanceof Date) {
+    return Number.isFinite(value.getTime()) ? value.toISOString() : null;
+  }
+  if (typeof value === "string") {
+    const ms = Date.parse(value);
+    return Number.isFinite(ms) ? new Date(ms).toISOString() : value;
+  }
+  return null;
+}
+
+/**
+ * Normalize a timestamp into an ISO-8601 string, falling back to Unix epoch
+ * (`1970-01-01T00:00:00.000Z`) when missing.
+ */
+export function toIsoString(value: unknown): string {
+  return toOptionalIso(value) ?? new Date(0).toISOString();
 }

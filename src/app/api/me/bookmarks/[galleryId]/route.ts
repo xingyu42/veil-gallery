@@ -15,6 +15,7 @@ import {
 } from "@/lib/auth-http";
 import type { DbClient } from "@/lib/db";
 import { sanitizeDbErrorMessage } from "@/lib/db-error";
+import { isGalleryHidden } from "@/lib/gallery-hidden";
 import { checkMeInteractRateLimit } from "@/lib/rate-limit";
 
 export const runtime = "nodejs";
@@ -79,6 +80,10 @@ export async function PUT(
   const { db, galleryId, user, withRefreshedCookie } = resolved;
 
   try {
+    if (await isGalleryHidden(galleryId, db)) {
+      return withRefreshedCookie(authJson({ error: "图集不存在" }, 404));
+    }
+
     await db.query(
       `INSERT INTO user_bookmarks (user_id, gallery_id)
        VALUES ($1, $2)
