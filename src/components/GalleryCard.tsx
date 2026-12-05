@@ -4,7 +4,7 @@ import Link from "next/link";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Bookmark } from "lucide-react";
 import RemoteImage from "./RemoteImage";
-import { imageUrl } from "@/lib/api";
+import { imageUrl } from "@/lib/image-url";
 import { parseGalleryTitle } from "@/lib/gallery-title";
 import { useSavedGalleries } from "@/lib/saved-galleries";
 import type { GalleryImagePage, GalleryListItem } from "@/lib/types";
@@ -15,12 +15,29 @@ const MIN_CARD_RATIO = 0.52;
 const MAX_CARD_RATIO = 1.85;
 const FALLBACK_CARD_RATIO = 0.75;
 
-/** Module-level frame cache so revisiting or re-hovering costs zero extra API calls. */
+const MAX_PREVIEW_CACHE_ENTRIES = 120;
+const MAX_PRELOADED_URLS = 400;
+
+/** Bounded module-level frame cache so revisiting or re-hovering costs zero extra API calls. */
 const previewFrameCache = new Map<number, number[]>();
 const preloadedUrls = new Set<string>();
 
+function setBoundedPreviewCache(id: number, frames: number[]): void {
+  if (previewFrameCache.has(id)) {
+    previewFrameCache.delete(id);
+  } else if (previewFrameCache.size >= MAX_PREVIEW_CACHE_ENTRIES) {
+    const oldest = previewFrameCache.keys().next().value;
+    if (oldest !== undefined) previewFrameCache.delete(oldest);
+  }
+  previewFrameCache.set(id, frames);
+}
+
 function preloadImageUrl(url: string): void {
   if (typeof window === "undefined" || preloadedUrls.has(url)) return;
+  if (preloadedUrls.size >= MAX_PRELOADED_URLS) {
+    const oldest = preloadedUrls.values().next().value;
+    if (oldest !== undefined) preloadedUrls.delete(oldest);
+  }
   preloadedUrls.add(url);
   const img = new window.Image();
   img.referrerPolicy = "no-referrer";
@@ -87,6 +104,7 @@ export default function GalleryCard({
   const [coverFailed, setCoverFailed] = useState(false);
   const hoverTimerRef = useRef<number | null>(null);
   const fetchingRef = useRef(false);
+  const cardRectRef = useRef<{ left: number; width: number } | null>(null);
 
   useEffect(() => {
     setCoverFailed(false);
@@ -151,7 +169,7 @@ export default function GalleryCard({
       }
       const bounded = merged.slice(0, PREVIEW_LIMIT);
       if (bounded.length > 0) {
-        previewFrameCache.set(gallery.id, bounded);
+        setBoundedPreviewCache(gallery.id, bounded);
         setFrames(bounded);
         for (const id of bounded) {
           preloadImageUrl(imageUrl(id));
@@ -166,6 +184,8 @@ export default function GalleryCard({
 
   const handlePointerEnter = (e: React.PointerEvent<HTMLElement>) => {
     if (e.pointerType !== "mouse" || coverFailed) return;
+    const rect = e.currentTarget.getBoundingClientRect();
+    cardRectRef.current = { left: rect.left, width: rect.width };
     setHovering(true);
     if (hoverTimerRef.current !== null) {
       window.clearTimeout(hoverTimerRef.current);
@@ -176,6 +196,7 @@ export default function GalleryCard({
   };
 
   const handlePointerLeave = () => {
+    cardRectRef.current = null;
     setHovering(false);
     setActiveFrameIdx(0);
     if (hoverTimerRef.current !== null) {
@@ -186,7 +207,7 @@ export default function GalleryCard({
 
   const handlePointerMove = (e: React.PointerEvent<HTMLElement>) => {
     if (e.pointerType !== "mouse" || coverFailed || frames.length <= 1) return;
-    const rect = e.currentTarget.getBoundingClientRect();
+    const rect = cardRectRef.current ?? e.currentTarget.getBoundingClientRect();
     if (rect.width <= 0) return;
     const progress = Math.min(
       0.999,
@@ -298,9 +319,10 @@ export default function GalleryCard({
           prefetch={false}
           className="min-w-0 flex-1 focus-visible:outline-none after:absolute after:inset-0 after:z-[1] after:rounded-xl focus-visible:after:outline-2 focus-visible:after:outline-foreground focus-visible:after:outline-offset-2"
         >
-          <h3 className="truncate text-[13px] leading-snug text-foreground/90 transition-colors duration-150 group-hover:text-foreground">
+          <h2 className="truncate text-[13px] leading-snug text-foreground/90 transition-colors duration-150 group-hover:text-foreground">
             {parsed.primaryTitle}
-          </h3>
+          </h2>
+          <span className="sr-only">（在新标签页打开）</span>
         </Link>
         <div className="flex shrink-0 items-center gap-1">
           <span className="text-[11px] tabular-nums text-subtle">
@@ -312,7 +334,7 @@ export default function GalleryCard({
             aria-label={saved ? `取消收藏 ${parsed.primaryTitle}` : `收藏 ${parsed.primaryTitle}`}
             aria-pressed={saved}
             title={saved ? "取消收藏" : "收藏图集"}
-            className="relative z-20 -my-1 -mr-1.5 flex h-8 w-8 items-center justify-center rounded-full text-subtle transition-colors duration-150 ease-[var(--ease-out)] hover:text-foreground active:scale-95 md:hidden [@media(hover:none)]:flex"
+            className="relative z-20 -my-1.5 -mr-1.5 flex h-9 w-9 items-center justify-center rounded-full text-subtle transition-colors duration-150 ease-[var(--ease-out)] hover:text-foreground active:scale-95 md:hidden [@media(hover:none)]:flex"
           >
             <Bookmark
               className={`h-3.5 w-3.5 ${saved ? "fill-saved text-saved" : "text-muted"}`}

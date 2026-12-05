@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
-import { type FormEvent, useState } from "react";
+import { type FormEvent, useEffect, useState } from "react";
 import { Bookmark, Moon, Search, Sun } from "lucide-react";
 import { useTheme } from "./ThemeProvider";
 import { useSavedGalleries } from "@/lib/saved-galleries";
@@ -19,6 +19,28 @@ export default function Header() {
   const pathname = usePathname();
   const [query, setQuery] = useState("");
   const { count } = useSavedGalleries();
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const syncFromUrl = () => {
+      if (window.location.pathname === "/search") {
+        setQuery(new URLSearchParams(window.location.search).get("q") ?? "");
+      } else {
+        setQuery("");
+      }
+    };
+    const onQuerySync = (event: Event) => {
+      const detail = (event as CustomEvent<{ q?: string }>).detail;
+      setQuery(detail?.q ?? "");
+    };
+    syncFromUrl();
+    window.addEventListener("popstate", syncFromUrl);
+    window.addEventListener("veil:search-query-sync", onQuerySync);
+    return () => {
+      window.removeEventListener("popstate", syncFromUrl);
+      window.removeEventListener("veil:search-query-sync", onQuerySync);
+    };
+  }, [pathname]);
 
   const handleSearchSubmit = (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault();
@@ -38,17 +60,17 @@ export default function Header() {
 
   return (
     <header className="sticky top-0 z-50 border-b border-border bg-header backdrop-blur-xl">
-      <div className="mx-auto flex h-14 max-w-[1800px] items-center gap-3 px-3 sm:gap-5 sm:px-6">
+      <div className="mx-auto flex min-h-14 max-w-[1800px] flex-wrap items-center gap-x-3 gap-y-1.5 px-3 py-2 sm:flex-nowrap sm:gap-5 sm:px-6 sm:py-0">
         <Link
           href="/"
-          className="shrink-0 text-base font-semibold tracking-tight text-foreground transition-opacity duration-150 ease-[var(--ease-out)] hover:opacity-80"
+          className="shrink-0 py-1 text-base font-semibold tracking-tight text-foreground transition-opacity duration-150 ease-[var(--ease-out)] hover:opacity-80"
         >
           Veil
         </Link>
 
         <nav
           aria-label="主导航"
-          className="flex shrink-0 items-center gap-3.5 text-sm sm:gap-5"
+          className="flex shrink-0 flex-wrap items-center gap-x-3.5 gap-y-1 text-sm sm:flex-nowrap sm:gap-5"
         >
           {NAV_ITEMS.map((item) => {
             const active =
@@ -60,7 +82,7 @@ export default function Header() {
                 key={item.href}
                 href={item.href}
                 aria-current={active ? "page" : undefined}
-                className={`py-1 transition-colors duration-150 ease-[var(--ease-out)] ${
+                className={`py-2 transition-colors duration-150 ease-[var(--ease-out)] sm:py-1 ${
                   active
                     ? "font-medium text-foreground"
                     : "text-muted hover:text-foreground"
@@ -94,12 +116,12 @@ export default function Header() {
           </div>
         </form>
 
-        <div className="ml-auto flex shrink-0 items-center gap-1.5 sm:gap-2">
+        <div className="ml-auto flex shrink-0 items-center gap-1 sm:gap-2">
           <Link
             href="/search"
             aria-label="搜索"
             title="搜索"
-            className="flex h-8 w-8 items-center justify-center rounded-full text-muted transition-colors duration-150 ease-[var(--ease-out)] hover:bg-surface hover:text-foreground md:hidden"
+            className="flex h-10 w-10 items-center justify-center rounded-full text-muted transition-colors duration-150 ease-[var(--ease-out)] hover:bg-surface hover:text-foreground sm:h-8 sm:w-8 md:hidden"
           >
             <Search className="h-4 w-4" strokeWidth={1.75} />
           </Link>
@@ -108,7 +130,7 @@ export default function Header() {
             href="/?tab=saved"
             aria-label={count > 0 ? `已收藏 ${count} 套` : "已收藏"}
             title="已收藏"
-            className="inline-flex h-8 items-center gap-1.5 rounded-full px-2.5 text-xs text-muted transition-colors duration-150 ease-[var(--ease-out)] hover:bg-surface hover:text-foreground active:scale-95"
+            className="inline-flex h-10 items-center gap-1.5 rounded-full px-3 text-xs text-muted transition-colors duration-150 ease-[var(--ease-out)] hover:bg-surface hover:text-foreground active:scale-95 sm:h-8 sm:px-2.5"
           >
             <Bookmark
               className={`h-3.5 w-3.5 ${count > 0 ? "fill-saved text-saved" : ""}`}
@@ -124,7 +146,7 @@ export default function Header() {
           <button
             type="button"
             onClick={toggle}
-            className="flex h-8 w-8 items-center justify-center rounded-full text-muted transition-colors duration-150 ease-[var(--ease-out)] hover:bg-surface hover:text-foreground active:scale-95"
+            className="flex h-10 w-10 items-center justify-center rounded-full text-muted transition-colors duration-150 ease-[var(--ease-out)] hover:bg-surface hover:text-foreground active:scale-95 sm:h-8 sm:w-8"
             aria-label="切换明暗主题"
             title="切换明暗主题"
           >

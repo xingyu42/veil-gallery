@@ -160,8 +160,12 @@ export default function SearchClient({
     ) => {
       if (typeof window === "undefined") return;
       const nextUrl = buildSearchPageUrl(qVal, categoryVal, tagsVal, sortVal);
-      if (window.location.pathname + window.location.search === nextUrl) return;
-      window.history.replaceState(null, "", nextUrl);
+      if (window.location.pathname + window.location.search !== nextUrl) {
+        window.history.replaceState(null, "", nextUrl);
+      }
+      window.dispatchEvent(
+        new CustomEvent("veil:search-query-sync", { detail: { q: qVal.trim() } })
+      );
     },
     []
   );
@@ -480,7 +484,7 @@ export default function SearchClient({
 
   useEffect(() => {
     const el = sentinelRef.current;
-    if (!el) return;
+    if (!el || !hasMore || error || loadMoreError) return;
     const observer = new IntersectionObserver(
       (entries) => {
         if (entries[0]?.isIntersecting) void loadMore();
@@ -489,25 +493,7 @@ export default function SearchClient({
     );
     observer.observe(el);
     return () => observer.disconnect();
-  }, [loadMore]);
-
-  useEffect(() => {
-    let ticking = false;
-    const onScroll = () => {
-      if (ticking) return;
-      ticking = true;
-      requestAnimationFrame(() => {
-        ticking = false;
-        const el = sentinelRef.current;
-        if (!el || loadingMoreRef.current || !hasMore) return;
-        if (el.getBoundingClientRect().top <= window.innerHeight + 800) {
-          void loadMore();
-        }
-      });
-    };
-    window.addEventListener("scroll", onScroll, { passive: true });
-    return () => window.removeEventListener("scroll", onScroll);
-  }, [loadMore, hasMore]);
+  }, [error, hasMore, items.length, loadMore, loadMoreError]);
 
   const handleSubmit = (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault();
@@ -649,14 +635,14 @@ export default function SearchClient({
             onChange={(e) => setQuery(e.target.value)}
             placeholder="搜索模特、厂牌、期号或关键词..."
             aria-label="搜索图集关键词"
-            className="h-10 w-full rounded-full bg-surface pl-10 pr-20 text-sm text-foreground placeholder:text-subtle transition-colors duration-150 ease-[var(--ease-out)] hover:bg-surface-hover focus:bg-surface-hover"
+            className="h-10 w-full rounded-full bg-surface pl-10 pr-24 text-sm text-foreground placeholder:text-subtle transition-colors duration-150 ease-[var(--ease-out)] hover:bg-surface-hover focus:bg-surface-hover"
           />
           {query && (
             <button
               type="button"
               onClick={handleClear}
               aria-label="清空搜索"
-              className="absolute right-10 top-1/2 -translate-y-1/2 rounded-full px-2 py-1 text-xs text-muted transition-colors duration-150 ease-[var(--ease-out)] hover:text-foreground"
+              className="absolute right-10 top-1/2 -translate-y-1/2 rounded-full px-2.5 py-1.5 text-xs text-muted transition-colors duration-150 ease-[var(--ease-out)] hover:text-foreground"
             >
               清空
             </button>
@@ -664,7 +650,7 @@ export default function SearchClient({
           <button
             type="submit"
             aria-label="搜索"
-            className="absolute right-1.5 top-1/2 flex h-7 w-7 -translate-y-1/2 items-center justify-center rounded-full text-muted transition-colors duration-150 ease-[var(--ease-out)] hover:bg-surface-hover hover:text-foreground"
+            className="absolute right-1.5 top-1/2 flex h-8 w-8 -translate-y-1/2 items-center justify-center rounded-full text-muted transition-colors duration-150 ease-[var(--ease-out)] hover:bg-surface-hover hover:text-foreground"
           >
             <Search className="h-3.5 w-3.5" strokeWidth={1.75} aria-hidden="true" />
           </button>
@@ -735,14 +721,14 @@ export default function SearchClient({
               onKeyDown={handleTagInputKeyDown}
               placeholder="+ 添加标签"
               aria-label="添加标签筛选"
-              className="h-8 w-32 rounded-full bg-surface pl-3 pr-7 text-xs text-foreground placeholder:text-subtle transition-[width,background-color] duration-150 ease-[var(--ease-out)] hover:bg-surface-hover focus:w-44 focus:bg-surface-hover"
+              className="h-9 w-36 rounded-full bg-surface pl-3 pr-9 text-xs text-foreground placeholder:text-subtle transition-colors duration-150 ease-[var(--ease-out)] hover:bg-surface-hover focus:bg-surface-hover"
             />
             {tagInput.trim() && (
               <button
                 type="button"
                 onClick={() => handleAddTag(tagInput)}
                 aria-label="确认添加标签"
-                className="absolute right-1.5 top-1/2 flex h-5 w-5 -translate-y-1/2 items-center justify-center rounded-full text-foreground transition-colors duration-150 hover:bg-surface-hover"
+                className="absolute right-1 top-1/2 flex h-7 w-7 -translate-y-1/2 items-center justify-center rounded-full text-foreground transition-colors duration-150 hover:bg-surface-hover"
               >
                 <Plus className="h-3.5 w-3.5" strokeWidth={1.75} aria-hidden="true" />
               </button>
@@ -788,7 +774,10 @@ export default function SearchClient({
       )}
 
       {error && (
-        <div className="mb-6 rounded-xl border border-status-warning/30 bg-status-warning/10 px-4 py-4 text-center text-sm text-status-warning">
+        <div
+          role="alert"
+          className="mb-6 rounded-xl border border-status-warning/30 bg-status-warning/10 px-4 py-4 text-center text-sm text-status-warning"
+        >
           <p>{error}</p>
           <button
             type="button"
@@ -862,12 +851,22 @@ export default function SearchClient({
         className="flex min-h-20 items-center justify-center py-6"
       >
         {(loading || loadingMore) && (
-          <div className="h-6 w-6 animate-spin rounded-full border-2 border-foreground/20 border-t-foreground" />
+          <div
+            role="status"
+            aria-live="polite"
+            className="flex items-center gap-2.5 text-xs text-subtle"
+          >
+            <div className="h-5 w-5 animate-spin rounded-full border-2 border-foreground/20 border-t-foreground" />
+            <span>加载中…</span>
+          </div>
         )}
       </div>
 
       {!error && loadMoreError && items.length > 0 && (
-        <div className="mb-6 rounded-xl border border-status-warning/30 bg-status-warning/10 px-4 py-3 text-center text-sm text-status-warning">
+        <div
+          role="alert"
+          className="mb-6 rounded-xl border border-status-warning/30 bg-status-warning/10 px-4 py-3 text-center text-sm text-status-warning"
+        >
           <p>{loadMoreError}</p>
           <button
             type="button"

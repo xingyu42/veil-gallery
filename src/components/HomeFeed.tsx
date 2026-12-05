@@ -33,7 +33,11 @@ interface Props {
 function MasonryLoadingSkeleton() {
   const heights = [320, 240, 360, 280, 300, 260, 340, 290, 310, 250];
   return (
-    <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3 sm:gap-3.5 lg:grid-cols-4 lg:gap-4 xl:grid-cols-5">
+    <div
+      role="status"
+      aria-label="正在加载图集"
+      className="grid grid-cols-2 gap-2.5 sm:grid-cols-3 sm:gap-3.5 lg:grid-cols-4 lg:gap-4 xl:grid-cols-5"
+    >
       {heights.map((h, idx) => (
         <div
           key={idx}
@@ -247,19 +251,18 @@ export default function HomeFeed({
 
   return (
     <div className="mx-auto max-w-[1800px] px-3 pb-10 pt-3 sm:px-6 sm:pt-4">
-      <div className="mb-4 flex items-center justify-between gap-4 border-b border-border/70 pb-2.5">
+      <h1 className="sr-only">发现写真图集</h1>
+      <div className="mb-4 flex items-center justify-between gap-4 border-b border-border/70 pb-1">
         <div className="flex min-w-0 flex-1 items-center gap-4 sm:gap-5">
-          <div
-            role="tablist"
+          <nav
             aria-label="浏览频道"
             className="flex min-w-0 items-center gap-4 overflow-x-auto whitespace-nowrap text-[13px] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden sm:gap-5"
           >
             <button
               type="button"
-              role="tab"
-              aria-selected={activeTab === "feed" && activeCategory === null}
+              aria-pressed={activeTab === "feed" && activeCategory === null}
               onClick={selectLatest}
-              className={`relative pb-1 transition-colors duration-150 ease-[var(--ease-out)] ${
+              className={`relative py-2 transition-colors duration-150 ease-[var(--ease-out)] ${
                 activeTab === "feed" && activeCategory === null
                   ? "font-medium text-foreground after:absolute after:inset-x-0 after:bottom-0 after:h-[1.5px] after:bg-foreground"
                   : "text-muted hover:text-foreground"
@@ -270,10 +273,9 @@ export default function HomeFeed({
 
             <button
               type="button"
-              role="tab"
-              aria-selected={activeTab === "saved"}
+              aria-pressed={activeTab === "saved"}
               onClick={selectSaved}
-              className={`relative inline-flex items-center gap-1.5 pb-1 transition-colors duration-150 ease-[var(--ease-out)] ${
+              className={`relative inline-flex items-center gap-1.5 py-2 transition-colors duration-150 ease-[var(--ease-out)] ${
                 activeTab === "saved"
                   ? "font-medium text-foreground after:absolute after:inset-x-0 after:bottom-0 after:h-[1.5px] after:bg-foreground"
                   : "text-muted hover:text-foreground"
@@ -293,10 +295,9 @@ export default function HomeFeed({
                 <button
                   key={cat.name}
                   type="button"
-                  role="tab"
-                  aria-selected={active}
+                  aria-pressed={active}
                   onClick={() => selectCategory(cat.name)}
-                  className={`relative pb-1 transition-colors duration-150 ease-[var(--ease-out)] ${
+                  className={`relative py-2 transition-colors duration-150 ease-[var(--ease-out)] ${
                     active
                       ? "font-medium text-foreground after:absolute after:inset-x-0 after:bottom-0 after:h-[1.5px] after:bg-foreground"
                       : "text-muted hover:text-foreground"
@@ -306,7 +307,7 @@ export default function HomeFeed({
                 </button>
               );
             })}
-          </div>
+          </nav>
 
           {hasMoreCategories && (
             <button
@@ -314,7 +315,7 @@ export default function HomeFeed({
               aria-expanded={categoriesExpanded}
               aria-controls="home-all-categories-panel"
               onClick={() => setCategoriesExpanded((prev) => !prev)}
-              className={`inline-flex shrink-0 items-center gap-1 pb-1 text-[13px] transition-colors duration-150 ease-[var(--ease-out)] ${
+              className={`inline-flex shrink-0 items-center gap-1 py-2 text-[13px] transition-colors duration-150 ease-[var(--ease-out)] ${
                 categoriesExpanded
                   ? "font-medium text-foreground"
                   : "text-muted hover:text-foreground"
@@ -421,7 +422,10 @@ export default function HomeFeed({
       ) : loadingCategory ? (
         <MasonryLoadingSkeleton />
       ) : currentError && !currentFeedPage ? (
-        <div className="rounded-xl border border-border bg-surface px-4 py-16 text-center">
+        <div
+          role="alert"
+          className="rounded-xl border border-border bg-surface px-4 py-16 text-center"
+        >
           <p className="text-sm text-muted">{currentError}</p>
           <button
             type="button"

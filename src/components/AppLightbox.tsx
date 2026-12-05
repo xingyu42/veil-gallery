@@ -32,7 +32,7 @@ import {
 } from "lucide-react";
 import "yet-another-react-lightbox/styles.css";
 
-import { imageUrl } from "@/lib/api";
+import { imageUrl } from "@/lib/image-url";
 import { parseGalleryTitle } from "@/lib/gallery-title";
 import { cleanDisplayTags } from "@/lib/search-tag-utils";
 import type { GalleryImage, ImageMeta } from "@/lib/types";

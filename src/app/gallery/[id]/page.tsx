@@ -142,7 +142,7 @@ export default async function GalleryPage({ params }: Props) {
             <div className="mb-3 flex items-center justify-between gap-3">
               <Link
                 href="/"
-                className="inline-flex items-center gap-1 text-xs text-muted transition-colors duration-150 ease-[var(--ease-out)] hover:text-foreground"
+                className="-ml-1.5 inline-flex items-center gap-1 rounded-md px-1.5 py-1.5 text-xs text-muted transition-colors duration-150 ease-[var(--ease-out)] hover:text-foreground"
               >
                 <ChevronLeft
                   className="h-3.5 w-3.5"

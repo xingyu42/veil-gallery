@@ -4,7 +4,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import RemoteImage from "./RemoteImage";
 import AppLightbox from "./AppLightbox";
 import JustifiedLayout, { type JustifiedItem } from "./JustifiedLayout";
-import { availableImages } from "@/lib/api";
+import { availableImages } from "@/lib/search-sql";
 import { aspectRatio } from "@/lib/justified";
 import type { GalleryDetail, GalleryImage, GalleryImagePage } from "@/lib/types";
 import { describeUpstreamError, getErrorMessage } from "@/lib/upstream-error";

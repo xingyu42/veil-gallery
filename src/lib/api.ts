@@ -265,6 +265,4 @@ export async function getImageMeta(
   return apiFetch(`/v1/image/${id}/meta`, 86400);
 }
 
-export function imageUrl(id: number | string): string {
-  return `/api/image/${id}`;
-}
+export { imageUrl } from "./image-url";

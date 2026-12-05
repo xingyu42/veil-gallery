@@ -49,9 +49,9 @@ export default async function PopularPage({ searchParams }: Props) {
 
   return (
     <div className="mx-auto max-w-[1800px] px-3 pb-10 pt-3 sm:px-6 sm:pt-4">
-      <div className="mb-4 flex flex-wrap items-center justify-between gap-4 border-b border-border/70 pb-2.5">
+      <div className="mb-4 flex flex-wrap items-center justify-between gap-4 border-b border-border/70 pb-1.5">
         <div className="flex items-center gap-5">
-          <h1 className="pb-1 text-sm font-semibold tracking-tight text-foreground">
+          <h1 className="text-lg font-semibold tracking-tight text-foreground sm:text-xl">
             热门
           </h1>
           <nav
@@ -65,7 +65,7 @@ export default async function PopularPage({ searchParams }: Props) {
                   key={tab.key}
                   href={tab.key === "day" ? "/popular" : `/popular?window=${tab.key}`}
                   aria-current={active ? "page" : undefined}
-                  className={`relative pb-1 transition-colors duration-150 ease-[var(--ease-out)] ${
+                  className={`relative py-1.5 transition-colors duration-150 ease-[var(--ease-out)] ${
                     active
                       ? "font-medium text-foreground after:absolute after:inset-x-0 after:bottom-0 after:h-[1.5px] after:bg-foreground"
                       : "text-muted hover:text-foreground"
