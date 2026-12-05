@@ -422,6 +422,13 @@ export async function revokeSessionByHash(
   scheduleExpiredSessionCleanup(db);
 }
 
+async function extractAndEvictSessionCaches(rows: readonly DbRow[]): Promise<void> {
+  const hashes = rows
+    .map((r) => (typeof r.token_hash === "string" ? r.token_hash : ""))
+    .filter(Boolean);
+  await deleteSessionCaches(hashes);
+}
+
 /**
  * Revoke all sessions for `userId` in Neon and delete all matching Redis cache keys.
  */
@@ -433,10 +440,31 @@ export async function revokeAllUserSessions(
     "DELETE FROM user_sessions WHERE user_id = $1 RETURNING token_hash",
     [userId]
   );
-  const hashes = rows
-    .map((r) => (typeof r.token_hash === "string" ? r.token_hash : ""))
-    .filter(Boolean);
-  await deleteSessionCaches(hashes);
+  await extractAndEvictSessionCaches(rows);
+}
+
+/**
+ * Revoke all sessions for `userId` EXCEPT `keepTokenHash` and evict their Redis cache keys.
+ */
+export async function revokeOtherUserSessions(
+  db: DbClient,
+  userId: number,
+  keepTokenHash: string
+): Promise<void> {
+  const rows = await db.query(
+    "DELETE FROM user_sessions WHERE user_id = $1 AND token_hash <> $2 RETURNING token_hash",
+    [userId, keepTokenHash]
+  );
+  await extractAndEvictSessionCaches(rows);
+}
+
+/**
+ * Evict Redis session cache entries directly for an already-deleted set of `token_hash` values.
+ */
+export async function evictSessionCaches(
+  tokenHashes: readonly string[]
+): Promise<void> {
+  await deleteSessionCaches(tokenHashes);
 }
 
 /**
@@ -451,10 +479,7 @@ export async function invalidateUserSessionCaches(
     "SELECT token_hash FROM user_sessions WHERE user_id = $1",
     [userId]
   );
-  const hashes = rows
-    .map((r) => (typeof r.token_hash === "string" ? r.token_hash : ""))
-    .filter(Boolean);
-  await deleteSessionCaches(hashes);
+  await extractAndEvictSessionCaches(rows);
 }
 
 /**

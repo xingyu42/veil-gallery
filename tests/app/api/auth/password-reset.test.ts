@@ -1,0 +1,426 @@
+import { NextRequest } from "next/server";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { verifyPassword } from "@/lib/auth-crypto";
+import { SESSION_COOKIE_NAME } from "@/lib/auth-session";
+import type { DbClient, DbRow } from "@/lib/db";
+import {
+  EmailDeliveryError,
+  hashVerificationCode,
+} from "@/lib/email-resend";
+
+const mocks = vi.hoisted(() => ({
+  getDb: vi.fn(),
+  revokeAllUserSessions: vi.fn(),
+  checkAuthEmailCooldownRateLimit: vi.fn(),
+  checkAuthEmailHourEmailRateLimit: vi.fn(),
+  checkAuthEmailHourIpRateLimit: vi.fn(),
+  checkAuthLoginIpRateLimit: vi.fn(),
+  sendVerificationCodeEmail: vi.fn(),
+}));
+
+vi.mock("@/lib/db", () => ({
+  getDb: mocks.getDb,
+}));
+
+vi.mock("@/lib/auth-session", async (importOriginal) => {
+  const original = await importOriginal<typeof import("@/lib/auth-session")>();
+  return {
+    ...original,
+    revokeAllUserSessions: mocks.revokeAllUserSessions,
+  };
+});
+
+vi.mock("@/lib/rate-limit", () => ({
+  checkAuthEmailCooldownRateLimit: mocks.checkAuthEmailCooldownRateLimit,
+  checkAuthEmailHourEmailRateLimit: mocks.checkAuthEmailHourEmailRateLimit,
+  checkAuthEmailHourIpRateLimit: mocks.checkAuthEmailHourIpRateLimit,
+  checkAuthLoginIpRateLimit: mocks.checkAuthLoginIpRateLimit,
+}));
+
+vi.mock("@/lib/email-resend", async (importOriginal) => {
+  const original = await importOriginal<typeof import("@/lib/email-resend")>();
+  return {
+    ...original,
+    sendVerificationCodeEmail: mocks.sendVerificationCodeEmail,
+  };
+});
+
+import {
+  POST as resetConfirmPOST,
+  runtime as resetConfirmRuntime,
+} from "@/app/api/auth/password-reset/confirm/route";
+import {
+  POST as resetRequestPOST,
+  runtime as resetRequestRuntime,
+} from "@/app/api/auth/password-reset/request/route";
+
+const ORIGINAL_ENV = {
+  RESEND_API_KEY: process.env.RESEND_API_KEY,
+  EMAIL_FROM: process.env.EMAIL_FROM,
+};
+
+function makeReq(
+  url: string,
+  body: unknown,
+  opts: {
+    origin?: string | null;
+    contentType?: string | null;
+    sessionToken?: string | null;
+  } = {}
+) {
+  const headers: Record<string, string> = {};
+  if (opts.origin !== null) {
+    headers.origin = opts.origin ?? "http://localhost:3000";
+  }
+  if (opts.contentType !== null) {
+    headers["content-type"] = opts.contentType ?? "application/json";
+  }
+  if (opts.sessionToken) {
+    headers.cookie = `${SESSION_COOKIE_NAME}=${opts.sessionToken}`;
+  }
+  return new NextRequest(url, {
+    method: "POST",
+    headers,
+    body: typeof body === "string" ? body : JSON.stringify(body),
+  });
+}
+
+function allowAllLimits() {
+  mocks.checkAuthEmailCooldownRateLimit.mockResolvedValue({
+    allowed: true,
+    limit: 1,
+    remaining: 0,
+    resetMs: 0,
+  });
+  mocks.checkAuthEmailHourEmailRateLimit.mockResolvedValue({
+    allowed: true,
+    limit: 5,
+    remaining: 4,
+    resetMs: 0,
+  });
+  mocks.checkAuthEmailHourIpRateLimit.mockResolvedValue({
+    allowed: true,
+    limit: 10,
+    remaining: 9,
+    resetMs: 0,
+  });
+  mocks.checkAuthLoginIpRateLimit.mockResolvedValue({
+    allowed: true,
+    limit: 20,
+    remaining: 19,
+    resetMs: 0,
+  });
+}
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  process.env.RESEND_API_KEY = "re_test_key";
+  process.env.EMAIL_FROM = "Veil Gallery <noreply@mail.example.com>";
+  allowAllLimits();
+  mocks.revokeAllUserSessions.mockResolvedValue(undefined);
+  mocks.sendVerificationCodeEmail.mockResolvedValue(undefined);
+});
+
+afterEach(() => {
+  if (ORIGINAL_ENV.RESEND_API_KEY === undefined) {
+    delete process.env.RESEND_API_KEY;
+  } else {
+    process.env.RESEND_API_KEY = ORIGINAL_ENV.RESEND_API_KEY;
+  }
+  if (ORIGINAL_ENV.EMAIL_FROM === undefined) {
+    delete process.env.EMAIL_FROM;
+  } else {
+    process.env.EMAIL_FROM = ORIGINAL_ENV.EMAIL_FROM;
+  }
+});
+
+describe("POST /api/auth/password-reset/request", () => {
+  it("enforces runtime, CSRF, JSON body, 404 when disabled, and email validation", async () => {
+    expect(resetRequestRuntime).toBe("nodejs");
+
+    const badOrigin = await resetRequestPOST(
+      makeReq(
+        "http://localhost:3000/api/auth/password-reset/request",
+        { email: "a@qq.com" },
+        { origin: "https://evil.example" }
+      )
+    );
+    expect(badOrigin.status).toBe(403);
+    expect(badOrigin.headers.get("Cache-Control")).toBe("private, no-store");
+
+    const badType = await resetRequestPOST(
+      makeReq(
+        "http://localhost:3000/api/auth/password-reset/request",
+        { email: "a@qq.com" },
+        { contentType: "text/plain" }
+      )
+    );
+    expect(badType.status).toBe(400);
+
+    delete process.env.RESEND_API_KEY;
+    const disabled = await resetRequestPOST(
+      makeReq("http://localhost:3000/api/auth/password-reset/request", {
+        email: "a@qq.com",
+      })
+    );
+    expect(disabled.status).toBe(404);
+
+    process.env.RESEND_API_KEY = "re_test_key";
+    const badEmail = await resetRequestPOST(
+      makeReq("http://localhost:3000/api/auth/password-reset/request", {
+        email: "not-valid",
+      })
+    );
+    expect(badEmail.status).toBe(400);
+  });
+
+  it("runs cooldown and hourly rate limits BEFORE querying users (anti-enumeration) and returns uniform 200 whether email exists or not", async () => {
+    const queries: Array<{ sql: string; params: unknown[] }> = [];
+    const db: DbClient = {
+      query: vi.fn(async (sql: string, params: unknown[] = []): Promise<DbRow[]> => {
+        queries.push({ sql, params });
+        if (/SELECT\s+id,\s*email\s+FROM\s+users/i.test(sql)) {
+          return params[0] === "bound@qq.com"
+            ? [{ id: 12, email: "Bound@qq.com" }]
+            : [];
+        }
+        if (/INSERT\s+INTO\s+verification_codes/i.test(sql)) {
+          return [{ id: 501 }];
+        }
+        return [];
+      }),
+    };
+    mocks.getDb.mockReturnValue(db);
+
+    // Rate limit triggered BEFORE DB query (prevents existence probing via 429 vs 200)
+    mocks.checkAuthEmailCooldownRateLimit.mockResolvedValueOnce({
+      allowed: false,
+      limit: 1,
+      remaining: 0,
+      resetMs: 35_000,
+    });
+    const limited = await resetRequestPOST(
+      makeReq("http://localhost:3000/api/auth/password-reset/request", {
+        email: "unknown@qq.com",
+      })
+    );
+    expect(limited.status).toBe(429);
+    expect(limited.headers.get("Retry-After")).toBe("35");
+    expect(db.query).not.toHaveBeenCalled();
+
+    // Non-existent / unverified email -> identical 200, zero code inserts, zero mail sends
+    const unknownRes = await resetRequestPOST(
+      makeReq("http://localhost:3000/api/auth/password-reset/request", {
+        email: "unknown@qq.com",
+      })
+    );
+    expect(unknownRes.status).toBe(200);
+    expect(unknownRes.headers.get("Cache-Control")).toBe("private, no-store");
+    const unknownJson = await unknownRes.json();
+    expect(unknownJson).toEqual({
+      ok: true,
+      message: "如果该邮箱已绑定账号，验证码已发送，请查收",
+    });
+    expect(mocks.sendVerificationCodeEmail).not.toHaveBeenCalled();
+    expect(
+      queries.some((q) => /INSERT\s+INTO\s+verification_codes/i.test(q.sql))
+    ).toBe(false);
+
+    // Existing verified email -> identical 200 + inserts 15-min code + sends email
+    const knownRes = await resetRequestPOST(
+      makeReq("http://localhost:3000/api/auth/password-reset/request", {
+        email: "bound@qq.com",
+      })
+    );
+    expect(knownRes.status).toBe(200);
+    await expect(knownRes.json()).resolves.toEqual(unknownJson);
+    expect(mocks.sendVerificationCodeEmail).toHaveBeenCalledWith({
+      to: "Bound@qq.com",
+      purpose: "reset_password",
+      code: expect.stringMatching(/^\d{6}$/),
+      expiresMinutes: 15,
+    });
+
+    // Upstream mail error -> 503 + best-effort invalidates code
+    mocks.sendVerificationCodeEmail.mockRejectedValueOnce(new EmailDeliveryError());
+    const mailFail = await resetRequestPOST(
+      makeReq("http://localhost:3000/api/auth/password-reset/request", {
+        email: "bound@qq.com",
+      })
+    );
+    expect(mailFail.status).toBe(503);
+    expect(
+      queries.some((q) => /UPDATE\s+verification_codes[\s\S]*WHERE\s+id\s*=\s*\$1/i.test(q.sql))
+    ).toBe(true);
+  });
+});
+
+describe("POST /api/auth/password-reset/confirm", () => {
+  it("enforces runtime, CSRF, 404 when disabled, login IP rate limit (429), and input validation", async () => {
+    expect(resetConfirmRuntime).toBe("nodejs");
+
+    const badOrigin = await resetConfirmPOST(
+      makeReq(
+        "http://localhost:3000/api/auth/password-reset/confirm",
+        { email: "a@qq.com", code: "123456", newPassword: "NewPassword1!" },
+        { origin: "https://evil.example" }
+      )
+    );
+    expect(badOrigin.status).toBe(403);
+
+    delete process.env.EMAIL_FROM;
+    const disabled = await resetConfirmPOST(
+      makeReq("http://localhost:3000/api/auth/password-reset/confirm", {
+        email: "a@qq.com",
+        code: "123456",
+        newPassword: "NewPassword1!",
+      })
+    );
+    expect(disabled.status).toBe(404);
+
+    process.env.EMAIL_FROM = "Veil Gallery <noreply@mail.example.com>";
+    mocks.checkAuthLoginIpRateLimit.mockResolvedValueOnce({
+      allowed: false,
+      limit: 20,
+      remaining: 0,
+      resetMs: 60_000,
+    });
+    const db: DbClient = { query: vi.fn() };
+    mocks.getDb.mockReturnValue(db);
+    const limited = await resetConfirmPOST(
+      makeReq("http://localhost:3000/api/auth/password-reset/confirm", {
+        email: "a@qq.com",
+        code: "123456",
+        newPassword: "NewPassword1!",
+      })
+    );
+    expect(limited.status).toBe(429);
+    expect(limited.headers.get("Retry-After")).toBe("60");
+    expect(db.query).not.toHaveBeenCalled();
+
+    const shortPw = await resetConfirmPOST(
+      makeReq("http://localhost:3000/api/auth/password-reset/confirm", {
+        email: "a@qq.com",
+        code: "123456",
+        newPassword: "short",
+      })
+    );
+    expect(shortPw.status).toBe(400);
+  });
+
+  it("rejects unknown/unverified email generically, locks after 5 wrong codes, updates password hash, revokes all sessions, and clears vg_session if present", async () => {
+    const validHash = hashVerificationCode("334455");
+    let attempts = 4;
+    let consumed = false;
+    let savedPasswordHash = "";
+
+    const db: DbClient = {
+      query: vi.fn(async (sql: string, params: unknown[] = []): Promise<DbRow[]> => {
+        if (/SELECT\s+id\s+FROM\s+users\s+WHERE\s+email_lower/i.test(sql)) {
+          return params[0] === "bound@qq.com" ? [{ id: 12 }] : [];
+        }
+        if (/SELECT\s+id,\s*code_hash,\s*attempts,\s*expires_at\s+FROM\s+verification_codes/i.test(sql)) {
+          if (consumed) return [];
+          return [
+            {
+              id: 602,
+              code_hash: validHash,
+              attempts,
+              expires_at: new Date(Date.now() + 10 * 60_000).toISOString(),
+            },
+          ];
+        }
+        if (/UPDATE\s+verification_codes[\s\S]*attempts\s*=\s*attempts\s*\+\s*1/i.test(sql)) {
+          attempts += 1;
+          if (attempts >= 5) consumed = true;
+          return [{ attempts }];
+        }
+        if (/UPDATE\s+verification_codes[\s\S]*consumed_at\s*=\s*NOW\(\)[\s\S]*RETURNING\s+id/i.test(sql)) {
+          if (consumed) return [];
+          consumed = true;
+          return [{ id: 602 }];
+        }
+        if (/UPDATE\s+users\s+SET\s+password_hash/i.test(sql)) {
+          savedPasswordHash = String(params[1] ?? "");
+          return [{ id: 12 }];
+        }
+        return [];
+      }),
+    };
+    mocks.getDb.mockReturnValue(db);
+
+    // Unknown email -> generic 400
+    const missingUser = await resetConfirmPOST(
+      makeReq("http://localhost:3000/api/auth/password-reset/confirm", {
+        email: "nobody@qq.com",
+        code: "334455",
+        newPassword: "NewStrongPassword1!",
+      })
+    );
+    expect(missingUser.status).toBe(400);
+    await expect(missingUser.json()).resolves.toEqual({
+      error: "验证码无效或已过期，请重新获取",
+    });
+
+    // 5th wrong attempt -> locks & consumes code
+    const lockedRes = await resetConfirmPOST(
+      makeReq("http://localhost:3000/api/auth/password-reset/confirm", {
+        email: "bound@qq.com",
+        code: "999999",
+        newPassword: "NewStrongPassword1!",
+      })
+    );
+    expect(lockedRes.status).toBe(400);
+    await expect(lockedRes.json()).resolves.toEqual({
+      error: "尝试次数过多，请重新获取验证码",
+    });
+    expect(mocks.revokeAllUserSessions).not.toHaveBeenCalled();
+
+    // Fresh code -> updates password, revokes all sessions, clears cookie when present
+    attempts = 0;
+    consumed = false;
+    const okRes = await resetConfirmPOST(
+      makeReq(
+        "http://localhost:3000/api/auth/password-reset/confirm",
+        {
+          email: "Bound@qq.com",
+          code: "334455",
+          newPassword: "NewStrongPassword1!",
+        },
+        { sessionToken: "existing-cookie-tok" }
+      )
+    );
+    expect(okRes.status).toBe(200);
+    expect(okRes.headers.get("Cache-Control")).toBe("private, no-store");
+    expect(okRes.headers.get("set-cookie")).toContain("Max-Age=0");
+    await expect(okRes.json()).resolves.toEqual({ ok: true });
+
+    expect(await verifyPassword("NewStrongPassword1!", savedPasswordHash)).toBe(true);
+    expect(mocks.revokeAllUserSessions).toHaveBeenCalledWith(db, 12);
+
+    // Replay with same code -> 400
+    const replay = await resetConfirmPOST(
+      makeReq("http://localhost:3000/api/auth/password-reset/confirm", {
+        email: "Bound@qq.com",
+        code: "334455",
+        newPassword: "AnotherPassword1!",
+      })
+    );
+    expect(replay.status).toBe(400);
+  });
+
+  it("returns calm 503 when database is unavailable", async () => {
+    mocks.getDb.mockReturnValueOnce(null);
+    const res = await resetConfirmPOST(
+      makeReq("http://localhost:3000/api/auth/password-reset/confirm", {
+        email: "bound@qq.com",
+        code: "334455",
+        newPassword: "NewStrongPassword1!",
+      })
+    );
+    expect(res.status).toBe(503);
+    await expect(res.json()).resolves.toEqual({
+      error: "账号服务暂时繁忙，请稍后再试",
+    });
+  });
+});
