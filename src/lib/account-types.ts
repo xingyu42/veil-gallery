@@ -300,3 +300,31 @@ export function parsePositiveIntIdList(
   }
   return result;
 }
+
+/**
+ * Parse and clamp `limit` (`1..maxLimit`, default `defaultLimit`) and `offset` (`>= 0`)
+ * query parameters for personal collection list endpoints.
+ */
+export function parseMePaging(
+  searchParams: URLSearchParams,
+  defaultLimit = 24,
+  maxLimit = 48
+): { limit: number; offset: number } {
+  const rawLimit = searchParams.get("limit");
+  const parsedLimit =
+    rawLimit !== null && rawLimit.trim() !== ""
+      ? Number.parseInt(rawLimit, 10)
+      : Number.NaN;
+  const limit = Number.isFinite(parsedLimit)
+    ? Math.min(maxLimit, Math.max(1, parsedLimit))
+    : defaultLimit;
+
+  const rawOffset = searchParams.get("offset");
+  const parsedOffset =
+    rawOffset !== null && rawOffset.trim() !== ""
+      ? Number.parseInt(rawOffset, 10)
+      : Number.NaN;
+  const offset = Number.isFinite(parsedOffset) ? Math.max(0, parsedOffset) : 0;
+
+  return { limit, offset };
+}

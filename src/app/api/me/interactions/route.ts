@@ -4,9 +4,12 @@ import {
   type MeInteractionsResponse,
   parsePositiveIntIdList,
 } from "@/lib/account-types";
-import { authJson, authUnavailableResponse } from "@/lib/auth-http";
+import {
+  authJson,
+  authUnavailableResponse,
+  requireAccountDb,
+} from "@/lib/auth-http";
 import { applySessionCookie, getSession } from "@/lib/auth-session";
-import { getDb } from "@/lib/db";
 import { sanitizeDbErrorMessage } from "@/lib/db-error";
 
 export const runtime = "nodejs";
@@ -50,10 +53,9 @@ export async function GET(req: NextRequest) {
     return res;
   }
 
-  const db = getDb();
-  if (!db) {
-    return authUnavailableResponse();
-  }
+  const dbResult = requireAccountDb();
+  if (!dbResult.ok) return dbResult.response;
+  const { db } = dbResult;
 
   try {
     const [bookmarkRows, likeRows] = await Promise.all([

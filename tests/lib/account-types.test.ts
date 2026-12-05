@@ -9,6 +9,7 @@ import {
   ME_TABS,
   UNBOUND_EMAIL_WARNING,
   normalizeMeTab,
+  parseMePaging,
   parsePositiveIntId,
   parsePositiveIntIdList,
   validateEmail,
@@ -154,5 +155,24 @@ describe("account-types", () => {
     expect(normalizeMeTab("")).toBe("bookmarks");
     expect(normalizeMeTab(undefined)).toBe("bookmarks");
     expect(normalizeMeTab(null)).toBe("bookmarks");
+  });
+
+  it("parses and clamps /me paging query params cleanly", () => {
+    expect(parseMePaging(new URLSearchParams())).toEqual({
+      limit: 24,
+      offset: 0,
+    });
+    expect(parseMePaging(new URLSearchParams("limit=99&offset=-5"))).toEqual({
+      limit: 48,
+      offset: 0,
+    });
+    expect(parseMePaging(new URLSearchParams("limit=0&offset=10"))).toEqual({
+      limit: 1,
+      offset: 10,
+    });
+    expect(parseMePaging(new URLSearchParams("limit=abc&offset=xyz"))).toEqual({
+      limit: 24,
+      offset: 0,
+    });
   });
 });

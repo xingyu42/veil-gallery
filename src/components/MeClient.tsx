@@ -87,7 +87,7 @@ interface UseMeCollectionOptions<K extends MeCollectionKind> {
   onUnauthorized?: () => void;
 }
 
-function useMeCollection<K extends MeCollectionKind>({
+export function useMeCollection<K extends MeCollectionKind>({
   kind,
   active,
   userId,
@@ -108,8 +108,7 @@ function useMeCollection<K extends MeCollectionKind>({
   const offsetRef = useRef(0);
   const hasMoreRef = useRef(false);
   const loadingMoreRef = useRef(false);
-  const itemsRef = useRef<GalleryListItem[]>(items);
-  itemsRef.current = items;
+  const itemsRef = useRef<GalleryListItem[]>([]);
   const sentinelRef = useRef<HTMLDivElement>(null);
 
   const onPageDataRef = useRef(onPageData);
@@ -123,6 +122,7 @@ function useMeCollection<K extends MeCollectionKind>({
     loadingMoreRef.current = false;
     offsetRef.current = 0;
     hasMoreRef.current = false;
+    itemsRef.current = [];
     setItems([]);
     setTotal(0);
     setHasMore(false);
@@ -196,16 +196,17 @@ function useMeCollection<K extends MeCollectionKind>({
       onPageDataRef.current?.(res.data, reset);
 
       if (reset) {
+        itemsRef.current = nextItems;
         setItems(nextItems);
         offsetRef.current = res.data.next_offset ?? nextItems.length;
       } else {
-        setItems((prev) => {
-          const seen = new Set(prev.map((item) => item.id));
-          return [
-            ...prev,
-            ...nextItems.filter((item) => !seen.has(item.id)),
-          ];
-        });
+        const seen = new Set(itemsRef.current.map((item) => item.id));
+        const merged = [
+          ...itemsRef.current,
+          ...nextItems.filter((item) => !seen.has(item.id)),
+        ];
+        itemsRef.current = merged;
+        setItems(merged);
         offsetRef.current =
           res.data.next_offset ?? reqOffset + nextItems.length;
       }
@@ -271,27 +272,25 @@ function useMeCollection<K extends MeCollectionKind>({
 
   const removeItem = useCallback(
     (galleryId: number) => {
-      let removed = false;
-      let remaining = itemsRef.current.length;
-      setItems((prev) => {
-        const next = prev.filter((item) => item.id !== galleryId);
-        removed = next.length !== prev.length;
-        remaining = next.length;
-        return next;
-      });
-      if (removed) {
-        offsetRef.current = Math.max(0, offsetRef.current - 1);
-        setTotal((prev) => Math.max(0, prev - 1));
-        if (remaining === 0 && hasMoreRef.current) {
-          void loadPage(true);
-        }
+      const prev = itemsRef.current;
+      const next = prev.filter((item) => item.id !== galleryId);
+      if (next.length === prev.length) {
+        return false;
       }
-      return removed;
+      itemsRef.current = next;
+      setItems(next);
+      offsetRef.current = Math.max(0, offsetRef.current - 1);
+      setTotal((prevTotal) => Math.max(0, prevTotal - 1));
+      if (next.length === 0 && hasMoreRef.current) {
+        void loadPage(true);
+      }
+      return true;
     },
     [loadPage]
   );
 
   const clearAll = useCallback(() => {
+    itemsRef.current = [];
     offsetRef.current = 0;
     hasMoreRef.current = false;
     setItems([]);

@@ -1,3 +1,4 @@
+import { parsePositiveIntId } from "./account-types";
 import { getGallery } from "./api";
 import type { DbClient, DbRow } from "./db";
 import {
@@ -5,6 +6,8 @@ import {
   upsertGalleryEnrichmentFromDetail,
 } from "./search-enrichment";
 import type { GalleryListItem } from "./types";
+
+const MAX_MISSING_ENRICHMENT_PER_PAGE = 5;
 
 export const JOINED_GALLERY_SELECT_COLUMNS = `
   g.id, g.title, g.series_number, g.category,
@@ -65,6 +68,13 @@ export function mapJoinedGalleryRow(row: DbRow): GalleryListItem {
   };
 }
 
+function enqueueGalleryEnrichment(db: DbClient, galleryId: number): void {
+  scheduleGalleryEnrichment(async () => {
+    const detail = await getGallery(String(galleryId));
+    await upsertGalleryEnrichmentFromDetail(detail, db);
+  });
+}
+
 /**
  * Check if `galleryId` exists in `galleries`; if absent, schedule a fail-open
  * server-side `after()` fetch + enrichment write without ever trusting client metadata.
@@ -89,8 +99,32 @@ export async function scheduleMissingGalleryEnrichment(
     return;
   }
 
-  scheduleGalleryEnrichment(async () => {
-    const detail = await getGallery(String(galleryId));
-    await upsertGalleryEnrichmentFromDetail(detail, db);
-  });
+  enqueueGalleryEnrichment(db, galleryId);
+}
+
+/**
+ * Schedule fail-open server-side `after()` enrichment once per distinct missing
+ * `gallery_id` (`row.id == null`) from a `LEFT JOIN galleries` list query,
+ * bounded to `maxPerPage` galleries (default 5) per page read.
+ */
+export function scheduleMissingGalleriesEnrichment(
+  db: DbClient,
+  rows: readonly DbRow[],
+  maxPerPage = MAX_MISSING_ENRICHMENT_PER_PAGE
+): void {
+  const cap = Math.max(0, Math.floor(maxPerPage));
+  if (cap === 0 || rows.length === 0) return;
+
+  const seen = new Set<number>();
+  let scheduled = 0;
+
+  for (const row of rows) {
+    if (row.id != null) continue;
+    const galleryId = parsePositiveIntId(row.gallery_id);
+    if (galleryId === null || seen.has(galleryId)) continue;
+    seen.add(galleryId);
+    enqueueGalleryEnrichment(db, galleryId);
+    scheduled += 1;
+    if (scheduled >= cap) break;
+  }
 }

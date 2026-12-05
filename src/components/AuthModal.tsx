@@ -1,11 +1,10 @@
 "use client";
 
 import * as Dialog from "@radix-ui/react-dialog";
+import * as Tabs from "@radix-ui/react-tabs";
 import {
   ArrowLeft,
   CheckCircle2,
-  Eye,
-  EyeOff,
   Info,
   Loader2,
   X,
@@ -20,7 +19,9 @@ import {
   validateUsername,
   validateVerificationCode,
 } from "@/lib/account-types";
+import { safeAccountErrorCopy } from "@/lib/interactions-client";
 import { useAuth } from "./AuthProvider";
+import PasswordInput from "./PasswordInput";
 
 async function parseJsonResponse<T>(res: Response): Promise<T | null> {
   try {
@@ -44,13 +45,11 @@ export default function AuthModal() {
   const [viewMode, setViewMode] = useState<"auth" | "reset">("auth");
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
-  const [showPassword, setShowPassword] = useState(false);
 
   const [resetStep, setResetStep] = useState<1 | 2>(1);
   const [resetEmail, setResetEmail] = useState("");
   const [resetCode, setResetCode] = useState("");
   const [resetNewPassword, setResetNewPassword] = useState("");
-  const [showResetPassword, setShowResetPassword] = useState(false);
   const [resendCooldown, setResendCooldown] = useState(0);
 
   const [submitting, setSubmitting] = useState(false);
@@ -69,13 +68,11 @@ export default function AuthModal() {
       setResetStep(1);
       setResetCode("");
       setResetNewPassword("");
-      setShowResetPassword(false);
       setResendCooldown(0);
       setError(null);
       setNotice(null);
       setSubmitting(false);
       setPassword("");
-      setShowPassword(false);
     }
   }, [authModalOpen]);
 
@@ -147,7 +144,7 @@ export default function AuthModal() {
       );
 
       if (!res.ok || !data?.user) {
-        setError(data?.error || ACCOUNT_UNAVAILABLE_MESSAGE);
+        setError(safeAccountErrorCopy(data?.error));
         return;
       }
 
@@ -189,7 +186,7 @@ export default function AuthModal() {
       }>(res);
 
       if (!res.ok) {
-        setError(data?.error || ACCOUNT_UNAVAILABLE_MESSAGE);
+        setError(safeAccountErrorCopy(data?.error));
         return;
       }
 
@@ -252,7 +249,7 @@ export default function AuthModal() {
       );
 
       if (!res.ok) {
-        setError(data?.error || ACCOUNT_UNAVAILABLE_MESSAGE);
+        setError(safeAccountErrorCopy(data?.error));
         return;
       }
 
@@ -262,7 +259,6 @@ export default function AuthModal() {
       setResetEmail("");
       setResetCode("");
       setResetNewPassword("");
-      setShowResetPassword(false);
       setResendCooldown(0);
       setPassword("");
       setNotice("密码已重置，请使用新密码登录");
@@ -437,31 +433,16 @@ export default function AuthModal() {
                     >
                       新密码
                     </label>
-                    <div className="relative flex items-center">
-                      <input
-                        id={resetNewPasswordInputId}
-                        name="newPassword"
-                        type={showResetPassword ? "text" : "password"}
-                        autoComplete="new-password"
-                        value={resetNewPassword}
-                        onChange={(e) => setResetNewPassword(e.target.value)}
-                        placeholder="8–128 位字符"
-                        disabled={submitting}
-                        className="h-10 w-full rounded-lg border border-border bg-surface pl-3 pr-10 text-sm text-foreground placeholder:text-subtle transition-colors duration-150 ease-[var(--ease-out)] hover:bg-surface-hover focus:bg-surface-hover disabled:opacity-60"
-                      />
-                      <button
-                        type="button"
-                        onClick={() => setShowResetPassword((prev) => !prev)}
-                        aria-label={showResetPassword ? "隐藏密码" : "显示密码"}
-                        className="absolute right-1.5 flex h-7 w-7 items-center justify-center rounded-md text-subtle transition-colors hover:text-foreground"
-                      >
-                        {showResetPassword ? (
-                          <EyeOff className="h-3.5 w-3.5" strokeWidth={1.75} aria-hidden="true" />
-                        ) : (
-                          <Eye className="h-3.5 w-3.5" strokeWidth={1.75} aria-hidden="true" />
-                        )}
-                      </button>
-                    </div>
+                    <PasswordInput
+                      id={resetNewPasswordInputId}
+                      name="newPassword"
+                      value={resetNewPassword}
+                      onChange={setResetNewPassword}
+                      placeholder="8–128 位字符"
+                      autoComplete="new-password"
+                      disabled={submitting}
+                      tone="surface"
+                    />
                   </div>
 
                   {error && (
@@ -487,41 +468,34 @@ export default function AuthModal() {
               )}
             </div>
           ) : (
-            <>
-              <div
-                role="tablist"
+            <Tabs.Root
+              value={authModalTab}
+              onValueChange={(value) => {
+                if (value === "login" || value === "register") {
+                  handleTabSwitch(value);
+                }
+              }}
+            >
+              <Tabs.List
                 aria-label="账号操作"
                 className="mt-4 grid grid-cols-2 gap-1 rounded-full bg-surface p-1"
               >
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={!isRegister}
-                  onClick={() => handleTabSwitch("login")}
-                  className={`rounded-full py-1.5 text-xs transition-colors duration-150 ease-[var(--ease-out)] ${
-                    !isRegister
-                      ? "bg-background font-medium text-foreground"
-                      : "text-muted hover:text-foreground"
-                  }`}
+                <Tabs.Trigger
+                  value="login"
+                  className="rounded-full py-1.5 text-xs text-muted transition-colors duration-150 ease-[var(--ease-out)] hover:text-foreground data-[state=active]:bg-background data-[state=active]:font-medium data-[state=active]:text-foreground"
                 >
                   登录
-                </button>
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={isRegister}
-                  onClick={() => handleTabSwitch("register")}
-                  className={`rounded-full py-1.5 text-xs transition-colors duration-150 ease-[var(--ease-out)] ${
-                    isRegister
-                      ? "bg-background font-medium text-foreground"
-                      : "text-muted hover:text-foreground"
-                  }`}
+                </Tabs.Trigger>
+                <Tabs.Trigger
+                  value="register"
+                  className="rounded-full py-1.5 text-xs text-muted transition-colors duration-150 ease-[var(--ease-out)] hover:text-foreground data-[state=active]:bg-background data-[state=active]:font-medium data-[state=active]:text-foreground"
                 >
                   注册
-                </button>
-              </div>
+                </Tabs.Trigger>
+              </Tabs.List>
 
-              <form onSubmit={handleSubmit} className="mt-4 space-y-3.5" noValidate>
+              <Tabs.Content value={authModalTab} className="outline-none">
+                <form onSubmit={handleSubmit} className="mt-4 space-y-3.5" noValidate>
                 {!isRegister && notice && (
                   <div className="flex items-start gap-2 rounded-lg bg-surface px-3 py-2.5 text-xs leading-relaxed text-foreground">
                     <CheckCircle2
@@ -560,31 +534,16 @@ export default function AuthModal() {
                   >
                     密码
                   </label>
-                  <div className="relative flex items-center">
-                    <input
-                      id={passwordInputId}
-                      name="password"
-                      type={showPassword ? "text" : "password"}
-                      autoComplete={isRegister ? "new-password" : "current-password"}
-                      value={password}
-                      onChange={(e) => setPassword(e.target.value)}
-                      placeholder="8–128 位字符"
-                      disabled={submitting}
-                      className="h-10 w-full rounded-lg border border-border bg-surface pl-3 pr-10 text-sm text-foreground placeholder:text-subtle transition-colors duration-150 ease-[var(--ease-out)] hover:bg-surface-hover focus:bg-surface-hover disabled:opacity-60"
-                    />
-                    <button
-                      type="button"
-                      onClick={() => setShowPassword((prev) => !prev)}
-                      aria-label={showPassword ? "隐藏密码" : "显示密码"}
-                      className="absolute right-1.5 flex h-7 w-7 items-center justify-center rounded-md text-subtle transition-colors hover:text-foreground"
-                    >
-                      {showPassword ? (
-                        <EyeOff className="h-3.5 w-3.5" strokeWidth={1.75} aria-hidden="true" />
-                      ) : (
-                        <Eye className="h-3.5 w-3.5" strokeWidth={1.75} aria-hidden="true" />
-                      )}
-                    </button>
-                  </div>
+                  <PasswordInput
+                    id={passwordInputId}
+                    name="password"
+                    value={password}
+                    onChange={setPassword}
+                    placeholder="8–128 位字符"
+                    autoComplete={isRegister ? "new-password" : "current-password"}
+                    disabled={submitting}
+                    tone="surface"
+                  />
                   {!isRegister && emailEnabled && (
                     <div className="mt-1.5 flex justify-end">
                       <button
@@ -633,8 +592,9 @@ export default function AuthModal() {
                   )}
                   <span>{isRegister ? "注册并登录" : "登录"}</span>
                 </button>
-              </form>
-            </>
+                </form>
+              </Tabs.Content>
+            </Tabs.Root>
           )}
         </Dialog.Content>
       </Dialog.Portal>

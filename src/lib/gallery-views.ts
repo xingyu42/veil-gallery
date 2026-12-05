@@ -26,6 +26,14 @@ redis.call("HSET", KEYS[1], ARGV[1], cjson.encode(incoming))
 return 1
 `;
 
+const MERGE_INFO_IF_MISSING_SCRIPT = `
+if redis.call("HEXISTS", KEYS[1], ARGV[1]) == 1 then
+  return 0
+end
+redis.call("HSET", KEYS[1], ARGV[1], ARGV[2])
+return 1
+`;
+
 export const SAFE_ZINCRBY_FLOOR_SCRIPT = `
 local cur = redis.call("ZSCORE", KEYS[1], ARGV[1])
 if not cur then
@@ -461,7 +469,11 @@ export async function applyGalleryLikeScore(
         imageCount: infoSnapshot?.imageCount,
         coverId: cleanCoverId,
       });
-      p.eval(MERGE_INFO_SCRIPT, [INFO_HASH], [member, JSON.stringify(snapshot)]);
+      p.eval(
+        MERGE_INFO_IF_MISSING_SCRIPT,
+        [INFO_HASH],
+        [member, JSON.stringify(snapshot)]
+      );
     }
 
     p.del(likesCacheKey(galleryId));

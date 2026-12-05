@@ -4,7 +4,7 @@ import { verifyPassword } from "./auth-crypto";
 import { getClientIp } from "./auth-csrf";
 import { authJson, authRateLimitResponse } from "./auth-http";
 import type { DbClient } from "./db";
-import { sanitizeDbErrorMessage } from "./db-error";
+import { isPgUniqueViolation, sanitizeDbErrorMessage } from "./db-error";
 import {
   generateSixDigitCode,
   hashVerificationCode,
@@ -22,13 +22,7 @@ export const INVALID_CODE_MESSAGE = "验证码无效或已过期，请重新获�
 export const WRONG_CODE_MESSAGE = "验证码错误";
 export const CODE_LOCKED_MESSAGE = "尝试次数过多，请重新获取验证码";
 
-export function isPgUniqueViolation(error: unknown): boolean {
-  return Boolean(
-    error &&
-      typeof error === "object" &&
-      (error as { code?: unknown }).code === "23505"
-  );
-}
+export { isPgUniqueViolation };
 
 /**
  * Validate `currentPassword` input and verify it against `storedHash`.
@@ -148,7 +142,7 @@ export async function invalidateVerificationCodeById(
 
 export type VerifyCodeResult =
   | { ok: true; codeId: number }
-  | { ok: false; error: string };
+  | { ok: false; locked: boolean; error: string };
 
 /**
  * Validate a candidate 6-digit verification code against the latest unconsumed row for
@@ -177,7 +171,7 @@ export async function verifyVerificationCode(
 
   const row = rows[0];
   if (!row) {
-    return { ok: false, error: INVALID_CODE_MESSAGE };
+    return { ok: false, locked: false, error: INVALID_CODE_MESSAGE };
   }
 
   const codeId = Number(row.id);
@@ -194,7 +188,7 @@ export async function verifyVerificationCode(
     expiresAtMs <= Date.now() ||
     attempts >= VERIFICATION_CODE_MAX_ATTEMPTS
   ) {
-    return { ok: false, error: INVALID_CODE_MESSAGE };
+    return { ok: false, locked: false, error: INVALID_CODE_MESSAGE };
   }
 
   const matched = verifyVerificationCodeHash(
@@ -213,12 +207,11 @@ export async function verifyVerificationCode(
       [codeId, VERIFICATION_CODE_MAX_ATTEMPTS]
     );
     const nextAttempts = Number(incRows[0]?.attempts ?? attempts + 1);
+    const locked = nextAttempts >= VERIFICATION_CODE_MAX_ATTEMPTS;
     return {
       ok: false,
-      error:
-        nextAttempts >= VERIFICATION_CODE_MAX_ATTEMPTS
-          ? CODE_LOCKED_MESSAGE
-          : WRONG_CODE_MESSAGE,
+      locked,
+      error: locked ? CODE_LOCKED_MESSAGE : WRONG_CODE_MESSAGE,
     };
   }
 

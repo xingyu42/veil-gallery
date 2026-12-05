@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
+  isPgUniqueViolation,
   redactConnectionStrings,
   sanitizeDbError,
   sanitizeDbErrorMessage,
@@ -92,5 +93,13 @@ describe("db-error credential sanitization", () => {
     const offlineDb = getDb({ timeoutMs: null })!;
     await expect(offlineDb.query("SELECT 1", [])).resolves.toEqual([{ ok: 1 }]);
     expect(neonMocks.rawQuery).toHaveBeenLastCalledWith("SELECT 1", []);
+  });
+
+  it("classifies PostgreSQL unique violation (23505) errors accurately", () => {
+    expect(isPgUniqueViolation({ code: "23505" })).toBe(true);
+    expect(isPgUniqueViolation(Object.assign(new Error("dup"), { code: "23505" }))).toBe(true);
+    expect(isPgUniqueViolation({ code: "42P01" })).toBe(false);
+    expect(isPgUniqueViolation(null)).toBe(false);
+    expect(isPgUniqueViolation("23505")).toBe(false);
   });
 });

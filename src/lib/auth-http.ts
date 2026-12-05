@@ -1,6 +1,12 @@
 import { NextResponse } from "next/server";
-import { ACCOUNT_UNAVAILABLE_MESSAGE } from "./account-types";
+import { ACCOUNT_UNAVAILABLE_MESSAGE, type AuthUser } from "./account-types";
 import { requireJsonBody, verifySameOrigin } from "./auth-csrf";
+import {
+  AccountDbUnavailableError,
+  applySessionCookie,
+  getSession,
+} from "./auth-session";
+import { getDb, type DbClient } from "./db";
 import type { RateLimitResult } from "./rate-limit";
 import { rateLimitResponseHeaders } from "./upstream-error";
 
@@ -92,4 +98,94 @@ export async function parseJsonObject(
   } catch {
     return null;
   }
+}
+
+export interface MemberSessionContext {
+  user: AuthUser;
+  tokenHash: string | null;
+  refreshedCookieValue: string | null;
+  withRefreshedCookie: <T extends NextResponse>(res: T) => T;
+}
+
+export interface MemberDbContext extends MemberSessionContext {
+  db: DbClient;
+}
+
+export type MemberContextResult<T> =
+  | ({ ok: true } & T)
+  | { ok: false; response: NextResponse };
+
+/**
+ * Resolve the Neon `DbClient` or return a calm Chinese `503` response.
+ */
+export function requireAccountDb():
+  | { ok: true; db: DbClient }
+  | { ok: false; response: NextResponse } {
+  const db = getDb();
+  if (!db) {
+    return { ok: false, response: authUnavailableResponse() };
+  }
+  return { ok: true, db };
+}
+
+/**
+ * Resolve an authenticated Member session (returning `401` if absent or `503` on
+ * `AccountDbUnavailableError`), optionally checking `getDb()` upfront (default `true`),
+ * and attaching a `withRefreshedCookie(res)` helper for sliding session renewal.
+ */
+export async function requireMemberContext(
+  req: Request,
+  options: { requireDb: false }
+): Promise<MemberContextResult<MemberSessionContext>>;
+export async function requireMemberContext(
+  req: Request,
+  options?: { requireDb?: true }
+): Promise<MemberContextResult<MemberDbContext>>;
+export async function requireMemberContext(
+  req: Request,
+  options?: { requireDb?: boolean }
+): Promise<MemberContextResult<MemberSessionContext | MemberDbContext>> {
+  let session;
+  try {
+    session = await getSession(req);
+  } catch (error) {
+    if (error instanceof AccountDbUnavailableError) {
+      return { ok: false, response: authUnavailableResponse() };
+    }
+    return { ok: false, response: authUnavailableResponse() };
+  }
+
+  if (!session.user) {
+    return { ok: false, response: authJson({ error: "请先登录" }, 401) };
+  }
+
+  const withRefreshedCookie = <T extends NextResponse>(res: T): T => {
+    if (session.refreshedCookieValue) {
+      applySessionCookie(res, session.refreshedCookieValue);
+    }
+    return res;
+  };
+
+  if (options?.requireDb ?? true) {
+    const dbResult = requireAccountDb();
+    if (!dbResult.ok) {
+      return dbResult;
+    }
+    return {
+      ok: true,
+      user: session.user,
+      tokenHash: session.tokenHash,
+      refreshedCookieValue: session.refreshedCookieValue,
+      withRefreshedCookie,
+      db: dbResult.db,
+    };
+  }
+
+  return {
+    ok: true,
+    user: session.user,
+    tokenHash: session.tokenHash,
+    refreshedCookieValue: session.refreshedCookieValue,
+    withRefreshedCookie,
+  };
 }

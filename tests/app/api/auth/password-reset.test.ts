@@ -308,14 +308,16 @@ describe("POST /api/auth/password-reset/confirm", () => {
     expect(shortPw.status).toBe(400);
   });
 
-  it("rejects unknown/unverified email generically, locks after 5 wrong codes, updates password hash, revokes all sessions, and clears vg_session if present", async () => {
+  it("rejects unknown/unverified email and wrong codes (<5 attempts) uniformly (anti-enumeration), returns 429 on 5th-attempt lockout, updates password hash, revokes all sessions, and clears vg_session if present", async () => {
     const validHash = hashVerificationCode("334455");
-    let attempts = 4;
+    let attempts = 3;
     let consumed = false;
     let savedPasswordHash = "";
 
+    const queries: Array<{ sql: string; params: unknown[] }> = [];
     const db: DbClient = {
       query: vi.fn(async (sql: string, params: unknown[] = []): Promise<DbRow[]> => {
+        queries.push({ sql, params });
         if (/SELECT\s+id\s+FROM\s+users\s+WHERE\s+email_lower/i.test(sql)) {
           return params[0] === "bound@qq.com" ? [{ id: 12 }] : [];
         }
@@ -335,14 +337,13 @@ describe("POST /api/auth/password-reset/confirm", () => {
           if (attempts >= 5) consumed = true;
           return [{ attempts }];
         }
-        if (/UPDATE\s+verification_codes[\s\S]*consumed_at\s*=\s*NOW\(\)[\s\S]*RETURNING\s+id/i.test(sql)) {
-          if (consumed) return [];
+        if (/WITH\s+consumed\s+AS/i.test(sql)) {
+          if (consumed) {
+            return [{ code_consumed: false, user_updated: false }];
+          }
           consumed = true;
-          return [{ id: 602 }];
-        }
-        if (/UPDATE\s+users\s+SET\s+password_hash/i.test(sql)) {
-          savedPasswordHash = String(params[1] ?? "");
-          return [{ id: 12 }];
+          savedPasswordHash = String(params[2] ?? "");
+          return [{ code_consumed: true, user_updated: true }];
         }
         return [];
       }),
@@ -362,7 +363,20 @@ describe("POST /api/auth/password-reset/confirm", () => {
       error: "验证码无效或已过期，请重新获取",
     });
 
-    // 5th wrong attempt -> locks & consumes code
+    // Wrong code (<5 attempts) for bound email -> IDENTICAL generic 400 (anti-enumeration)
+    const fourthWrong = await resetConfirmPOST(
+      makeReq("http://localhost:3000/api/auth/password-reset/confirm", {
+        email: "bound@qq.com",
+        code: "999999",
+        newPassword: "NewStrongPassword1!",
+      })
+    );
+    expect(fourthWrong.status).toBe(400);
+    await expect(fourthWrong.json()).resolves.toEqual({
+      error: "验证码无效或已过期，请重新获取",
+    });
+
+    // 5th wrong attempt -> 429 lockout & consumes code
     const lockedRes = await resetConfirmPOST(
       makeReq("http://localhost:3000/api/auth/password-reset/confirm", {
         email: "bound@qq.com",
@@ -370,15 +384,29 @@ describe("POST /api/auth/password-reset/confirm", () => {
         newPassword: "NewStrongPassword1!",
       })
     );
-    expect(lockedRes.status).toBe(400);
+    expect(lockedRes.status).toBe(429);
     await expect(lockedRes.json()).resolves.toEqual({
       error: "尝试次数过多，请重新获取验证码",
     });
     expect(mocks.revokeAllUserSessions).not.toHaveBeenCalled();
 
-    // Fresh code -> updates password, revokes all sessions, clears cookie when present
+    // Locked code cannot be used even with the right code -> generic 400
+    const afterLock = await resetConfirmPOST(
+      makeReq("http://localhost:3000/api/auth/password-reset/confirm", {
+        email: "bound@qq.com",
+        code: "334455",
+        newPassword: "NewStrongPassword1!",
+      })
+    );
+    expect(afterLock.status).toBe(400);
+    await expect(afterLock.json()).resolves.toEqual({
+      error: "验证码无效或已过期，请重新获取",
+    });
+
+    // Fresh code -> updates password & consumes code in ONE CTE, revokes all sessions, clears cookie when present
     attempts = 0;
     consumed = false;
+    queries.length = 0;
     const okRes = await resetConfirmPOST(
       makeReq(
         "http://localhost:3000/api/auth/password-reset/confirm",
@@ -395,6 +423,12 @@ describe("POST /api/auth/password-reset/confirm", () => {
     expect(okRes.headers.get("set-cookie")).toContain("Max-Age=0");
     await expect(okRes.json()).resolves.toEqual({ ok: true });
 
+    // 1 user lookup + 1 code lookup + 1 atomic CTE = 3 queries total
+    expect(queries).toHaveLength(3);
+    expect(queries[2]!.sql).toMatch(/WITH\s+consumed\s+AS/i);
+    expect(queries[2]!.sql).toMatch(/UPDATE\s+verification_codes/i);
+    expect(queries[2]!.sql).toMatch(/UPDATE\s+users[\s\S]*password_hash/i);
+    expect(queries[2]!.sql).toMatch(/AND\s+EXISTS\s*\(\s*SELECT\s+1\s+FROM\s+consumed\s*\)/i);
     expect(await verifyPassword("NewStrongPassword1!", savedPasswordHash)).toBe(true);
     expect(mocks.revokeAllUserSessions).toHaveBeenCalledWith(db, 12);
 

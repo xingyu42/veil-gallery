@@ -3,8 +3,6 @@
 import * as Dialog from "@radix-ui/react-dialog";
 import {
   CheckCircle2,
-  Eye,
-  EyeOff,
   Loader2,
   LogOut,
   Mail,
@@ -26,6 +24,7 @@ import {
   verifyBindEmailCode,
 } from "@/lib/me-client";
 import { useAuth } from "./AuthProvider";
+import PasswordInput from "./PasswordInput";
 
 function formatJoinDate(iso: string): string {
   const parsed = Date.parse(iso);
@@ -35,51 +34,144 @@ function formatJoinDate(iso: string): string {
   return new Date(parsed).toISOString().slice(0, 10);
 }
 
-function PasswordInput({
-  id,
-  name,
-  value,
-  onChange,
-  placeholder,
-  autoComplete,
-  disabled,
+function EmailVerificationSection({
+  isRebinding,
+  emailInput,
+  onEmailInputChange,
+  currentPassword,
+  onCurrentPasswordChange,
+  emailCode,
+  onEmailCodeChange,
+  codeSent,
+  resendCooldown,
+  submitting,
+  error,
+  onRequestCode,
+  onVerifySubmit,
 }: {
-  id: string;
-  name: string;
-  value: string;
-  onChange: (next: string) => void;
-  placeholder: string;
-  autoComplete: string;
-  disabled?: boolean;
+  isRebinding: boolean;
+  emailInput: string;
+  onEmailInputChange: (next: string) => void;
+  currentPassword: string;
+  onCurrentPasswordChange: (next: string) => void;
+  emailCode: string;
+  onEmailCodeChange: (next: string) => void;
+  codeSent: boolean;
+  resendCooldown: number;
+  submitting: boolean;
+  error: string | null;
+  onRequestCode: () => void;
+  onVerifySubmit: (e: FormEvent<HTMLFormElement>) => void;
 }) {
-  const [visible, setVisible] = useState(false);
+  const emailFieldId = useId();
+  const emailPasswordId = useId();
+  const emailCodeId = useId();
 
   return (
-    <div className="relative flex items-center">
-      <input
-        id={id}
-        name={name}
-        type={visible ? "text" : "password"}
-        autoComplete={autoComplete}
-        value={value}
-        onChange={(e) => onChange(e.target.value)}
-        placeholder={placeholder}
-        disabled={disabled}
-        className="h-10 w-full rounded-lg border border-border bg-background pl-3 pr-10 text-sm text-foreground placeholder:text-subtle transition-colors duration-150 ease-[var(--ease-out)] hover:bg-surface-hover/50 focus:bg-background disabled:opacity-60"
-      />
-      <button
-        type="button"
-        onClick={() => setVisible((prev) => !prev)}
-        aria-label={visible ? "隐藏密码" : "显示密码"}
-        className="absolute right-1.5 flex h-7 w-7 items-center justify-center rounded-md text-subtle transition-colors hover:text-foreground"
-      >
-        {visible ? (
-          <EyeOff className="h-3.5 w-3.5" strokeWidth={1.75} aria-hidden="true" />
-        ) : (
-          <Eye className="h-3.5 w-3.5" strokeWidth={1.75} aria-hidden="true" />
-        )}
-      </button>
-    </div>
+    <form
+      onSubmit={onVerifySubmit}
+      className={
+        isRebinding ? "space-y-3 rounded-lg bg-background p-3.5" : "space-y-3"
+      }
+      noValidate
+    >
+      {isRebinding && (
+        <div>
+          <label
+            htmlFor={emailPasswordId}
+            className="mb-1.5 block text-xs font-medium text-muted"
+          >
+            当前密码
+          </label>
+          <PasswordInput
+            id={emailPasswordId}
+            name="emailCurrentPassword"
+            value={currentPassword}
+            onChange={onCurrentPasswordChange}
+            placeholder="更换邮箱需先验证当前密码"
+            autoComplete="current-password"
+            disabled={submitting}
+          />
+        </div>
+      )}
+
+      <div>
+        <label
+          htmlFor={emailFieldId}
+          className="mb-1.5 block text-xs font-medium text-muted"
+        >
+          {isRebinding ? "新邮箱地址" : "邮箱地址"}
+        </label>
+        <div className="flex flex-col gap-2 sm:flex-row">
+          <input
+            id={emailFieldId}
+            name="email"
+            type="email"
+            autoComplete="email"
+            value={emailInput}
+            onChange={(e) => onEmailInputChange(e.target.value)}
+            placeholder="name@example.com"
+            disabled={submitting}
+            className="h-10 min-w-0 flex-1 rounded-lg border border-border bg-background px-3 text-sm text-foreground placeholder:text-subtle disabled:opacity-60"
+          />
+          <button
+            type="button"
+            onClick={onRequestCode}
+            disabled={submitting || resendCooldown > 0}
+            className={`inline-flex h-10 shrink-0 items-center justify-center rounded-full px-4 text-xs font-medium tabular-nums text-foreground transition-colors duration-150 hover:bg-surface-hover disabled:opacity-50 ${
+              isRebinding ? "bg-surface" : "bg-background"
+            }`}
+          >
+            {resendCooldown > 0 ? `重新发送 (${resendCooldown}s)` : "发送验证码"}
+          </button>
+        </div>
+      </div>
+
+      {codeSent && (
+        <div>
+          <label
+            htmlFor={emailCodeId}
+            className="mb-1.5 block text-xs font-medium text-muted"
+          >
+            6 位验证码
+          </label>
+          <div className="flex flex-col gap-2 sm:flex-row">
+            <input
+              id={emailCodeId}
+              name="code"
+              type="text"
+              inputMode="numeric"
+              autoComplete="one-time-code"
+              maxLength={6}
+              value={emailCode}
+              onChange={(e) => onEmailCodeChange(e.target.value)}
+              placeholder="请输入 6 位数字验证码"
+              disabled={submitting}
+              className="h-10 min-w-0 flex-1 rounded-lg border border-border bg-background px-3 font-mono text-sm tabular-nums text-foreground placeholder:font-sans placeholder:text-subtle disabled:opacity-60"
+            />
+            <button
+              type="submit"
+              disabled={submitting}
+              className="inline-flex h-10 shrink-0 items-center justify-center gap-1.5 rounded-full bg-accent px-4 text-xs font-medium text-accent-foreground transition-opacity duration-150 hover:opacity-90 disabled:opacity-60"
+            >
+              {submitting && (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+              )}
+              <span>{isRebinding ? "确认换绑" : "确认绑定"}</span>
+            </button>
+          </div>
+        </div>
+      )}
+
+      {error && (
+        <div
+          role="alert"
+          className="rounded-lg border border-status-danger/30 bg-status-danger/10 px-3 py-2 text-xs text-status-danger"
+        >
+          {error}
+        </div>
+      )}
+    </form>
   );
 }
 
@@ -411,9 +503,6 @@ export function MeSettingsPanel() {
   // Delete account dialog
   const [deleteDialogOpen, setDeleteDialogOpen] = useState(false);
 
-  const emailFieldId = useId();
-  const emailPasswordId = useId();
-  const emailCodeId = useId();
   const pwCurrentId = useId();
   const pwNewId = useId();
 
@@ -652,109 +741,21 @@ export function MeSettingsPanel() {
                 </div>
 
                 {rebindOpen && (
-                  <form
-                    onSubmit={handleVerifyEmailCode}
-                    className="space-y-3 rounded-lg bg-background p-3.5"
-                    noValidate
-                  >
-                    <div>
-                      <label
-                        htmlFor={emailPasswordId}
-                        className="mb-1.5 block text-xs font-medium text-muted"
-                      >
-                        当前密码
-                      </label>
-                      <PasswordInput
-                        id={emailPasswordId}
-                        name="emailCurrentPassword"
-                        value={emailCurrentPassword}
-                        onChange={setEmailCurrentPassword}
-                        placeholder="更换邮箱需先验证当前密码"
-                        autoComplete="current-password"
-                        disabled={emailSubmitting}
-                      />
-                    </div>
-
-                    <div>
-                      <label
-                        htmlFor={emailFieldId}
-                        className="mb-1.5 block text-xs font-medium text-muted"
-                      >
-                        新邮箱地址
-                      </label>
-                      <div className="flex flex-col gap-2 sm:flex-row">
-                        <input
-                          id={emailFieldId}
-                          name="email"
-                          type="email"
-                          autoComplete="email"
-                          value={emailInput}
-                          onChange={(e) => setEmailInput(e.target.value)}
-                          placeholder="name@example.com"
-                          disabled={emailSubmitting}
-                          className="h-10 min-w-0 flex-1 rounded-lg border border-border bg-background px-3 text-sm text-foreground placeholder:text-subtle disabled:opacity-60"
-                        />
-                        <button
-                          type="button"
-                          onClick={() => void handleRequestEmailCode()}
-                          disabled={emailSubmitting || resendCooldown > 0}
-                          className="inline-flex h-10 shrink-0 items-center justify-center rounded-full bg-surface px-4 text-xs font-medium tabular-nums text-foreground transition-colors duration-150 hover:bg-surface-hover disabled:opacity-50"
-                        >
-                          {resendCooldown > 0
-                            ? `重新发送 (${resendCooldown}s)`
-                            : "发送验证码"}
-                        </button>
-                      </div>
-                    </div>
-
-                    {codeSent && (
-                      <div>
-                        <label
-                          htmlFor={emailCodeId}
-                          className="mb-1.5 block text-xs font-medium text-muted"
-                        >
-                          6 位验证码
-                        </label>
-                        <div className="flex flex-col gap-2 sm:flex-row">
-                          <input
-                            id={emailCodeId}
-                            name="code"
-                            type="text"
-                            inputMode="numeric"
-                            autoComplete="one-time-code"
-                            maxLength={6}
-                            value={emailCode}
-                            onChange={(e) => setEmailCode(e.target.value)}
-                            placeholder="请输入 6 位数字验证码"
-                            disabled={emailSubmitting}
-                            className="h-10 min-w-0 flex-1 rounded-lg border border-border bg-background px-3 font-mono text-sm tabular-nums text-foreground placeholder:font-sans placeholder:text-subtle disabled:opacity-60"
-                          />
-                          <button
-                            type="submit"
-                            disabled={emailSubmitting}
-                            className="inline-flex h-10 shrink-0 items-center justify-center gap-1.5 rounded-full bg-accent px-4 text-xs font-medium text-accent-foreground transition-opacity duration-150 hover:opacity-90 disabled:opacity-60"
-                          >
-                            {emailSubmitting && (
-                              <Loader2
-                                className="h-3.5 w-3.5 animate-spin"
-                                aria-hidden="true"
-                              />
-                            )}
-                            <span>确认换绑</span>
-                          </button>
-                        </div>
-                      </div>
-                    )}
-
-                    {emailError && (
-                      <div
-                        role="alert"
-                        className="rounded-lg border border-status-danger/30 bg-status-danger/10 px-3 py-2 text-xs text-status-danger"
-                      >
-                        {emailError}
-                      </div>
-                    )}
-                  </form>
+                  <EmailVerificationSection
+                    isRebinding
+                    emailInput={emailInput}
+                    onEmailInputChange={setEmailInput}
+                    currentPassword={emailCurrentPassword}
+                    onCurrentPasswordChange={setEmailCurrentPassword}
+                    emailCode={emailCode}
+                    onEmailCodeChange={setEmailCode}
+                    codeSent={codeSent}
+                    resendCooldown={resendCooldown}
+                    submitting={emailSubmitting}
+                    error={emailError}
+                    onRequestCode={() => void handleRequestEmailCode()}
+                    onVerifySubmit={handleVerifyEmailCode}
+                  />
                 )}
 
                 <UnbindEmailDialog
@@ -775,91 +776,21 @@ export function MeSettingsPanel() {
                 <p className="text-xs leading-relaxed text-muted">
                   当前未绑定邮箱。绑定后可在忘记密码时接收 6 位验证码重设密码。
                 </p>
-                <form
-                  onSubmit={handleVerifyEmailCode}
-                  className="space-y-3"
-                  noValidate
-                >
-                  <div>
-                    <label
-                      htmlFor={emailFieldId}
-                      className="mb-1.5 block text-xs font-medium text-muted"
-                    >
-                      邮箱地址
-                    </label>
-                    <div className="flex flex-col gap-2 sm:flex-row">
-                      <input
-                        id={emailFieldId}
-                        name="email"
-                        type="email"
-                        autoComplete="email"
-                        value={emailInput}
-                        onChange={(e) => setEmailInput(e.target.value)}
-                        placeholder="name@example.com"
-                        disabled={emailSubmitting}
-                        className="h-10 min-w-0 flex-1 rounded-lg border border-border bg-background px-3 text-sm text-foreground placeholder:text-subtle disabled:opacity-60"
-                      />
-                      <button
-                        type="button"
-                        onClick={() => void handleRequestEmailCode()}
-                        disabled={emailSubmitting || resendCooldown > 0}
-                        className="inline-flex h-10 shrink-0 items-center justify-center rounded-full bg-background px-4 text-xs font-medium tabular-nums text-foreground transition-colors duration-150 hover:bg-surface-hover disabled:opacity-50"
-                      >
-                        {resendCooldown > 0
-                          ? `重新发送 (${resendCooldown}s)`
-                          : "发送验证码"}
-                      </button>
-                    </div>
-                  </div>
-
-                  {codeSent && (
-                    <div>
-                      <label
-                        htmlFor={emailCodeId}
-                        className="mb-1.5 block text-xs font-medium text-muted"
-                      >
-                        6 位验证码
-                      </label>
-                      <div className="flex flex-col gap-2 sm:flex-row">
-                        <input
-                          id={emailCodeId}
-                          name="code"
-                          type="text"
-                          inputMode="numeric"
-                          autoComplete="one-time-code"
-                          maxLength={6}
-                          value={emailCode}
-                          onChange={(e) => setEmailCode(e.target.value)}
-                          placeholder="请输入 6 位数字验证码"
-                          disabled={emailSubmitting}
-                          className="h-10 min-w-0 flex-1 rounded-lg border border-border bg-background px-3 font-mono text-sm tabular-nums text-foreground placeholder:font-sans placeholder:text-subtle disabled:opacity-60"
-                        />
-                        <button
-                          type="submit"
-                          disabled={emailSubmitting}
-                          className="inline-flex h-10 shrink-0 items-center justify-center gap-1.5 rounded-full bg-accent px-4 text-xs font-medium text-accent-foreground transition-opacity duration-150 hover:opacity-90 disabled:opacity-60"
-                        >
-                          {emailSubmitting && (
-                            <Loader2
-                              className="h-3.5 w-3.5 animate-spin"
-                              aria-hidden="true"
-                            />
-                          )}
-                          <span>确认绑定</span>
-                        </button>
-                      </div>
-                    </div>
-                  )}
-
-                  {emailError && (
-                    <div
-                      role="alert"
-                      className="rounded-lg border border-status-danger/30 bg-status-danger/10 px-3 py-2 text-xs text-status-danger"
-                    >
-                      {emailError}
-                    </div>
-                  )}
-                </form>
+                <EmailVerificationSection
+                  isRebinding={false}
+                  emailInput={emailInput}
+                  onEmailInputChange={setEmailInput}
+                  currentPassword={emailCurrentPassword}
+                  onCurrentPasswordChange={setEmailCurrentPassword}
+                  emailCode={emailCode}
+                  onEmailCodeChange={setEmailCode}
+                  codeSent={codeSent}
+                  resendCooldown={resendCooldown}
+                  submitting={emailSubmitting}
+                  error={emailError}
+                  onRequestCode={() => void handleRequestEmailCode()}
+                  onVerifySubmit={handleVerifyEmailCode}
+                />
               </>
             )}
           </div>

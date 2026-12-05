@@ -3,14 +3,12 @@ import {
   authJson,
   authUnavailableResponse,
   guardSameOrigin,
+  requireMemberContext,
 } from "@/lib/auth-http";
 import {
-  AccountDbUnavailableError,
   clearSessionCookie,
-  getSession,
   revokeAllUserSessions,
 } from "@/lib/auth-session";
-import { getDb } from "@/lib/db";
 import { sanitizeDbErrorMessage } from "@/lib/db-error";
 
 export const runtime = "nodejs";
@@ -22,27 +20,11 @@ export async function POST(req: NextRequest) {
   const originError = guardSameOrigin(req);
   if (originError) return originError;
 
-  let session;
-  try {
-    session = await getSession(req);
-  } catch (error) {
-    if (error instanceof AccountDbUnavailableError) {
-      return authUnavailableResponse();
-    }
-    return authUnavailableResponse();
-  }
-
-  if (!session.user) {
-    return authJson({ error: "请先登录" }, 401);
-  }
-
-  const db = getDb();
-  if (!db) {
-    return authUnavailableResponse();
-  }
+  const ctx = await requireMemberContext(req);
+  if (!ctx.ok) return ctx.response;
 
   try {
-    await revokeAllUserSessions(db, session.user.id);
+    await revokeAllUserSessions(ctx.db, ctx.user.id);
     return clearSessionCookie(authJson({ ok: true }, 200));
   } catch (error) {
     console.error("[auth/logout-all] Failed:", sanitizeDbErrorMessage(error));

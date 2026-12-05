@@ -1,14 +1,15 @@
 import { NextRequest, type NextResponse } from "next/server";
 import { scheduleMissingGalleryEnrichment } from "@/lib/account-galleries";
-import type { AuthUser } from "@/lib/account-types";
+import { type AuthUser, parsePositiveIntId } from "@/lib/account-types";
 import {
   authJson,
   authRateLimitResponse,
   authUnavailableResponse,
   guardSameOrigin,
+  requireAccountDb,
+  requireMemberContext,
 } from "@/lib/auth-http";
-import { applySessionCookie, getSession } from "@/lib/auth-session";
-import { getDb, type DbClient } from "@/lib/db";
+import type { DbClient } from "@/lib/db";
 import { sanitizeDbErrorMessage } from "@/lib/db-error";
 import {
   applyGalleryLikeScore,
@@ -19,26 +20,15 @@ import { checkMeInteractRateLimit } from "@/lib/rate-limit";
 
 export const runtime = "nodejs";
 
-const PG_INT4_MAX = 2_147_483_647;
-
 interface RouteContext {
   params: Promise<{ galleryId: string }>;
 }
 
 interface AuthorizedLikeRequest {
   user: AuthUser;
-  refreshedCookieValue: string | null;
+  withRefreshedCookie: <T extends NextResponse>(res: T) => T;
   galleryId: number;
   db: DbClient;
-}
-
-function parsePositiveGalleryId(raw: string): number | null {
-  if (!/^[1-9]\d*$/.test(raw)) return null;
-  const id = Number(raw);
-  if (!Number.isSafeInteger(id) || id <= 0 || id > PG_INT4_MAX) {
-    return null;
-  }
-  return id;
 }
 
 async function authorizeLikeMutation(
@@ -48,38 +38,28 @@ async function authorizeLikeMutation(
   const originError = guardSameOrigin(req);
   if (originError) return originError;
 
-  let session;
-  try {
-    session = await getSession(req);
-  } catch {
-    return authUnavailableResponse();
-  }
+  const ctx = await requireMemberContext(req, { requireDb: false });
+  if (!ctx.ok) return ctx.response;
 
-  if (!session.user) {
-    return authJson({ error: "请先登录" }, 401);
-  }
-
-  const rl = await checkMeInteractRateLimit(session.user.id);
+  const rl = await checkMeInteractRateLimit(ctx.user.id);
   if (!rl.allowed) {
     return authRateLimitResponse(rl, "操作过于频繁，请稍后再试");
   }
 
   const { galleryId: rawId } = await context.params;
-  const galleryId = parsePositiveGalleryId(rawId);
+  const galleryId = parsePositiveIntId(rawId);
   if (!galleryId) {
     return authJson({ error: "无效的图集编号" }, 400);
   }
 
-  const db = getDb();
-  if (!db) {
-    return authUnavailableResponse();
-  }
+  const dbResult = requireAccountDb();
+  if (!dbResult.ok) return dbResult.response;
 
   return {
-    user: session.user,
-    refreshedCookieValue: session.refreshedCookieValue,
+    user: ctx.user,
+    withRefreshedCookie: ctx.withRefreshedCookie,
     galleryId,
-    db,
+    db: dbResult.db,
   };
 }
 
@@ -103,7 +83,7 @@ export async function PUT(req: NextRequest, context: RouteContext) {
   const auth = await authorizeLikeMutation(req, context);
   if ("status" in auth) return auth;
 
-  const { user, refreshedCookieValue, galleryId, db } = auth;
+  const { user, withRefreshedCookie, galleryId, db } = auth;
 
   try {
     const insertedRows = await db.query(
@@ -148,11 +128,9 @@ export async function PUT(req: NextRequest, context: RouteContext) {
     }
 
     const likeCount = await queryAuthoritativeLikeCount(db, galleryId);
-    const res = authJson({ galleryId, liked: true, likeCount }, 200);
-    if (refreshedCookieValue) {
-      applySessionCookie(res, refreshedCookieValue);
-    }
-    return res;
+    return withRefreshedCookie(
+      authJson({ galleryId, liked: true, likeCount }, 200)
+    );
   } catch (error) {
     console.error("[me/likes] PUT failed:", sanitizeDbErrorMessage(error));
     return authUnavailableResponse();
@@ -167,7 +145,7 @@ export async function DELETE(req: NextRequest, context: RouteContext) {
   const auth = await authorizeLikeMutation(req, context);
   if ("status" in auth) return auth;
 
-  const { user, refreshedCookieValue, galleryId, db } = auth;
+  const { user, withRefreshedCookie, galleryId, db } = auth;
 
   try {
     const deletedRows = await db.query(
@@ -188,11 +166,9 @@ export async function DELETE(req: NextRequest, context: RouteContext) {
     }
 
     const likeCount = await queryAuthoritativeLikeCount(db, galleryId);
-    const res = authJson({ galleryId, liked: false, likeCount }, 200);
-    if (refreshedCookieValue) {
-      applySessionCookie(res, refreshedCookieValue);
-    }
-    return res;
+    return withRefreshedCookie(
+      authJson({ galleryId, liked: false, likeCount }, 200)
+    );
   } catch (error) {
     console.error("[me/likes] DELETE failed:", sanitizeDbErrorMessage(error));
     return authUnavailableResponse();

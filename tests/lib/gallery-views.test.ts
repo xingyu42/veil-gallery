@@ -55,6 +55,20 @@ function statefulRedis() {
       z!.set(member, next);
       return 1;
     }
+    if (script.includes("HEXISTS")) {
+      const hashKey = keys[0]!;
+      const member = args[0]!;
+      let h = hashes.get(hashKey);
+      if (!h) {
+        h = new Map();
+        hashes.set(hashKey, h);
+      }
+      if (h.has(member)) {
+        return 0;
+      }
+      h.set(member, args[1]!);
+      return 1;
+    }
     if (script.includes("HGET")) {
       const hashKey = keys[0]!;
       const member = args[0]!;
@@ -331,6 +345,16 @@ describe("like counts & composite popularity score", () => {
     expect(redis.zsets.get("gallery:pv:week:2026-W49")?.get("447")).toBe(6);
     expect(redis.zsets.get("gallery:pv:month:2026-12")?.get("447")).toBe(6);
     expect(redis.kv.has("gallery:likes:447")).toBe(false);
+
+    // Existing gallery:info snapshot must NOT be overwritten or re-serialized on like
+    const beforeRaw = redis.hashes.get("gallery:info")!.get("447")!;
+    await applyGalleryLikeScore(8, 447, {
+      title: "Different Title",
+      coverId: 9999,
+      category: "Other",
+      imageCount: 99,
+    });
+    expect(redis.hashes.get("gallery:info")!.get("447")).toBe(beforeRaw);
 
     // Snapshot without title/cover must not overwrite gallery:info
     await applyGalleryLikeScore(8, 447, { title: "   ", coverId: 0 });

@@ -6,23 +6,20 @@ import {
   guardJsonMutation,
   isEmailEnabled,
   parseJsonObject,
+  requireAccountDb,
+  requireMemberContext,
 } from "@/lib/auth-http";
 import {
-  AccountDbUnavailableError,
-  applySessionCookie,
   clearSessionCookie,
-  getSession,
   invalidateUserSessionCaches,
   mapUserRowToAuthUser,
 } from "@/lib/auth-session";
 import {
-  consumeVerificationCode,
   INVALID_CODE_MESSAGE,
-  isPgUniqueViolation,
   verifyVerificationCode,
 } from "@/lib/auth-verification";
-import { getDb } from "@/lib/db";
-import { sanitizeDbErrorMessage } from "@/lib/db-error";
+import { isPgUniqueViolation, sanitizeDbErrorMessage } from "@/lib/db-error";
+import { VERIFICATION_CODE_MAX_ATTEMPTS } from "@/lib/email-resend";
 
 export const runtime = "nodejs";
 
@@ -37,19 +34,8 @@ export async function POST(req: NextRequest) {
     return authJson({ error: "邮箱功能暂未开启" }, 404);
   }
 
-  let session;
-  try {
-    session = await getSession(req);
-  } catch (error) {
-    if (error instanceof AccountDbUnavailableError) {
-      return authUnavailableResponse();
-    }
-    return authUnavailableResponse();
-  }
-
-  if (!session.user) {
-    return authJson({ error: "请先登录" }, 401);
-  }
+  const ctx = await requireMemberContext(req, { requireDb: false });
+  if (!ctx.ok) return ctx.response;
 
   const body = await parseJsonObject(req);
   if (!body) {
@@ -66,62 +52,97 @@ export async function POST(req: NextRequest) {
     return authJson({ error: codeCheck.error }, 400);
   }
 
-  const db = getDb();
-  if (!db) {
-    return authUnavailableResponse();
-  }
+  const dbResult = requireAccountDb();
+  if (!dbResult.ok) return dbResult.response;
+  const { db } = dbResult;
 
   try {
     const verification = await verifyVerificationCode(db, {
       purpose: "bind_email",
-      userId: session.user.id,
+      userId: ctx.user.id,
       emailLower: emailCheck.emailLower,
       code: codeCheck.code,
     });
     if (!verification.ok) {
-      return authJson({ error: verification.error }, 400);
+      return authJson(
+        { error: verification.error },
+        verification.locked ? 429 : 400
+      );
     }
 
-    const conflictRows = await db.query(
-      `SELECT id
-       FROM users
-       WHERE email_lower = $1
-         AND id <> $2
-       LIMIT 1`,
-      [emailCheck.emailLower, session.user.id]
+    const cteRows = await db.query(
+      `WITH conflict AS (
+         SELECT 1 AS hit
+         FROM users
+         WHERE email_lower = $3
+           AND id <> $1
+         LIMIT 1
+       ),
+       target_user AS (
+         SELECT 1 AS hit
+         FROM users
+         WHERE id = $1
+       ),
+       consumed AS (
+         UPDATE verification_codes
+         SET consumed_at = NOW()
+         WHERE id = $4
+           AND user_id = $1
+           AND consumed_at IS NULL
+           AND expires_at > NOW()
+           AND attempts < $5
+           AND EXISTS (SELECT 1 FROM target_user)
+           AND NOT EXISTS (SELECT 1 FROM conflict)
+         RETURNING id
+       ),
+       updated_user AS (
+         UPDATE users
+         SET email = $2,
+             email_lower = $3,
+             email_verified_at = NOW(),
+             updated_at = NOW()
+         WHERE id = $1
+           AND EXISTS (SELECT 1 FROM consumed)
+           AND NOT EXISTS (SELECT 1 FROM conflict)
+         RETURNING id, username, email, email_lower, email_verified_at, history_paused, created_at
+       )
+       SELECT
+         EXISTS (SELECT 1 FROM conflict) AS has_conflict,
+         EXISTS (SELECT 1 FROM target_user) AS has_user,
+         EXISTS (SELECT 1 FROM consumed) AS code_consumed,
+         u.id,
+         u.username,
+         u.email,
+         u.email_lower,
+         u.email_verified_at,
+         u.history_paused,
+         u.created_at
+       FROM (SELECT 1) AS _
+       LEFT JOIN updated_user u ON TRUE`,
+      [
+        ctx.user.id,
+        emailCheck.email,
+        emailCheck.emailLower,
+        verification.codeId,
+        VERIFICATION_CODE_MAX_ATTEMPTS,
+      ]
     );
-    if (conflictRows.length > 0) {
+
+    const row = cteRows[0];
+    if (!row || row.has_user === false) {
+      return clearSessionCookie(authJson({ error: "请先登录" }, 401));
+    }
+    if (row.has_conflict) {
       return authJson({ error: "该邮箱已被其他账号使用" }, 409);
     }
-
-    const consumed = await consumeVerificationCode(db, verification.codeId);
-    if (!consumed) {
+    if (!row.code_consumed || row.id == null) {
       return authJson({ error: INVALID_CODE_MESSAGE }, 400);
     }
 
-    const userRows = await db.query(
-      `UPDATE users
-       SET email = $2,
-           email_lower = $3,
-           email_verified_at = NOW(),
-           updated_at = NOW()
-       WHERE id = $1
-       RETURNING id, username, email, email_lower, email_verified_at, history_paused, created_at`,
-      [session.user.id, emailCheck.email, emailCheck.emailLower]
-    );
-
-    if (userRows.length === 0) {
-      return clearSessionCookie(authJson({ error: "请先登录" }, 401));
-    }
-
-    const user = mapUserRowToAuthUser(userRows[0]!);
+    const user = mapUserRowToAuthUser(row);
     await invalidateUserSessionCaches(db, user.id);
 
-    const res = authJson({ user }, 200);
-    if (session.refreshedCookieValue) {
-      applySessionCookie(res, session.refreshedCookieValue);
-    }
-    return res;
+    return ctx.withRefreshedCookie(authJson({ user }, 200));
   } catch (error) {
     if (isPgUniqueViolation(error)) {
       return authJson({ error: "该邮箱已被其他账号使用" }, 409);
