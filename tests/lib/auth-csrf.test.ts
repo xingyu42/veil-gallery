@@ -1,5 +1,5 @@
 import { NextRequest } from "next/server";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import { getClientIp, requireJsonBody, verifySameOrigin } from "@/lib/auth-csrf";
 
 function makePost(
@@ -140,26 +140,171 @@ describe("auth-csrf", () => {
     ).toBe(false);
   });
 
-  it("extracts client IP from x-forwarded-for, x-real-ip, or falls back to unknown", () => {
-    expect(
-      getClientIp(
-        makePost("http://localhost:3000/api/auth/login", {
-          "x-forwarded-for": "203.0.113.5, 10.0.0.1",
-          "x-real-ip": "198.51.100.2",
-        })
-      )
-    ).toBe("203.0.113.5");
+  describe("getClientIp trusted proxy extraction", () => {
+    const ORIGINAL_ENV = {
+      VERCEL: process.env.VERCEL,
+      TRUST_PROXY: process.env.TRUST_PROXY,
+      TRUST_PROXY_HOPS: process.env.TRUST_PROXY_HOPS,
+    };
 
-    expect(
-      getClientIp(
-        makePost("http://localhost:3000/api/auth/login", {
-          "x-real-ip": "198.51.100.2",
-        })
-      )
-    ).toBe("198.51.100.2");
+    afterEach(() => {
+      for (const key of ["VERCEL", "TRUST_PROXY", "TRUST_PROXY_HOPS"] as const) {
+        if (ORIGINAL_ENV[key] === undefined) {
+          delete process.env[key];
+        } else {
+          process.env[key] = ORIGINAL_ENV[key];
+        }
+      }
+    });
 
-    expect(getClientIp(makePost("http://localhost:3000/api/auth/login"))).toBe(
-      "unknown"
-    );
+    it("prefers valid x-real-ip and falls back to rightmost valid x-forwarded-for in default mode", () => {
+      delete process.env.VERCEL;
+      delete process.env.TRUST_PROXY;
+      delete process.env.TRUST_PROXY_HOPS;
+
+      // x-real-ip takes priority over spoofable left-most x-forwarded-for
+      expect(
+        getClientIp(
+          makePost("http://localhost:3000/api/auth/login", {
+            "x-forwarded-for": "1.1.1.1, 203.0.113.5",
+            "x-real-ip": "198.51.100.2",
+          })
+        )
+      ).toBe("198.51.100.2");
+
+      // Without x-real-ip, takes rightmost valid IP from x-forwarded-for (ignores client-prepended spoof)
+      expect(
+        getClientIp(
+          makePost("http://localhost:3000/api/auth/login", {
+            "x-forwarded-for": "1.1.1.1, 203.0.113.5:54321",
+          })
+        )
+      ).toBe("203.0.113.5");
+
+      // Supports bracketed IPv6 with port and rejects malformed strings
+      expect(
+        getClientIp(
+          makePost("http://localhost:3000/api/auth/login", {
+            "x-forwarded-for": "spoofed-value, [2001:db8::1]:443, not-an-ip",
+          })
+        )
+      ).toBe("2001:db8::1");
+
+      expect(
+        getClientIp(
+          makePost("http://localhost:3000/api/auth/login", {
+            "x-real-ip": "not-an-ip",
+            "x-forwarded-for": "evil;drop table, 999.999.999.999",
+          })
+        )
+      ).toBe("unknown");
+
+      expect(getClientIp(makePost("http://localhost:3000/api/auth/login"))).toBe(
+        "unknown"
+      );
+    });
+
+    it("uses platform headers on Vercel (VERCEL=1 or TRUST_PROXY=vercel)", () => {
+      delete process.env.TRUST_PROXY;
+      delete process.env.TRUST_PROXY_HOPS;
+      process.env.VERCEL = "1";
+
+      expect(
+        getClientIp(
+          makePost("http://localhost:3000/api/auth/login", {
+            "x-forwarded-for": "1.1.1.1, 10.0.0.1",
+            "x-real-ip": "198.51.100.2",
+            "x-vercel-forwarded-for": "203.0.113.9",
+          })
+        )
+      ).toBe("203.0.113.9");
+
+      expect(
+        getClientIp(
+          makePost("http://localhost:3000/api/auth/login", {
+            "x-forwarded-for": "1.1.1.1, 10.0.0.1",
+            "x-real-ip": "198.51.100.2",
+          })
+        )
+      ).toBe("198.51.100.2");
+
+      delete process.env.VERCEL;
+      process.env.TRUST_PROXY = "vercel";
+      expect(
+        getClientIp(
+          makePost("http://localhost:3000/api/auth/login", {
+            "x-forwarded-for": "1.1.1.1, 203.0.113.44",
+          })
+        )
+      ).toBe("203.0.113.44");
+    });
+
+    it("uses cf-connecting-ip when TRUST_PROXY=cloudflare and ignores spoofed headers", () => {
+      delete process.env.VERCEL;
+      delete process.env.TRUST_PROXY_HOPS;
+      process.env.TRUST_PROXY = "cloudflare";
+
+      expect(
+        getClientIp(
+          makePost("http://localhost:3000/api/auth/login", {
+            "cf-connecting-ip": "203.0.113.77",
+            "x-forwarded-for": "1.1.1.1",
+            "x-real-ip": "198.51.100.2",
+          })
+        )
+      ).toBe("203.0.113.77");
+
+      expect(
+        getClientIp(
+          makePost("http://localhost:3000/api/auth/login", {
+            "x-forwarded-for": "1.1.1.1",
+            "x-real-ip": "198.51.100.2",
+          })
+        )
+      ).toBe("unknown");
+    });
+
+    it("counts from right when TRUST_PROXY_HOPS=N is configured", () => {
+      delete process.env.VERCEL;
+      delete process.env.TRUST_PROXY;
+      process.env.TRUST_PROXY_HOPS = "2";
+
+      expect(
+        getClientIp(
+          makePost("http://localhost:3000/api/auth/login", {
+            "x-forwarded-for": "1.1.1.1, 203.0.113.10, 10.0.0.5",
+            "x-real-ip": "198.51.100.2",
+          })
+        )
+      ).toBe("203.0.113.10");
+
+      // Invalid strings in XFF are filtered out before indexing
+      expect(
+        getClientIp(
+          makePost("http://localhost:3000/api/auth/login", {
+            "x-forwarded-for": "bogus, 203.0.113.11, 10.0.0.5",
+          })
+        )
+      ).toBe("203.0.113.11");
+    });
+
+    it("ignores all proxy headers when TRUST_PROXY is none or false", () => {
+      delete process.env.VERCEL;
+      delete process.env.TRUST_PROXY_HOPS;
+
+      for (const mode of ["none", "false"]) {
+        process.env.TRUST_PROXY = mode;
+        expect(
+          getClientIp(
+            makePost("http://localhost:3000/api/auth/login", {
+              "x-vercel-forwarded-for": "203.0.113.9",
+              "cf-connecting-ip": "203.0.113.77",
+              "x-real-ip": "198.51.100.2",
+              "x-forwarded-for": "203.0.113.5",
+            })
+          )
+        ).toBe("unknown");
+      }
+    });
   });
 });

@@ -42,6 +42,7 @@ import {
   checkAuthRegisterRateLimit,
   checkImageUpstreamRateLimit,
   checkMeInteractRateLimit,
+  checkMeSensitivePasswordRateLimit,
   imageProxyRateLimit,
 } from "@/lib/rate-limit";
 
@@ -143,6 +144,10 @@ describe("account and interaction rate limiters", () => {
       allowed: true,
       limit: 60,
     });
+    await expect(checkMeSensitivePasswordRateLimit(42)).resolves.toMatchObject({
+      allowed: true,
+      limit: 10,
+    });
   });
 
   it("configures exact Upstash sliding windows, prefixes, and keys and returns 429 metadata when denied", async () => {
@@ -167,6 +172,7 @@ describe("account and interaction rate limiters", () => {
     await checkAuthEmailHourEmailRateLimit("Alice@QQ.COM");
     await checkAuthEmailHourIpRateLimit("203.0.113.9");
     await checkMeInteractRateLimit(77);
+    await checkMeSensitivePasswordRateLimit(77);
 
     expect(mocks.limitImpl.mock.calls).toEqual([
       ["rl:auth-register", "203.0.113.9"],
@@ -176,6 +182,7 @@ describe("account and interaction rate limiters", () => {
       ["rl:auth-email-hour", "email:alice@qq.com"],
       ["rl:auth-email-hour", "ip:203.0.113.9"],
       ["rl:me-interact", "user:77"],
+      ["rl:me-sensitive-pwd", "user:77"],
     ]);
 
     expect(mocks.ratelimitInstances).toEqual([
@@ -186,6 +193,7 @@ describe("account and interaction rate limiters", () => {
       { prefix: "rl:auth-email-hour", limiter: { tokens: 5, window: "3600 s" } },
       { prefix: "rl:auth-email-hour", limiter: { tokens: 10, window: "3600 s" } },
       { prefix: "rl:me-interact", limiter: { tokens: 60, window: "60 s" } },
+      { prefix: "rl:me-sensitive-pwd", limiter: { tokens: 10, window: "900 s" } },
     ]);
   });
 

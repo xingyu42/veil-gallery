@@ -1,4 +1,4 @@
-import { NextRequest } from "next/server";
+import { after, NextRequest } from "next/server";
 import { validateEmail } from "@/lib/account-types";
 import {
   authJson,
@@ -27,8 +27,9 @@ const RESET_REQUEST_UNIFORM_MESSAGE =
 
 /**
  * Request a password-reset 6-digit verification code.
- * Runs IP and email Redis rate limits BEFORE querying `users` and always returns
- * a uniform 200 response for non-existent emails to prevent email enumeration.
+ * Runs IP and email Redis rate limits BEFORE querying `users` and executes DB lookup,
+ * code issuance, and email delivery asynchronously in `after()` while immediately
+ * returning a uniform 200 response to eliminate status, body, and timing enumeration side-channels.
  */
 export async function POST(req: NextRequest) {
   const guardError = guardJsonMutation(req);
@@ -63,71 +64,74 @@ export async function POST(req: NextRequest) {
     return authUnavailableResponse();
   }
 
-  let userId: number | null = null;
-  let toEmail = emailCheck.email;
-  let issuedCodeId: number | null = null;
-  let code: string | null = null;
+  const runBackgroundReset = async () => {
+    let toEmail = emailCheck.email;
+    let issuedCodeId: number | null = null;
+    let code: string;
 
-  try {
-    const userRows = await db.query(
-      `SELECT id, email
-       FROM users
-       WHERE email_lower = $1
-         AND email_verified_at IS NOT NULL
-       LIMIT 1`,
-      [emailCheck.emailLower]
-    );
+    try {
+      const userRows = await db.query(
+        `SELECT id, email
+         FROM users
+         WHERE email_lower = $1
+           AND email_verified_at IS NOT NULL
+         LIMIT 1`,
+        [emailCheck.emailLower]
+      );
 
-    const userRow = userRows[0];
-    if (!userRow) {
-      return authJson(
-        { ok: true, message: RESET_REQUEST_UNIFORM_MESSAGE },
-        200
+      const userRow = userRows[0];
+      if (!userRow) {
+        return;
+      }
+
+      const userId = Number(userRow.id);
+      if (!Number.isSafeInteger(userId) || userId <= 0) {
+        return;
+      }
+      if (typeof userRow.email === "string" && userRow.email.trim()) {
+        toEmail = userRow.email.trim();
+      }
+
+      const issued = await issueVerificationCode(db, {
+        purpose: "reset_password",
+        userId,
+        emailLower: emailCheck.emailLower,
+        ttlMinutes: RESET_PASSWORD_CODE_TTL_MINUTES,
+      });
+      issuedCodeId = issued.codeId;
+      code = issued.code;
+    } catch (error) {
+      console.error(
+        "[auth/password-reset/request] Background DB failed:",
+        sanitizeDbErrorMessage(error)
+      );
+      return;
+    }
+
+    try {
+      await sendVerificationCodeEmail({
+        to: toEmail,
+        purpose: "reset_password",
+        code,
+        expiresMinutes: RESET_PASSWORD_CODE_TTL_MINUTES,
+      });
+    } catch (error) {
+      await invalidateVerificationCodeById(db, issuedCodeId);
+      const reason =
+        error instanceof EmailDeliveryError
+          ? error.message
+          : sanitizeDbErrorMessage(error);
+      console.warn(
+        "[auth/password-reset/request] Background email delivery failed:",
+        reason
       );
     }
-
-    const parsedUserId = Number(userRow.id);
-    if (!Number.isSafeInteger(parsedUserId) || parsedUserId <= 0) {
-      return authJson(
-        { ok: true, message: RESET_REQUEST_UNIFORM_MESSAGE },
-        200
-      );
-    }
-    userId = parsedUserId;
-    if (typeof userRow.email === "string" && userRow.email.trim()) {
-      toEmail = userRow.email.trim();
-    }
-
-    const issued = await issueVerificationCode(db, {
-      purpose: "reset_password",
-      userId,
-      emailLower: emailCheck.emailLower,
-      ttlMinutes: RESET_PASSWORD_CODE_TTL_MINUTES,
-    });
-    issuedCodeId = issued.codeId;
-    code = issued.code;
-  } catch (error) {
-    console.error(
-      "[auth/password-reset/request] DB failed:",
-      sanitizeDbErrorMessage(error)
-    );
-    return authUnavailableResponse();
-  }
+  };
 
   try {
-    await sendVerificationCodeEmail({
-      to: toEmail,
-      purpose: "reset_password",
-      code,
-      expiresMinutes: RESET_PASSWORD_CODE_TTL_MINUTES,
-    });
-  } catch (error) {
-    await invalidateVerificationCodeById(db, issuedCodeId);
-    const message =
-      error instanceof EmailDeliveryError
-        ? error.message
-        : "验证邮件暂时无法发送，请稍后再试";
-    return authJson({ error: message }, 503);
+    after(runBackgroundReset);
+  } catch {
+    void runBackgroundReset();
   }
 
   return authJson({ ok: true, message: RESET_REQUEST_UNIFORM_MESSAGE }, 200);

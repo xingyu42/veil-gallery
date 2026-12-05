@@ -66,6 +66,10 @@ describe("account-schema", () => {
       );
     }
 
+    expect(joined).toMatch(
+      /CREATE\s+UNIQUE\s+INDEX\s+IF\s+NOT\s+EXISTS\s+verification_codes_active_user_purpose_uidx\s+ON\s+verification_codes\s*\(\s*user_id,\s*purpose\s*\)\s+WHERE\s+consumed_at\s+IS\s+NULL/i
+    );
+
     const roleAlterIdx = executedSql.findIndex((sql) =>
       /ALTER\s+TABLE\s+users\s+ADD\s+COLUMN\s+IF\s+NOT\s+EXISTS\s+role\b/i.test(sql)
     );

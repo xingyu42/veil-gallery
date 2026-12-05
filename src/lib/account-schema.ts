@@ -101,6 +101,7 @@ const CREATE_ACCOUNT_INDEXES_SQL = [
   `CREATE INDEX IF NOT EXISTS user_sessions_expires_idx ON user_sessions (expires_at)`,
   `CREATE INDEX IF NOT EXISTS verification_codes_lookup_idx ON verification_codes (purpose, target_email_lower, created_at DESC) WHERE consumed_at IS NULL`,
   `CREATE INDEX IF NOT EXISTS verification_codes_user_idx ON verification_codes (user_id, purpose, created_at DESC)`,
+  `CREATE UNIQUE INDEX IF NOT EXISTS verification_codes_active_user_purpose_uidx ON verification_codes (user_id, purpose) WHERE consumed_at IS NULL`,
   `CREATE INDEX IF NOT EXISTS user_bookmarks_user_created_idx ON user_bookmarks (user_id, created_at DESC)`,
   `CREATE INDEX IF NOT EXISTS user_likes_user_created_idx ON user_likes (user_id, created_at DESC)`,
   `CREATE INDEX IF NOT EXISTS user_likes_gallery_idx ON user_likes (gallery_id)`,

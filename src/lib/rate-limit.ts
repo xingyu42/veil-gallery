@@ -43,6 +43,9 @@ const AUTH_EMAIL_HOUR_WINDOW = "3600 s";
 const ME_INTERACT_LIMIT = 60;
 const ME_INTERACT_WINDOW = "60 s";
 
+const ME_SENSITIVE_PWD_LIMIT = 10;
+const ME_SENSITIVE_PWD_WINDOW = "900 s";
+
 let sharedLimiter: Ratelimit | null = null;
 let directImageLimiter: Ratelimit | null = null;
 let resinImageLimiter: Ratelimit | null = null;
@@ -365,5 +368,21 @@ export async function checkMeInteractRateLimit(
     ),
     `user:${userId}`,
     ME_INTERACT_LIMIT
+  );
+}
+
+/** Member sensitive current-password verification limit: 10 / 900s per userId. */
+export async function checkMeSensitivePasswordRateLimit(
+  userId: number
+): Promise<RateLimitResult> {
+  return runLimit(
+    getBucketLimiter(
+      "me-sensitive-pwd",
+      ME_SENSITIVE_PWD_LIMIT,
+      ME_SENSITIVE_PWD_WINDOW,
+      "rl:me-sensitive-pwd"
+    ),
+    `user:${userId}`,
+    ME_SENSITIVE_PWD_LIMIT
   );
 }

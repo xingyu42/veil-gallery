@@ -9,6 +9,7 @@ import {
 } from "@/lib/email-resend";
 
 const mocks = vi.hoisted(() => ({
+  after: vi.fn(),
   getDb: vi.fn(),
   evictSessionCaches: vi.fn(),
   checkAuthEmailCooldownRateLimit: vi.fn(),
@@ -17,6 +18,14 @@ const mocks = vi.hoisted(() => ({
   checkAuthLoginIpRateLimit: vi.fn(),
   sendVerificationCodeEmail: vi.fn(),
 }));
+
+vi.mock("next/server", async (importOriginal) => {
+  const original = await importOriginal<typeof import("next/server")>();
+  return {
+    ...original,
+    after: mocks.after,
+  };
+});
 
 vi.mock("@/lib/db", () => ({
   getDb: mocks.getDb,
@@ -174,7 +183,7 @@ describe("POST /api/auth/password-reset/request", () => {
     expect(badEmail.status).toBe(400);
   });
 
-  it("runs cooldown and hourly rate limits BEFORE querying users (anti-enumeration) and returns uniform 200 whether email exists or not", async () => {
+  it("runs cooldown and hourly rate limits BEFORE querying users (anti-enumeration), dispatches lookup/mail asynchronously via after(), and returns uniform 200 regardless of existence or mail failure", async () => {
     const queries: Array<{ sql: string; params: unknown[] }> = [];
     const db: DbClient = {
       query: vi.fn(async (sql: string, params: unknown[] = []): Promise<DbRow[]> => {
@@ -192,6 +201,15 @@ describe("POST /api/auth/password-reset/request", () => {
     };
     mocks.getDb.mockReturnValue(db);
 
+    const flushLatestAfter = async () => {
+      const task = mocks.after.mock.calls.at(-1)?.[0] as
+        | (() => Promise<void>)
+        | undefined;
+      if (task) {
+        await task();
+      }
+    };
+
     // Rate limit triggered BEFORE DB query (prevents existence probing via 429 vs 200)
     mocks.checkAuthEmailCooldownRateLimit.mockResolvedValueOnce({
       allowed: false,
@@ -207,8 +225,9 @@ describe("POST /api/auth/password-reset/request", () => {
     expect(limited.status).toBe(429);
     expect(limited.headers.get("Retry-After")).toBe("35");
     expect(db.query).not.toHaveBeenCalled();
+    expect(mocks.after).not.toHaveBeenCalled();
 
-    // Non-existent / unverified email -> identical 200, zero code inserts, zero mail sends
+    // Non-existent / unverified email -> immediate identical 200; background task does zero code inserts & zero mail sends
     const unknownRes = await resetRequestPOST(
       makeReq("http://localhost:3000/api/auth/password-reset/request", {
         email: "unknown@qq.com",
@@ -221,12 +240,15 @@ describe("POST /api/auth/password-reset/request", () => {
       ok: true,
       message: "如果该邮箱已绑定账号，验证码已发送，请查收",
     });
+    expect(db.query).not.toHaveBeenCalled();
+    expect(mocks.after).toHaveBeenCalledTimes(1);
+    await flushLatestAfter();
     expect(mocks.sendVerificationCodeEmail).not.toHaveBeenCalled();
     expect(
       queries.some((q) => /INSERT\s+INTO\s+verification_codes/i.test(q.sql))
     ).toBe(false);
 
-    // Existing verified email -> identical 200 + inserts 15-min code + sends email
+    // Existing verified email -> immediate identical 200; background task serializes issuance via locked_user FOR UPDATE and sends email
     const knownRes = await resetRequestPOST(
       makeReq("http://localhost:3000/api/auth/password-reset/request", {
         email: "bound@qq.com",
@@ -234,6 +256,15 @@ describe("POST /api/auth/password-reset/request", () => {
     );
     expect(knownRes.status).toBe(200);
     await expect(knownRes.json()).resolves.toEqual(unknownJson);
+    await flushLatestAfter();
+    const issueQuery = queries.find((q) =>
+      /INSERT\s+INTO\s+verification_codes/i.test(q.sql)
+    );
+    expect(issueQuery).toBeDefined();
+    expect(issueQuery!.sql).toMatch(
+      /WITH\s+locked_user\s+AS\s*\(\s*SELECT\s+id\s+FROM\s+users\s+WHERE\s+id\s*=\s*\$1\s+FOR\s+UPDATE/i
+    );
+    expect(issueQuery!.sql).toMatch(/SELECT\s+\$2,\s*id,\s*\$3,\s*\$4,\s*\$5::timestamptz\s+FROM\s+locked_user/i);
     expect(mocks.sendVerificationCodeEmail).toHaveBeenCalledWith({
       to: "Bound@qq.com",
       purpose: "reset_password",
@@ -241,17 +272,38 @@ describe("POST /api/auth/password-reset/request", () => {
       expiresMinutes: 15,
     });
 
-    // Upstream mail error -> 503 + best-effort invalidates code
+    // Upstream mail error -> STILL returns uniform 200 externally (zero enumeration oracle), invalidates code + warns in background
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
     mocks.sendVerificationCodeEmail.mockRejectedValueOnce(new EmailDeliveryError());
     const mailFail = await resetRequestPOST(
       makeReq("http://localhost:3000/api/auth/password-reset/request", {
         email: "bound@qq.com",
       })
     );
-    expect(mailFail.status).toBe(503);
+    expect(mailFail.status).toBe(200);
+    await expect(mailFail.json()).resolves.toEqual(unknownJson);
+    await flushLatestAfter();
     expect(
       queries.some((q) => /UPDATE\s+verification_codes[\s\S]*WHERE\s+id\s*=\s*\$1/i.test(q.sql))
     ).toBe(true);
+    expect(warnSpy).toHaveBeenCalled();
+    warnSpy.mockRestore();
+
+    // Outside Next.js request scope where after() throws -> falls back to direct async task while still returning 200
+    mocks.after.mockImplementationOnce(() => {
+      throw new Error("after() called outside request scope");
+    });
+    const prevMailCalls = mocks.sendVerificationCodeEmail.mock.calls.length;
+    const fallbackRes = await resetRequestPOST(
+      makeReq("http://localhost:3000/api/auth/password-reset/request", {
+        email: "bound@qq.com",
+      })
+    );
+    expect(fallbackRes.status).toBe(200);
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(mocks.sendVerificationCodeEmail.mock.calls.length).toBe(
+      prevMailCalls + 1
+    );
   });
 });
 
@@ -308,7 +360,7 @@ describe("POST /api/auth/password-reset/confirm", () => {
     expect(shortPw.status).toBe(400);
   });
 
-  it("rejects unknown/unverified email and wrong codes (<5 attempts) uniformly (anti-enumeration), returns 429 on 5th-attempt lockout, updates password hash, revokes all sessions, and clears vg_session if present", async () => {
+  it("rejects unknown/unverified email, wrong codes, and 5th-attempt lockout uniformly with 400 (anti-enumeration) while locking code server-side, updates password hash, revokes all sessions, and clears vg_session if present", async () => {
     const validHash = hashVerificationCode("334455");
     let attempts = 3;
     let consumed = false;
@@ -390,7 +442,7 @@ describe("POST /api/auth/password-reset/confirm", () => {
       error: "验证码无效或已过期，请重新获取",
     });
 
-    // 5th wrong attempt -> 429 lockout & consumes code
+    // 5th wrong attempt -> STILL returns uniform 400 externally (no 429 existence oracle), while locking & consuming code server-side
     const lockedRes = await resetConfirmPOST(
       makeReq("http://localhost:3000/api/auth/password-reset/confirm", {
         email: "bound@qq.com",
@@ -398,9 +450,9 @@ describe("POST /api/auth/password-reset/confirm", () => {
         newPassword: "NewStrongPassword1!",
       })
     );
-    expect(lockedRes.status).toBe(429);
+    expect(lockedRes.status).toBe(400);
     await expect(lockedRes.json()).resolves.toEqual({
-      error: "尝试次数过多，请重新获取验证码",
+      error: "验证码无效或已过期，请重新获取",
     });
     expect(mocks.evictSessionCaches).not.toHaveBeenCalled();
 

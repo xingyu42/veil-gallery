@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getDb } from "@/lib/db";
 import { sanitizeDbErrorMessage } from "@/lib/db-error";
+import { filterHiddenGalleryItems } from "@/lib/gallery-hidden";
 import { withSearchCache } from "@/lib/search-cache";
 import { getSearchCategories } from "@/lib/search-categories";
 import {
@@ -86,9 +87,13 @@ export async function GET(req: NextRequest) {
           )
         : Promise.resolve(null),
     ]);
+    const cacheFiltered = await filterHiddenGalleryItems(data.items, {
+      db: null,
+    });
     return NextResponse.json(
       {
         ...data,
+        items: cacheFiltered.items,
         matched_tags: matchedTags,
         ...(categories ? { categories } : {}),
       },

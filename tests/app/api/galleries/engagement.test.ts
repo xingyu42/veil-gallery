@@ -68,7 +68,11 @@ describe("GET /api/galleries/[id]/engagement", () => {
 
   it("serves Visitors with 0 DB queries on Redis cache hit (even if Neon is unconfigured)", async () => {
     const redis = {
-      get: vi.fn().mockResolvedValue(23),
+      get: vi.fn(async (key: string) => {
+        if (key === "gallery:vis:447") return "visible";
+        if (key === "gallery:likes:447") return 23;
+        return null;
+      }),
       set: vi.fn(),
     };
     const db: DbClient = { query: vi.fn() };
@@ -80,6 +84,7 @@ describe("GET /api/galleries/[id]/engagement", () => {
     });
     expect(hitWhenNoDb.status).toBe(200);
     expect(hitWhenNoDb.headers.get("Cache-Control")).toBe("private, no-store");
+    expect(redis.get).toHaveBeenCalledWith("gallery:vis:447");
     expect(redis.get).toHaveBeenCalledWith("gallery:likes:447");
     await expect(hitWhenNoDb.json()).resolves.toEqual({
       galleryId: 447,
@@ -94,13 +99,14 @@ describe("GET /api/galleries/[id]/engagement", () => {
     expect(db.query).not.toHaveBeenCalled();
   });
 
-  it("falls back to Neon on Redis miss for Visitors, caches for 300s, and returns 503 if Neon fails", async () => {
+  it("falls back to Neon on Redis miss for Visitors, caches visibility & like count for 300s, and returns 503 if Neon fails", async () => {
     const redis = {
       get: vi.fn().mockResolvedValue(null),
       set: vi.fn().mockResolvedValue("OK"),
     };
     const db: DbClient = {
       query: vi.fn(async (sql: string): Promise<DbRow[]> => {
+        if (/SELECT\s+hidden_at\s+FROM\s+galleries/i.test(sql)) return [];
         if (/COUNT\(\*\)/i.test(sql)) return [{ count: 8 }];
         return [];
       }),
@@ -112,7 +118,11 @@ describe("GET /api/galleries/[id]/engagement", () => {
       params: Promise.resolve({ id: "447" }),
     });
     expect(res.status).toBe(200);
-    expect(db.query).toHaveBeenCalledTimes(1);
+    expect(db.query).toHaveBeenCalledTimes(2);
+    expect(redis.set).toHaveBeenCalledWith("gallery:vis:447", "visible", {
+      ex: 300,
+      nx: true,
+    });
     expect(redis.set).toHaveBeenCalledWith("gallery:likes:447", 8, { ex: 300 });
     await expect(res.json()).resolves.toEqual({
       galleryId: 447,
@@ -132,9 +142,46 @@ describe("GET /api/galleries/[id]/engagement", () => {
     });
   });
 
+  it("returns 404 Not Found for hidden galleries for both Visitors and Members", async () => {
+    const redis = {
+      get: vi.fn(async (key: string) =>
+        key === "gallery:vis:447" ? "hidden" : 99
+      ),
+      set: vi.fn(),
+    };
+    const db: DbClient = { query: vi.fn() };
+    mocks.getRedis.mockReturnValue(redis);
+    mocks.getDb.mockReturnValue(db);
+
+    const visitorRes = await GET(makeReq("447"), {
+      params: Promise.resolve({ id: "447" }),
+    });
+    expect(visitorRes.status).toBe(404);
+    expect(visitorRes.headers.get("Cache-Control")).toBe("private, no-store");
+    await expect(visitorRes.json()).resolves.toEqual({ error: "Not Found" });
+    expect(db.query).not.toHaveBeenCalled();
+
+    mocks.getSession.mockResolvedValueOnce({
+      user: MEMBER,
+      tokenHash: "tok-hash",
+      refreshedCookieValue: null,
+    });
+    const memberRes = await GET(makeReq("447"), {
+      params: Promise.resolve({ id: "447" }),
+    });
+    expect(memberRes.status).toBe(404);
+    expect(memberRes.headers.get("Cache-Control")).toBe("private, no-store");
+    await expect(memberRes.json()).resolves.toEqual({ error: "Not Found" });
+    expect(db.query).not.toHaveBeenCalled();
+  });
+
   it("returns Member bookmarked & liked state alongside likeCount and refreshes sliding session cookie", async () => {
     const redis = {
-      get: vi.fn().mockResolvedValue(19),
+      get: vi.fn(async (key: string) => {
+        if (key === "gallery:vis:447") return "visible";
+        if (key === "gallery:likes:447") return 19;
+        return null;
+      }),
       set: vi.fn(),
     };
     const db: DbClient = {

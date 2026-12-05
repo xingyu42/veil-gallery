@@ -16,6 +16,7 @@ import {
   checkAuthEmailCooldownRateLimit,
   checkAuthEmailHourEmailRateLimit,
   checkAuthEmailHourIpRateLimit,
+  checkMeSensitivePasswordRateLimit,
 } from "./rate-limit";
 
 export const INVALID_CODE_MESSAGE = "验证码无效或已过期，请重新获取";
@@ -23,6 +24,21 @@ export const WRONG_CODE_MESSAGE = "验证码错误";
 export const CODE_LOCKED_MESSAGE = "尝试次数过多，请重新获取验证码";
 
 export { isPgUniqueViolation };
+
+/**
+ * Enforce per-account rate limit (10 / 900s) before querying Postgres or running scrypt
+ * on sensitive current-password mutations (`POST /api/me/password`, `DELETE /api/me/account`,
+ * `DELETE /api/me/email`).
+ */
+export async function guardSensitivePasswordRateLimit(
+  userId: number
+): Promise<NextResponse | null> {
+  const rl = await checkMeSensitivePasswordRateLimit(userId);
+  if (!rl.allowed) {
+    return authRateLimitResponse(rl, "密码校验尝试过多，请稍后再试");
+  }
+  return null;
+}
 
 /**
  * Validate `currentPassword` input and verify it against `storedHash`.
@@ -95,15 +111,23 @@ export async function issueVerificationCode(
   ).toISOString();
 
   const rows = await db.query(
-    `WITH inv AS (
+    `WITH locked_user AS (
+       SELECT id
+       FROM users
+       WHERE id = $1
+       FOR UPDATE
+     ),
+     inv AS (
        UPDATE verification_codes
        SET consumed_at = NOW()
        WHERE user_id = $1
          AND purpose = $2
          AND consumed_at IS NULL
+         AND EXISTS (SELECT 1 FROM locked_user)
      )
      INSERT INTO verification_codes (purpose, user_id, target_email_lower, code_hash, expires_at)
-     VALUES ($2, $1, $3, $4, $5::timestamptz)
+     SELECT $2, id, $3, $4, $5::timestamptz
+     FROM locked_user
      RETURNING id`,
     [input.userId, input.purpose, input.emailLower, codeHash, expiresAt]
   );

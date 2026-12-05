@@ -113,9 +113,6 @@ export async function POST(req: NextRequest) {
       code: codeCheck.code,
     });
     if (!verification.ok) {
-      if (verification.locked) {
-        return authJson({ error: verification.error }, 429);
-      }
       return authJson({ error: INVALID_CODE_MESSAGE }, 400);
     }
 

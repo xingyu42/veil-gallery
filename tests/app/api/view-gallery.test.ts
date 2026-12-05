@@ -21,10 +21,13 @@ vi.mock("@/lib/gallery-views", () => ({
 
 import { POST, runtime } from "@/app/api/view/gallery/route";
 
-function makeReq(body: unknown): NextRequest {
+function makeReq(
+  body: unknown,
+  headers: Record<string, string> = { "x-real-ip": "1.2.3.4" }
+): NextRequest {
   return new NextRequest("http://localhost:3000/api/view/gallery", {
     method: "POST",
-    headers: { "content-type": "application/json", "x-real-ip": "1.2.3.4" },
+    headers: { "content-type": "application/json", ...headers },
     body: typeof body === "string" ? body : JSON.stringify(body),
   });
 }
@@ -46,10 +49,39 @@ describe("POST /api/view/gallery", () => {
 
     const badId = await POST(makeReq({ id: 0, title: "x" }));
     expect(badId.status).toBe(400);
+    expect(mocks.checkGalleryViewRateLimit).not.toHaveBeenCalled();
     expect(mocks.isGalleryHidden).not.toHaveBeenCalled();
   });
 
-  it("skips rate limit and recordGalleryView cleanly with 204 when gallery is hidden", async () => {
+  it("rate-limits BEFORE querying isGalleryHidden or recording view", async () => {
+    const infoSpy = vi.spyOn(console, "info").mockImplementation(() => {});
+    mocks.checkGalleryViewRateLimit.mockResolvedValueOnce({ allowed: false });
+
+    const res = await POST(
+      makeReq(
+        {
+          id: 447,
+          title: "Flooded Gallery",
+          coverId: 9001,
+          category: "Cat",
+          imageCount: 70,
+        },
+        { "x-forwarded-for": "1.1.1.1, 203.0.113.88" }
+      )
+    );
+    infoSpy.mockRestore();
+
+    expect(res.status).toBe(204);
+    expect(res.headers.get("Cache-Control")).toBe("no-store");
+    expect(mocks.checkGalleryViewRateLimit).toHaveBeenCalledWith(
+      "203.0.113.88",
+      447
+    );
+    expect(mocks.isGalleryHidden).not.toHaveBeenCalled();
+    expect(mocks.recordGalleryView).not.toHaveBeenCalled();
+  });
+
+  it("checks rate limit then skips recordGalleryView cleanly with 204 when gallery is hidden", async () => {
     mocks.isGalleryHidden.mockResolvedValueOnce(true);
 
     const res = await POST(
@@ -64,8 +96,8 @@ describe("POST /api/view/gallery", () => {
 
     expect(res.status).toBe(204);
     expect(res.headers.get("Cache-Control")).toBe("no-store");
+    expect(mocks.checkGalleryViewRateLimit).toHaveBeenCalledWith("1.2.3.4", 447);
     expect(mocks.isGalleryHidden).toHaveBeenCalledWith(447);
-    expect(mocks.checkGalleryViewRateLimit).not.toHaveBeenCalled();
     expect(mocks.recordGalleryView).not.toHaveBeenCalled();
   });
 
@@ -82,6 +114,7 @@ describe("POST /api/view/gallery", () => {
 
     expect(res.status).toBe(204);
     expect(mocks.checkGalleryViewRateLimit).toHaveBeenCalledWith("1.2.3.4", 447);
+    expect(mocks.isGalleryHidden).toHaveBeenCalledWith(447);
     expect(mocks.recordGalleryView).toHaveBeenCalledWith({
       id: 447,
       title: "Visible Gallery",

@@ -16,6 +16,7 @@ const mocks = vi.hoisted(() => ({
   checkAuthEmailCooldownRateLimit: vi.fn(),
   checkAuthEmailHourEmailRateLimit: vi.fn(),
   checkAuthEmailHourIpRateLimit: vi.fn(),
+  checkMeSensitivePasswordRateLimit: vi.fn(),
   sendVerificationCodeEmail: vi.fn(),
 }));
 
@@ -36,6 +37,7 @@ vi.mock("@/lib/rate-limit", () => ({
   checkAuthEmailCooldownRateLimit: mocks.checkAuthEmailCooldownRateLimit,
   checkAuthEmailHourEmailRateLimit: mocks.checkAuthEmailHourEmailRateLimit,
   checkAuthEmailHourIpRateLimit: mocks.checkAuthEmailHourIpRateLimit,
+  checkMeSensitivePasswordRateLimit: mocks.checkMeSensitivePasswordRateLimit,
 }));
 
 vi.mock("@/lib/email-resend", async (importOriginal) => {
@@ -109,6 +111,12 @@ function allowAllLimits() {
     resetMs: 0,
   });
   mocks.checkAuthEmailHourIpRateLimit.mockResolvedValue({
+    allowed: true,
+    limit: 10,
+    remaining: 9,
+    resetMs: 0,
+  });
+  mocks.checkMeSensitivePasswordRateLimit.mockResolvedValue({
     allowed: true,
     limit: 10,
     remaining: 9,
@@ -335,6 +343,7 @@ describe("POST /api/me/email/request-code", () => {
       /INSERT\s+INTO\s+verification_codes/i.test(q.sql)
     );
     expect(insertCall).toBeDefined();
+    expect(insertCall!.sql).toMatch(/WITH\s+locked_user\s+AS\s*\(\s*SELECT\s+id\s+FROM\s+users\s+WHERE\s+id\s*=\s*\$1\s+FOR\s+UPDATE/i);
     expect(insertCall!.sql).toMatch(/UPDATE\s+verification_codes[\s\S]*consumed_at\s*=\s*NOW\(\)/i);
     expect(insertCall!.params).toContain("alice@qq.com");
 
@@ -725,5 +734,29 @@ describe("DELETE /api/me/email", () => {
       error: "登录状态或凭据已变更，请重新登录",
     });
     expect(mocks.invalidateUserSessionCaches).not.toHaveBeenCalled();
+  });
+
+  it("rate-limits email unbind password checks per account BEFORE querying DB", async () => {
+    const db: DbClient = { query: vi.fn() };
+    mocks.getDb.mockReturnValue(db);
+    mocks.checkMeSensitivePasswordRateLimit.mockResolvedValueOnce({
+      allowed: false,
+      limit: 10,
+      remaining: 0,
+      resetMs: 19_000,
+    });
+
+    const res = await unbindEmailDELETE(
+      makeJsonReq("http://localhost:3000/api/me/email", "DELETE", {
+        currentPassword: "Pass123456!",
+      })
+    );
+    expect(res.status).toBe(429);
+    expect(res.headers.get("Retry-After")).toBe("19");
+    await expect(res.json()).resolves.toEqual({
+      error: "密码校验尝试过多，请稍后再试",
+    });
+    expect(mocks.checkMeSensitivePasswordRateLimit).toHaveBeenCalledWith(21);
+    expect(db.query).not.toHaveBeenCalled();
   });
 });

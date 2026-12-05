@@ -14,7 +14,10 @@ import {
   deleteSessionCacheKeys,
   evictSessionCaches,
 } from "@/lib/auth-session";
-import { checkCurrentPasswordMatch } from "@/lib/auth-verification";
+import {
+  checkCurrentPasswordMatch,
+  guardSensitivePasswordRateLimit,
+} from "@/lib/auth-verification";
 import { sanitizeDbErrorMessage } from "@/lib/db-error";
 
 export const runtime = "nodejs";
@@ -67,6 +70,9 @@ export async function POST(req: NextRequest) {
   if (!newPasswordCheck.ok) {
     return authJson({ error: newPasswordCheck.error }, 400);
   }
+
+  const rateLimitErr = await guardSensitivePasswordRateLimit(ctx.user.id);
+  if (rateLimitErr) return rateLimitErr;
 
   const dbResult = requireAccountDb();
   if (!dbResult.ok) return dbResult.response;

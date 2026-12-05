@@ -17,6 +17,7 @@ const mocks = vi.hoisted(() => ({
   getRedis: vi.fn(),
   getSession: vi.fn(),
   rollbackGalleryLikeScores: vi.fn(),
+  checkMeSensitivePasswordRateLimit: vi.fn(),
 }));
 
 vi.mock("@/lib/db", () => ({
@@ -26,6 +27,14 @@ vi.mock("@/lib/db", () => ({
 vi.mock("@/lib/redis", () => ({
   getRedis: mocks.getRedis,
 }));
+
+vi.mock("@/lib/rate-limit", async (importOriginal) => {
+  const original = await importOriginal<typeof import("@/lib/rate-limit")>();
+  return {
+    ...original,
+    checkMeSensitivePasswordRateLimit: mocks.checkMeSensitivePasswordRateLimit,
+  };
+});
 
 vi.mock("@/lib/auth-session", async (importOriginal) => {
   const original = await importOriginal<typeof import("@/lib/auth-session")>();
@@ -84,6 +93,12 @@ function makeReq(
 beforeEach(() => {
   vi.clearAllMocks();
   resetSessionCacheBypassForTests();
+  mocks.checkMeSensitivePasswordRateLimit.mockResolvedValue({
+    allowed: true,
+    limit: 10,
+    remaining: 9,
+    resetMs: 0,
+  });
   mocks.getSession.mockResolvedValue({
     user: MEMBER,
     tokenHash: hashSessionToken("cur-session"),
@@ -276,6 +291,26 @@ describe("DELETE /api/me/account", () => {
     await expect(unavailable.json()).resolves.toEqual({
       error: "账号服务暂时繁忙，请稍后再试",
     });
+  });
+
+  it("rate-limits account deletion password verification per account BEFORE querying DB", async () => {
+    const db: DbClient = { query: vi.fn() };
+    mocks.getDb.mockReturnValue(db);
+    mocks.checkMeSensitivePasswordRateLimit.mockResolvedValueOnce({
+      allowed: false,
+      limit: 10,
+      remaining: 0,
+      resetMs: 25_000,
+    });
+
+    const res = await DELETE(makeReq({ currentPassword: "Pass123456!" }));
+    expect(res.status).toBe(429);
+    expect(res.headers.get("Retry-After")).toBe("25");
+    await expect(res.json()).resolves.toEqual({
+      error: "密码校验尝试过多，请稍后再试",
+    });
+    expect(mocks.checkMeSensitivePasswordRateLimit).toHaveBeenCalledWith(41);
+    expect(db.query).not.toHaveBeenCalled();
   });
 
   it("blocks admin self-deletion with 400 without touching the database", async () => {

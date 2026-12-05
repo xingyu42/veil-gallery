@@ -123,14 +123,53 @@ describe("GET /api/me/interactions", () => {
       likes: [2],
     });
 
-    expect(queries).toHaveLength(2);
-    for (const q of queries) {
-      expect(q.sql).toMatch(/WHERE\s+user_id\s*=\s*\$1\s+AND\s+gallery_id\s*=\s*ANY\(\$2::int\[\]\)/i);
+    const interactionQueries = queries.filter(
+      (q) => q.sql.includes("user_bookmarks") || q.sql.includes("user_likes")
+    );
+    expect(interactionQueries).toHaveLength(2);
+    for (const q of interactionQueries) {
+      expect(q.sql).toMatch(
+        /WHERE\s+user_id\s*=\s*\$1[\s\S]*AND\s+gallery_id\s*=\s*ANY\(\$2::int\[\]\)[\s\S]*AND\s+NOT\s+EXISTS\s*\(\s*SELECT\s+1\s+FROM\s+galleries\s+g[\s\S]*g\.hidden_at\s+IS\s+NOT\s+NULL\s*\)/i
+      );
       expect(q.params[0]).toBe(33);
       expect(q.params[1]).toHaveLength(50);
       expect((q.params[1] as number[])[0]).toBe(1);
       expect((q.params[1] as number[])[49]).toBe(50);
     }
+  });
+
+  it("excludes hidden galleries from bookmarks and likes via SQL NOT EXISTS and secondary getHiddenGalleryIds filter", async () => {
+    const db: DbClient = {
+      query: vi.fn(async (sql: string): Promise<DbRow[]> => {
+        if (sql.includes("user_bookmarks")) {
+          // Simulate a row slipping through SQL mock to prove secondary guard also filters it
+          return [{ gallery_id: 10 }, { gallery_id: 20 }];
+        }
+        if (sql.includes("user_likes")) {
+          return [{ gallery_id: 20 }, { gallery_id: 30 }];
+        }
+        if (/SELECT\s+id\s+FROM\s+galleries[\s\S]*hidden_at\s+IS\s+NOT\s+NULL/i.test(sql)) {
+          return [{ id: 20 }];
+        }
+        return [];
+      }),
+    };
+    mocks.getDb.mockReturnValue(db);
+    mocks.getSession.mockResolvedValue({
+      user: MEMBER_USER,
+      tokenHash: "hash-33",
+      refreshedCookieValue: null,
+    });
+
+    const res = await GET(
+      new NextRequest("http://localhost:3000/api/me/interactions?ids=10,20,30")
+    );
+    expect(res.status).toBe(200);
+    await expect(res.json()).resolves.toEqual({
+      authenticated: true,
+      bookmarks: [10],
+      likes: [30],
+    });
   });
 
   it("returns calm Chinese 503 when session or database fails", async () => {

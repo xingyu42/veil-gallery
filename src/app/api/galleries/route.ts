@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { getGalleries } from "@/lib/api";
 import { getDb } from "@/lib/db";
 import { sanitizeDbErrorMessage } from "@/lib/db-error";
+import { filterHiddenGalleryItems } from "@/lib/gallery-hidden";
 import {
   CATEGORY_FILTER_UNAVAILABLE,
   CATEGORY_FILTER_UNAVAILABLE_MESSAGE,
@@ -87,8 +88,13 @@ export async function GET(req: NextRequest) {
 
       const ready = baselineReady || (Boolean(category) && resolvedPage.total > 0);
       if (ready) {
+        const cacheFiltered = await filterHiddenGalleryItems(
+          resolvedPage.items,
+          { db: null }
+        );
         const payload = {
           ...resolvedPage,
+          items: cacheFiltered.items,
           source: "index" as const,
           ...(switchedFromUpstream ? { reset: true } : {}),
           ...(categories ? { categories } : {}),
@@ -140,9 +146,23 @@ export async function GET(req: NextRequest) {
       ? boundary!.offset
       : Math.max(0, Number.parseInt(rawOffset!, 10) || 0);
     const data = await getGalleries(limit, offset);
+    const filtered = await filterHiddenGalleryItems(data.items ?? [], {
+      db,
+      strict: true,
+    });
+    if (!filtered.ok) {
+      return NextResponse.json(
+        {
+          error: "GALLERY_VISIBILITY_UNAVAILABLE",
+          message: "图集服务暂时繁忙，请稍后再试",
+        },
+        { status: 503, headers: { "Cache-Control": "no-store" } }
+      );
+    }
     return NextResponse.json(
       {
         ...data,
+        items: filtered.items,
         source: "upstream" as const,
         ...(switchedFromIndex ? { reset: true } : {}),
       },

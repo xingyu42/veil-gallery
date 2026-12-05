@@ -5,6 +5,8 @@ const mocks = vi.hoisted(() => ({
   after: vi.fn(),
   getHomePoolSnapshot: vi.fn(),
   refreshHomePool: vi.fn(),
+  getDb: vi.fn(),
+  getRedis: vi.fn(),
 }));
 
 vi.mock("next/server", async (importOriginal) => {
@@ -14,6 +16,12 @@ vi.mock("next/server", async (importOriginal) => {
 vi.mock("@/lib/home-pool", () => ({
   getHomePoolSnapshot: mocks.getHomePoolSnapshot,
   refreshHomePool: mocks.refreshHomePool,
+}));
+vi.mock("@/lib/db", () => ({
+  getDb: mocks.getDb,
+}));
+vi.mock("@/lib/redis", () => ({
+  getRedis: mocks.getRedis,
 }));
 
 import { GET } from "@/app/api/home-preview/route";
@@ -36,6 +44,8 @@ const items = Array.from({ length: 12 }, (_, index) => gallery(index + 1));
 beforeEach(() => {
   vi.clearAllMocks();
   mocks.refreshHomePool.mockResolvedValue(true);
+  mocks.getDb.mockReturnValue(null);
+  mocks.getRedis.mockReturnValue(null);
 });
 
 describe("GET /api/home-preview", () => {
@@ -114,5 +124,41 @@ describe("GET /api/home-preview", () => {
     expect(response.status).toBe(429);
     expect(response.headers.get("Retry-After")).toBe("30");
     await expect(response.json()).resolves.toEqual({ error: "RATE_LIMIT" });
+  });
+
+  it("filters hidden galleries before pickRandom and fails closed with 503 no-store when visibility stores fail", async () => {
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+    mocks.getHomePoolSnapshot.mockResolvedValue({ status: "fresh", items });
+
+    // Hide IDs 1..6 via DB -> only IDs 7..12 (6 items) can be returned
+    mocks.getDb.mockReturnValue({
+      query: vi.fn().mockResolvedValue([
+        { id: 1 },
+        { id: 2 },
+        { id: 3 },
+        { id: 4 },
+        { id: 5 },
+        { id: 6 },
+      ]),
+    });
+
+    const filteredRes = await GET();
+    expect(filteredRes.status).toBe(200);
+    const filteredBody = await filteredRes.json();
+    expect(filteredBody.items).toHaveLength(6);
+    expect(
+      filteredBody.items.every((item: GalleryListItem) => item.id >= 7)
+    ).toBe(true);
+
+    // Configured DB fails and Redis is unavailable -> 503 no-store (fail-closed)
+    mocks.getDb.mockReturnValue({
+      query: vi.fn().mockRejectedValue(new Error("db down")),
+    });
+    mocks.getRedis.mockReturnValue(null);
+
+    const failClosedRes = await GET();
+    expect(failClosedRes.status).toBe(503);
+    expect(failClosedRes.headers.get("Cache-Control")).toBe("no-store");
+    warnSpy.mockRestore();
   });
 });

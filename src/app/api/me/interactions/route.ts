@@ -11,6 +11,7 @@ import {
 } from "@/lib/auth-http";
 import { applySessionCookie, getSession } from "@/lib/auth-session";
 import { sanitizeDbErrorMessage } from "@/lib/db-error";
+import { getHiddenGalleryIds } from "@/lib/gallery-hidden";
 
 export const runtime = "nodejs";
 
@@ -62,21 +63,43 @@ export async function GET(req: NextRequest) {
       db.query(
         `SELECT gallery_id
          FROM user_bookmarks
-         WHERE user_id = $1 AND gallery_id = ANY($2::int[])`,
+         WHERE user_id = $1
+           AND gallery_id = ANY($2::int[])
+           AND NOT EXISTS (
+             SELECT 1
+             FROM galleries g
+             WHERE g.id = user_bookmarks.gallery_id
+               AND g.hidden_at IS NOT NULL
+           )`,
         [session.user.id, ids]
       ),
       db.query(
         `SELECT gallery_id
          FROM user_likes
-         WHERE user_id = $1 AND gallery_id = ANY($2::int[])`,
+         WHERE user_id = $1
+           AND gallery_id = ANY($2::int[])
+           AND NOT EXISTS (
+             SELECT 1
+             FROM galleries g
+             WHERE g.id = user_likes.gallery_id
+               AND g.hidden_at IS NOT NULL
+           )`,
         [session.user.id, ids]
       ),
     ]);
 
+    const rawBookmarks = bookmarkRows.map((row) => Number(row.gallery_id));
+    const rawLikes = likeRows.map((row) => Number(row.gallery_id));
+    const candidateIds = [...rawBookmarks, ...rawLikes];
+    const hiddenIds =
+      candidateIds.length > 0
+        ? await getHiddenGalleryIds(candidateIds, db)
+        : new Set<number>();
+
     const payload: MeInteractionsResponse = {
       authenticated: true,
-      bookmarks: bookmarkRows.map((row) => Number(row.gallery_id)),
-      likes: likeRows.map((row) => Number(row.gallery_id)),
+      bookmarks: rawBookmarks.filter((id) => !hiddenIds.has(id)),
+      likes: rawLikes.filter((id) => !hiddenIds.has(id)),
     };
     const res = authJson(payload, 200);
     if (session.refreshedCookieValue) {

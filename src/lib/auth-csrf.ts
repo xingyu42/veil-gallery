@@ -1,4 +1,69 @@
+import { isIP } from "node:net";
+
 const MAX_IP_LENGTH = 128;
+
+function normalizeIpCandidate(raw: string | null | undefined): string | null {
+  if (!raw) return null;
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.length > MAX_IP_LENGTH) {
+    return null;
+  }
+
+  // Handle bracketed IPv6 with optional :port, e.g. [2001:db8::1]:443 or [::1]
+  if (trimmed.startsWith("[")) {
+    const closeIdx = trimmed.indexOf("]");
+    if (closeIdx <= 1) return null;
+    const host = trimmed.slice(1, closeIdx);
+    const rest = trimmed.slice(closeIdx + 1);
+    if (rest && !/^:\d{1,5}$/.test(rest)) {
+      return null;
+    }
+    return isIP(host) === 6 ? host : null;
+  }
+
+  // Bare IPv4 or IPv6
+  if (isIP(trimmed) !== 0) {
+    return trimmed;
+  }
+
+  // IPv4 with :port, e.g. 203.0.113.5:54321
+  const v4WithPort = /^(\d{1,3}(?:\.\d{1,3}){3}):(\d{1,5})$/.exec(trimmed);
+  if (v4WithPort) {
+    const host = v4WithPort[1]!;
+    const port = Number(v4WithPort[2]);
+    if (port >= 0 && port <= 65535 && isIP(host) === 4) {
+      return host;
+    }
+  }
+
+  return null;
+}
+
+function parseForwardedIpList(raw: string | null): string[] {
+  if (!raw) return [];
+  const ips: string[] = [];
+  for (const part of raw.split(",")) {
+    const normalized = normalizeIpCandidate(part);
+    if (normalized) {
+      ips.push(normalized);
+    }
+  }
+  return ips;
+}
+
+function parseTrustProxyHops(): number | null {
+  const raw = process.env.TRUST_PROXY_HOPS?.trim();
+  if (!raw || !/^\d+$/.test(raw)) return null;
+  const parsed = Number.parseInt(raw, 10);
+  if (!Number.isSafeInteger(parsed) || parsed <= 0) return null;
+  return parsed;
+}
+
+function rightmostIp(ips: readonly string[], hopsFromRight = 1): string | null {
+  if (ips.length === 0) return null;
+  const idx = Math.max(0, ips.length - hopsFromRight);
+  return ips[idx] ?? null;
+}
 
 function firstHeaderValue(raw: string | null): string {
   if (!raw) return "";
@@ -95,16 +160,63 @@ export function requireJsonBody(req: Request): boolean {
 }
 
 /**
- * Extract the client IP address from `x-forwarded-for` or `x-real-ip`.
+ * Extract the client IP address using trusted proxy headers only, validating all candidates
+ * via `node:net` `isIP` (after stripping IPv4 `:port` or `[ipv6]:port`) to reject spoofed values.
+ *
+ * Precedence:
+ * - `TRUST_PROXY=none|false`: ignore forwarding headers, return `"unknown"`.
+ * - `TRUST_PROXY=cloudflare`: prefer `cf-connecting-ip`.
+ * - `VERCEL=1` or `TRUST_PROXY=vercel`: prefer platform-injected `x-vercel-forwarded-for`,
+ *   then `x-real-ip`, then rightmost valid IP from `x-forwarded-for`.
+ * - `TRUST_PROXY_HOPS=N` (positive integer): take the N-th valid IP from the right of `x-forwarded-for`.
+ * - Default: prefer valid `x-real-ip`, then rightmost valid IP from `x-forwarded-for`.
  */
 export function getClientIp(req: Request): string {
-  const forwardedFor = firstHeaderValue(req.headers.get("x-forwarded-for"));
-  if (forwardedFor) {
-    return forwardedFor.slice(0, MAX_IP_LENGTH);
+  const trustProxy = (process.env.TRUST_PROXY ?? "").trim().toLowerCase();
+
+  if (trustProxy === "none" || trustProxy === "false") {
+    return "unknown";
   }
-  const realIp = req.headers.get("x-real-ip")?.trim();
+
+  if (trustProxy === "cloudflare") {
+    const cfIp = normalizeIpCandidate(req.headers.get("cf-connecting-ip"));
+    return cfIp ?? "unknown";
+  }
+
+  if (process.env.VERCEL === "1" || trustProxy === "vercel") {
+    const vercelIps = parseForwardedIpList(
+      req.headers.get("x-vercel-forwarded-for")
+    );
+    const vercelIp = rightmostIp(vercelIps, 1);
+    if (vercelIp) return vercelIp;
+
+    const realIp = normalizeIpCandidate(req.headers.get("x-real-ip"));
+    if (realIp) return realIp;
+
+    const xffIp = rightmostIp(
+      parseForwardedIpList(req.headers.get("x-forwarded-for")),
+      1
+    );
+    return xffIp ?? "unknown";
+  }
+
+  const hops = parseTrustProxyHops();
+  if (hops !== null) {
+    const xffIp = rightmostIp(
+      parseForwardedIpList(req.headers.get("x-forwarded-for")),
+      hops
+    );
+    return xffIp ?? "unknown";
+  }
+
+  const realIp = normalizeIpCandidate(req.headers.get("x-real-ip"));
   if (realIp) {
-    return realIp.slice(0, MAX_IP_LENGTH);
+    return realIp;
   }
-  return "unknown";
+
+  const xffIp = rightmostIp(
+    parseForwardedIpList(req.headers.get("x-forwarded-for")),
+    1
+  );
+  return xffIp ?? "unknown";
 }

@@ -2,9 +2,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { DbClient, DbRow } from "@/lib/db";
 
 const mocks = vi.hoisted(() => ({
+  getDb: vi.fn(),
   getRedis: vi.fn(),
 }));
 
+vi.mock("@/lib/db", () => ({ getDb: mocks.getDb }));
 vi.mock("@/lib/redis", () => ({ getRedis: mocks.getRedis }));
 
 function recordingRedis() {
@@ -192,6 +194,7 @@ function statefulRedis() {
 beforeEach(() => {
   vi.clearAllMocks();
   vi.resetModules();
+  mocks.getDb.mockReturnValue(null);
 });
 
 afterEach(() => {
@@ -341,6 +344,50 @@ describe("gallery info storage", () => {
     const fallbackPage = await getPopularGalleries({ window: "all", limit: 2 });
     expect(fallbackPage.items.map((item) => item.id)).toEqual([10088]);
     warnSpy.mockRestore();
+  });
+
+  it("filters hidden galleries via authoritative DB even if Redis removal/set sync previously failed", async () => {
+    const boardPipeline = {
+      zcard: vi.fn(),
+      zrange: vi.fn(),
+      exec: vi.fn().mockResolvedValue([2, ["10088", "10089"]]),
+    };
+    const smismember = vi.fn().mockResolvedValue([0, 0]);
+    const hmget = vi.fn().mockResolvedValue({
+      "10088": {
+        title: "Visible 1",
+        cover_id: 501,
+        category: "A",
+        image_count: 12,
+        updated_at: "2026-08-22T00:00:00.000Z",
+      },
+      "10089": {
+        title: "Hidden In DB Only",
+        cover_id: 502,
+        category: "B",
+        image_count: 24,
+        updated_at: "2026-08-22T01:00:00.000Z",
+      },
+    });
+    mocks.getRedis.mockReturnValue({
+      pipeline: vi.fn(() => boardPipeline),
+      smismember,
+      hmget,
+    });
+    const db: DbClient = {
+      query: vi.fn().mockResolvedValue([{ id: 10089 }]),
+    };
+    mocks.getDb.mockReturnValue(db);
+
+    const { getPopularGalleries } = await import("@/lib/gallery-views");
+    const page = await getPopularGalleries({ window: "all", limit: 2, offset: 0 });
+
+    expect(db.query).toHaveBeenCalledWith(
+      "SELECT id FROM galleries WHERE id = ANY($1::int[]) AND hidden_at IS NOT NULL",
+      [[10088, 10089]]
+    );
+    expect(hmget).toHaveBeenCalledWith("gallery:info", "10088");
+    expect(page.items.map((item) => item.id)).toEqual([10088]);
   });
 });
 

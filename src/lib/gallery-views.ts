@@ -4,7 +4,7 @@ import {
   parsePositiveIntId,
 } from "./account-types";
 import { AccountDbUnavailableError } from "./auth-session";
-import type { DbClient } from "./db";
+import { getDb, type DbClient } from "./db";
 import { sanitizeDbErrorMessage } from "./db-error";
 import { getRedis } from "./redis";
 import type { GalleryListItem } from "./types";
@@ -12,6 +12,7 @@ import type { GalleryListItem } from "./types";
 const PV_ZSET = "gallery:pv";
 const INFO_HASH = "gallery:info";
 const HIDDEN_SET_KEY = "gallery:hidden";
+const VISIBILITY_PREFIX = "gallery:vis:";
 const LIKES_CACHE_PREFIX = "gallery:likes:";
 const LIKE_WINDOW_LOCK_PREFIX = "like:window_lock:";
 
@@ -269,21 +270,88 @@ export async function getPopularGalleries(opts?: {
     if (!ids.length) return emptyPage(total);
 
     const hiddenIds = new Set<number>();
-    if (typeof (redis as { smismember?: unknown }).smismember === "function") {
+    let resolvedViaDb = false;
+
+    let db: DbClient | null = null;
+    try {
+      db = getDb();
+    } catch (error) {
+      console.warn(
+        "[gallery-views] getDb failed during popular hidden filter:",
+        sanitizeDbErrorMessage(error)
+      );
+    }
+
+    if (db) {
       try {
-        const flags = await redis.smismember(HIDDEN_SET_KEY, ids.map(String));
-        if (Array.isArray(flags)) {
-          for (let i = 0; i < ids.length; i++) {
-            if (Number(flags[i]) === 1) {
-              hiddenIds.add(ids[i]!);
-            }
+        const hiddenRows = await db.query(
+          "SELECT id FROM galleries WHERE id = ANY($1::int[]) AND hidden_at IS NOT NULL",
+          [ids]
+        );
+        for (const row of hiddenRows) {
+          const hiddenId = parsePositiveIntId(row.id);
+          if (hiddenId !== null) {
+            hiddenIds.add(hiddenId);
           }
         }
+        resolvedViaDb = true;
       } catch (error) {
         console.warn(
-          "[gallery-views] hidden check failed:",
+          "[gallery-views] DB hidden filter failed, falling back to Redis:",
           sanitizeDbErrorMessage(error)
         );
+      }
+    }
+
+    if (!resolvedViaDb) {
+      const unresolved: number[] = [];
+      if (typeof (redis as { mget?: unknown }).mget === "function") {
+        try {
+          const visValues = await redis.mget<(string | null)[]>(
+            ...ids.map((id) => `${VISIBILITY_PREFIX}${id}`)
+          );
+          for (let i = 0; i < ids.length; i++) {
+            const id = ids[i]!;
+            const val = Array.isArray(visValues) ? visValues[i] : null;
+            if (val === "hidden") {
+              hiddenIds.add(id);
+            } else if (val !== "visible") {
+              unresolved.push(id);
+            }
+          }
+        } catch (error) {
+          console.warn(
+            "[gallery-views] visibility mget failed:",
+            sanitizeDbErrorMessage(error)
+          );
+          unresolved.push(...ids);
+        }
+      } else {
+        unresolved.push(...ids);
+      }
+
+      if (
+        unresolved.length > 0 &&
+        typeof (redis as { smismember?: unknown }).smismember === "function"
+      ) {
+        try {
+          const flags = await redis.smismember(
+            HIDDEN_SET_KEY,
+            unresolved.map(String)
+          );
+          if (Array.isArray(flags)) {
+            for (let i = 0; i < unresolved.length; i++) {
+              if (Number(flags[i]) === 1) {
+                hiddenIds.add(unresolved[i]!);
+              }
+            }
+          }
+        } catch (error) {
+          console.warn(
+            "[gallery-views] hidden check failed:",
+            sanitizeDbErrorMessage(error)
+          );
+        }
       }
     }
 

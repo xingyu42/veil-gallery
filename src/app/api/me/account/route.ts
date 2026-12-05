@@ -8,7 +8,10 @@ import {
   requireMemberContext,
 } from "@/lib/auth-http";
 import { clearSessionCookie, evictSessionCaches } from "@/lib/auth-session";
-import { checkCurrentPasswordMatch } from "@/lib/auth-verification";
+import {
+  checkCurrentPasswordMatch,
+  guardSensitivePasswordRateLimit,
+} from "@/lib/auth-verification";
 import { sanitizeDbErrorMessage } from "@/lib/db-error";
 import {
   type LikeRollbackEntry,
@@ -100,6 +103,9 @@ export async function DELETE(req: NextRequest) {
   if (typeof body.currentPassword !== "string" || body.currentPassword.length === 0) {
     return authJson({ error: "请输入当前密码" }, 400);
   }
+
+  const rateLimitErr = await guardSensitivePasswordRateLimit(ctx.user.id);
+  if (rateLimitErr) return rateLimitErr;
 
   const dbResult = requireAccountDb();
   if (!dbResult.ok) return dbResult.response;
