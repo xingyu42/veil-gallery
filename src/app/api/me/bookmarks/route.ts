@@ -50,14 +50,17 @@ export async function GET(req: NextRequest) {
          FROM user_bookmarks b
          LEFT JOIN galleries g ON g.id = b.gallery_id
          WHERE b.user_id = $1
+           AND (g.id IS NULL OR g.hidden_at IS NULL)
          ORDER BY b.created_at DESC, b.gallery_id DESC
          LIMIT $2 OFFSET $3`,
         [ctx.user.id, limit, offset]
       ),
       db.query(
         `SELECT COUNT(*)::int AS total
-         FROM user_bookmarks
-         WHERE user_id = $1`,
+         FROM user_bookmarks b
+         LEFT JOIN galleries g ON g.id = b.gallery_id
+         WHERE b.user_id = $1
+           AND (g.id IS NULL OR g.hidden_at IS NULL)`,
         [ctx.user.id]
       ),
     ]);

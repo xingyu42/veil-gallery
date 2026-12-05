@@ -50,14 +50,17 @@ export async function GET(req: NextRequest) {
          FROM user_view_history h
          LEFT JOIN galleries g ON g.id = h.gallery_id
          WHERE h.user_id = $1
+           AND (g.id IS NULL OR g.hidden_at IS NULL)
          ORDER BY h.last_viewed_at DESC, h.gallery_id DESC
          LIMIT $2 OFFSET $3`,
         [user.id, limit, offset]
       ),
       db.query(
         `SELECT COUNT(*)::int AS total
-         FROM user_view_history
-         WHERE user_id = $1`,
+         FROM user_view_history h
+         LEFT JOIN galleries g ON g.id = h.gallery_id
+         WHERE h.user_id = $1
+           AND (g.id IS NULL OR g.hidden_at IS NULL)`,
         [user.id]
       ),
     ]);

@@ -224,6 +224,16 @@ describe("AdminPage (/admin), AdminConsole & Header stealth link", () => {
       })
     );
     expect(catalogHtml).toContain("CUSTOM_CATALOG_SLOT");
+
+    // Default catalog tab mounts AdminCatalogTab
+    const defaultCatalogHtml = renderToStaticMarkup(
+      createElement(AdminConsole, {
+        initialUser: { ...ADMIN_USER, mustChangePassword: false },
+        initialTab: "catalog",
+      })
+    );
+    expect(defaultCatalogHtml).toContain("图集管理");
+    expect(defaultCatalogHtml).toContain("热门榜巡检");
   });
 
   it("shows 管理后台 entry in Header DropdownMenu ONLY for admin and shows dot when mustChangePassword is true", () => {

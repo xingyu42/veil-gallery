@@ -61,7 +61,7 @@ describe("Account & Personal Library architectural boundaries", () => {
 
   it("prevents client modules and pure account-types from importing server-only modules or Node builtins", () => {
     const forbiddenImportRe =
-      /from\s+["'](?:@\/lib\/(?:db|redis|auth-crypto|auth-session|auth-csrf|auth-http|auth-verification|account-schema|email-resend|admin-bootstrap|admin-auth|admin-audit)|\.\/(?:db|redis|auth-crypto|auth-session|auth-csrf|auth-http|auth-verification|account-schema|email-resend|admin-bootstrap|admin-auth|admin-audit)|next\/server|next\/headers|node:[^"']+)["']/;
+      /from\s+["'](?:@\/lib\/(?:db|redis|auth-crypto|auth-session|auth-csrf|auth-http|auth-verification|account-schema|email-resend|admin-bootstrap|admin-auth|admin-audit|admin-catalog|gallery-hidden)|\.\/(?:db|redis|auth-crypto|auth-session|auth-csrf|auth-http|auth-verification|account-schema|email-resend|admin-bootstrap|admin-auth|admin-audit|admin-catalog|gallery-hidden)|next\/server|next\/headers|node:[^"']+)["']/;
 
     const clientSafeModules = [
       resolve(ROOT, "src/lib/account-types.ts"),

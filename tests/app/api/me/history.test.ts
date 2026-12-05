@@ -180,12 +180,18 @@ describe("GET /api/me/history", () => {
     expect(res.headers.get("set-cookie")).toContain("vg_session=renewed-token-21");
     expect(queries).toHaveLength(2);
 
-    const listQuery = queries.find((q) => /LEFT\s+JOIN\s+galleries/i.test(q.sql));
+    const listQuery = queries.find((q) => /LEFT\s+JOIN\s+galleries/i.test(q.sql) && /LIMIT/i.test(q.sql));
     expect(listQuery).toBeDefined();
+    expect(listQuery!.sql).toMatch(/g\.id\s+IS\s+NULL\s+OR\s+g\.hidden_at\s+IS\s+NULL/i);
     expect(listQuery!.sql).toMatch(
       /ORDER\s+BY\s+h\.last_viewed_at\s+DESC,\s*h\.gallery_id\s+DESC\s+LIMIT\s+\$2\s+OFFSET\s+\$3/i
     );
     expect(listQuery!.params).toEqual([21, 48, 0]);
+
+    const countQuery = queries.find((q) => /COUNT\(\*\)/i.test(q.sql));
+    expect(countQuery).toBeDefined();
+    expect(countQuery!.sql).toMatch(/LEFT\s+JOIN\s+galleries\s+g\s+ON\s+g\.id\s*=\s*h\.gallery_id/i);
+    expect(countQuery!.sql).toMatch(/g\.id\s+IS\s+NULL\s+OR\s+g\.hidden_at\s+IS\s+NULL/i);
 
     const body = await res.json();
     expect(body).toEqual({

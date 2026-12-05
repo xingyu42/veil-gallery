@@ -13,6 +13,10 @@ const mocks = vi.hoisted(async () => {
     after: vi.fn(),
     getGallery: vi.fn(),
     getDb: vi.fn(),
+    isGalleryHidden: vi.fn(),
+    notFound: vi.fn(() => {
+      throw new Error("NEXT_NOT_FOUND");
+    }),
   };
 });
 
@@ -20,6 +24,16 @@ vi.mock("next/server", async (importOriginal) => {
   const original = await importOriginal<typeof import("next/server")>();
   const resolved = await mocks;
   return { ...original, after: resolved.after };
+});
+vi.mock("next/navigation", async () => {
+  const resolved = await mocks;
+  return {
+    notFound: resolved.notFound,
+  };
+});
+vi.mock("@/lib/gallery-hidden", async () => {
+  const resolved = await mocks;
+  return { isGalleryHidden: resolved.isGalleryHidden };
 });
 vi.mock("next/link", () => ({
   default: ({
@@ -86,6 +100,7 @@ const m = await mocks;
 
 beforeEach(() => {
   vi.clearAllMocks();
+  m.isGalleryHidden.mockResolvedValue(false);
 });
 
 describe("GalleryPage (/gallery/[id])", () => {
@@ -213,5 +228,23 @@ describe("GalleryPage (/gallery/[id])", () => {
     expect(pageSource).toContain("GalleryEngagementBar");
     expect(pageSource).not.toContain("GalleryBookmarkButton");
     expect(pageSource).not.toMatch(/\bcookies\b|\bheaders\b/);
+  });
+
+  it("calls notFound() on hidden galleries without hitting upstream or cookies", async () => {
+    m.isGalleryHidden.mockResolvedValue(true);
+
+    await expect(
+      GalleryPage({ params: Promise.resolve({ id: "447" }) })
+    ).rejects.toThrow("NEXT_NOT_FOUND");
+    expect(m.isGalleryHidden).toHaveBeenCalledWith(447);
+    expect(m.notFound).toHaveBeenCalledTimes(1);
+    expect(m.getGallery).not.toHaveBeenCalled();
+    expect(m.after).not.toHaveBeenCalled();
+
+    const meta = await generateMetadata({
+      params: Promise.resolve({ id: "447" }),
+    });
+    expect(meta).toEqual({ title: "图集" });
+    expect(m.getGallery).not.toHaveBeenCalled();
   });
 });

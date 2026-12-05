@@ -2,7 +2,6 @@
 
 import * as Tabs from "@radix-ui/react-tabs";
 import {
-  Activity,
   AlertTriangle,
   CheckCircle2,
   Database,
@@ -34,6 +33,7 @@ import {
   validatePassword,
 } from "@/lib/account-types";
 import { changeMePassword } from "@/lib/me-client";
+import AdminCatalogTab from "./AdminCatalogTab";
 import { useAuth } from "./AuthProvider";
 import PasswordInput from "./PasswordInput";
 
@@ -619,6 +619,7 @@ export default function AdminConsole({
   const [auditLoading, setAuditLoading] = useState(false);
   const [auditError, setAuditError] = useState<string | null>(null);
   const auditAbortRef = useRef<AbortController | null>(null);
+  const [catalogRefreshKey, setCatalogRefreshKey] = useState(0);
 
   useEffect(() => {
     setActiveTab(initialTab);
@@ -710,6 +711,8 @@ export default function AdminConsole({
   const handleManualRefresh = useCallback(() => {
     if (activeTab === "audit") {
       void loadAuditLogs(auditOffset);
+    } else if (activeTab === "catalog") {
+      setCatalogRefreshKey((prev) => prev + 1);
     } else {
       void loadOverview();
     }
@@ -949,17 +952,7 @@ export default function AdminConsole({
         <Tabs.Content value="catalog" className="outline-none">
           {activeTab === "catalog" &&
             (catalogSlot ?? (
-              <PlaceholderPanel
-                icon={
-                  <Activity
-                    className="mb-3 h-5 w-5 text-subtle"
-                    strokeWidth={1.75}
-                    aria-hidden="true"
-                  />
-                }
-                title="内容与榜单管理即将接入"
-                description="此处将提供图集索引搜索、元数据刷新、站内屏蔽与恢复展示，以及热门榜单巡检与赞数校准功能。"
-              />
+              <AdminCatalogTab refreshSignal={catalogRefreshKey} />
             ))}
         </Tabs.Content>
 

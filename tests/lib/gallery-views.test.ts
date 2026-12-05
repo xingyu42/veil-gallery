@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { DbClient } from "@/lib/db";
+import type { DbClient, DbRow } from "@/lib/db";
 
 const mocks = vi.hoisted(() => ({
   getRedis: vi.fn(),
@@ -117,6 +117,15 @@ function statefulRedis() {
       }
       return deleted;
     }),
+    zrem: vi.fn(async (key: string, ...members: string[]) => {
+      const z = zsets.get(key);
+      if (!z) return 0;
+      let removed = 0;
+      for (const m of members) {
+        if (z.delete(String(m))) removed++;
+      }
+      return removed;
+    }),
     pipeline: vi.fn(() => {
       const ops: Array<() => unknown> = [];
       const p = {
@@ -126,6 +135,18 @@ function statefulRedis() {
             const next = (z.get(member) ?? 0) + delta;
             z.set(member, next);
             return next;
+          });
+          return p;
+        },
+        zrem(key: string, ...members: string[]) {
+          ops.push(() => {
+            const z = zsets.get(key);
+            if (!z) return 0;
+            let removed = 0;
+            for (const m of members) {
+              if (z.delete(String(m))) removed++;
+            }
+            return removed;
           });
           return p;
         },
@@ -500,5 +521,180 @@ describe("like counts & composite popularity score", () => {
     );
     expect(redis.zsets.get("gallery:pv:day:2026-12-07")?.has("447")).toBe(false);
     expect(redis.kv.has("like:window_lock:7:447")).toBe(false);
+  });
+});
+
+describe("admin popular board controls", () => {
+  it("removeGalleryFromPopular deletes from a single window or all 4 windows fail-open", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-12-06T02:00:00.000Z")); // 2026-12-06 10:00 +08, W49
+
+    const redis = statefulRedis();
+    mocks.getRedis.mockReturnValue(redis);
+
+    const {
+      recordGalleryView,
+      removeGalleryFromPopular,
+    } = await import("@/lib/gallery-views");
+
+    await recordGalleryView({
+      id: 447,
+      title: "Gallery 447",
+      coverId: 9001,
+      category: "Cat",
+      imageCount: 70,
+    });
+    await recordGalleryView({
+      id: 448,
+      title: "Gallery 448",
+      coverId: 9002,
+      category: "Cat",
+      imageCount: 50,
+    });
+
+    // Single window removal leaves other windows untouched
+    await removeGalleryFromPopular(447, "day");
+    expect(redis.zsets.get("gallery:pv:day:2026-12-06")?.has("447")).toBe(false);
+    expect(redis.zsets.get("gallery:pv:week:2026-W49")?.has("447")).toBe(true);
+    expect(redis.zsets.get("gallery:pv:month:2026-12")?.has("447")).toBe(true);
+    expect(redis.zsets.get("gallery:pv")?.has("447")).toBe(true);
+
+    // all_windows removes across all 4 ZSETs
+    await removeGalleryFromPopular(448, "all_windows");
+    expect(redis.zsets.get("gallery:pv:day:2026-12-06")?.has("448")).toBe(false);
+    expect(redis.zsets.get("gallery:pv:week:2026-W49")?.has("448")).toBe(false);
+    expect(redis.zsets.get("gallery:pv:month:2026-12")?.has("448")).toBe(false);
+    expect(redis.zsets.get("gallery:pv")?.has("448")).toBe(false);
+
+    // Invalid ID or missing Redis does not throw
+    mocks.getRedis.mockReturnValueOnce(null);
+    await expect(removeGalleryFromPopular(447, "all")).resolves.toBeUndefined();
+    await expect(removeGalleryFromPopular(0, "all")).resolves.toBeUndefined();
+  });
+
+  it("getPopularBoardWithScores parses both flat and tuple Upstash zrange shapes, merges gallery:info + batch user_likes + hidden status", async () => {
+    // Shape 1: flat alternating [member, score, ...]
+    const boardPipeline1 = {
+      zcard: vi.fn(),
+      zrange: vi.fn(),
+      exec: vi.fn().mockResolvedValue([2, ["447", 42, "448", "15"]]),
+    };
+    const hmget1 = vi.fn().mockResolvedValue({
+      "447": JSON.stringify({
+        title: "Gallery 447",
+        category: "CatA",
+        cover_id: 9001,
+        image_count: 70,
+      }),
+      "448": null,
+    });
+    mocks.getRedis.mockReturnValue({
+      pipeline: vi.fn(() => boardPipeline1),
+      hmget: hmget1,
+    });
+
+    const queries: Array<{ sql: string; params: unknown[] }> = [];
+    const db: DbClient = {
+      query: vi.fn(async (sql: string, params: unknown[] = []): Promise<DbRow[]> => {
+        queries.push({ sql, params });
+        if (/FROM\s+user_likes/i.test(sql)) {
+          return [{ gallery_id: 447, count: 6 }];
+        }
+        return [
+          {
+            id: 447,
+            title: "Gallery 447 Refreshed",
+            category: "CatA",
+            cover_image_id: 9001,
+            image_count: 72,
+            is_hidden: false,
+          },
+          {
+            id: 448,
+            title: "Gallery 448 DB",
+            category: "CatB",
+            cover_image_id: 9002,
+            image_count: 30,
+            is_hidden: true,
+          },
+        ];
+      }),
+    };
+
+    const { getPopularBoardWithScores } = await import("@/lib/gallery-views");
+    const res1 = await getPopularBoardWithScores(db, "day", 200);
+
+    expect(boardPipeline1.zrange).toHaveBeenCalledWith(
+      expect.stringMatching(/^gallery:pv:day:/),
+      0,
+      99,
+      { rev: true, withScores: true }
+    );
+    expect(queries.some((q) => /SELECT\s+gallery_id,\s*COUNT\(\*\)::int\s+AS\s+count\s+FROM\s+user_likes\s+WHERE\s+gallery_id\s*=\s*ANY\(\$1::int\[\]\)\s+GROUP\s+BY\s+gallery_id/i.test(q.sql))).toBe(true);
+    expect(res1).toEqual({
+      window: "day",
+      total: 2,
+      items: [
+        {
+          rank: 1,
+          galleryId: 447,
+          title: "Gallery 447 Refreshed",
+          category: "CatA",
+          coverId: 9001,
+          imageCount: 72,
+          score: 42,
+          likeCount: 6,
+          hidden: false,
+        },
+        {
+          rank: 2,
+          galleryId: 448,
+          title: "Gallery 448 DB",
+          category: "CatB",
+          coverId: 9002,
+          imageCount: 30,
+          score: 15,
+          likeCount: 0,
+          hidden: true,
+        },
+      ],
+    });
+
+    // Shape 2: object tuples [{ member, score }] with db = null
+    const boardPipeline2 = {
+      zcard: vi.fn(),
+      zrange: vi.fn(),
+      exec: vi.fn().mockResolvedValue([1, [{ member: "500", score: 19 }]]),
+    };
+    mocks.getRedis.mockReturnValue({
+      pipeline: vi.fn(() => boardPipeline2),
+      hmget: vi.fn().mockResolvedValue({
+        "500": {
+          title: "Tuple Gallery",
+          category: "Art",
+          cover_id: 5001,
+          image_count: 25,
+        },
+      }),
+    });
+
+    const res2 = await getPopularBoardWithScores(null, "all", 10);
+    expect(res2).toEqual({
+      window: "all",
+      total: 1,
+      items: [
+        {
+          rank: 1,
+          galleryId: 500,
+          title: "Tuple Gallery",
+          category: "Art",
+          coverId: 5001,
+          imageCount: 25,
+          score: 19,
+          likeCount: 0,
+          hidden: false,
+        },
+      ],
+    });
   });
 });

@@ -6,7 +6,7 @@
 import type { GalleryImage } from "./types";
 
 export const DISPLAYABLE_GALLERY_SQL =
-  "uploaded_images > 0 AND cover_image_id IS NOT NULL";
+  "uploaded_images > 0 AND cover_image_id IS NOT NULL AND hidden_at IS NULL";
 
 /**
  * Filter a gallery image list down to uploaded, active images in display order.
