@@ -398,15 +398,15 @@ export function AdminMembersList({
         </div>
       ) : (
         <div className="overflow-x-auto">
-          <table className="w-full min-w-[860px] table-fixed border-collapse text-left text-xs">
+          <table className="w-full min-w-[960px] table-fixed border-collapse text-left text-xs">
             <colgroup>
-              <col className="w-[28%]" />
-              <col className="w-[14%]" />
-              <col className="w-[7%]" />
-              <col className="w-[7%]" />
-              <col className="w-[9%]" />
-              <col className="w-[18%]" />
-              <col className="w-[17%]" />
+              <col />
+              <col className="w-[136px]" />
+              <col className="w-[76px]" />
+              <col className="w-[76px]" />
+              <col className="w-[96px]" />
+              <col className="w-[196px]" />
+              <col className="w-[168px]" />
             </colgroup>
             <thead>
               <tr className="border-b border-border bg-background/40 text-[11px] text-muted">
@@ -416,7 +416,7 @@ export function AdminMembersList({
                 <th className="px-3 py-2.5 text-right font-medium">点赞</th>
                 <th className="px-3 py-2.5 text-right font-medium">在线会话</th>
                 <th className="py-2.5 pl-6 pr-3 font-medium">注册时间</th>
-                <th className="px-4 py-2.5 text-right font-medium">操作</th>
+                <th className="px-4 py-2.5 text-left font-medium">操作</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-border/60">
@@ -539,16 +539,18 @@ export function AdminMembersList({
                       {formatUtc8DateTime(member.createdAt)}
                     </td>
 
-                    {/* Col 7: Restrained Inline Actions */}
-                    <td className="whitespace-nowrap px-4 py-3 text-right">
+                    {/* Col 7: Restrained Inline Actions (uniform 136px slot) */}
+                    <td className="whitespace-nowrap px-4 py-3 align-middle">
                       {isSelf ? (
-                        <span className="text-xs text-subtle">当前会话</span>
+                        <span className="inline-flex h-7 w-full select-none items-center justify-center rounded-md border border-border/50 bg-background/25 text-xs text-subtle">
+                          当前会话
+                        </span>
                       ) : isAdminRole ? (
                         <button
                           type="button"
                           disabled={isPending}
                           onClick={() => onForceLogout(member)}
-                          className="inline-flex h-7 items-center rounded-md border border-border bg-background/50 px-2.5 text-xs font-medium text-muted transition-colors duration-150 ease-[var(--ease-out)] hover:bg-surface-hover hover:text-foreground disabled:opacity-40"
+                          className="inline-flex h-7 w-full items-center justify-center rounded-md border border-border bg-background/50 px-2.5 text-xs font-medium text-muted transition-colors duration-150 ease-[var(--ease-out)] hover:bg-surface-hover hover:text-foreground disabled:opacity-40"
                         >
                           强退
                         </button>
@@ -556,13 +558,13 @@ export function AdminMembersList({
                         <div
                           role="group"
                           aria-label={`${member.username} 账号操作`}
-                          className="inline-flex items-center divide-x divide-border overflow-hidden rounded-md border border-border bg-background/50"
+                          className="grid h-7 w-full grid-cols-3 divide-x divide-border overflow-hidden rounded-md border border-border bg-background/50"
                         >
                           <button
                             type="button"
                             disabled={isPending}
                             onClick={() => onForceLogout(member)}
-                            className="inline-flex h-7 items-center px-2.5 text-xs font-medium text-muted transition-colors duration-150 ease-[var(--ease-out)] hover:bg-surface-hover hover:text-foreground disabled:opacity-40"
+                            className="inline-flex items-center justify-center text-xs font-medium text-muted transition-colors duration-150 ease-[var(--ease-out)] hover:bg-surface-hover hover:text-foreground disabled:opacity-40"
                           >
                             强退
                           </button>
@@ -572,7 +574,7 @@ export function AdminMembersList({
                               type="button"
                               disabled={isPending}
                               onClick={() => onUnban(member)}
-                              className="inline-flex h-7 items-center px-2.5 text-xs font-medium text-foreground transition-colors duration-150 ease-[var(--ease-out)] hover:bg-surface-hover disabled:opacity-40"
+                              className="inline-flex items-center justify-center text-xs font-medium text-foreground transition-colors duration-150 ease-[var(--ease-out)] hover:bg-surface-hover disabled:opacity-40"
                             >
                               解封
                             </button>
@@ -581,7 +583,7 @@ export function AdminMembersList({
                               type="button"
                               disabled={isPending}
                               onClick={() => onOpenBan(member)}
-                              className="inline-flex h-7 items-center px-2.5 text-xs font-medium text-muted transition-colors duration-150 ease-[var(--ease-out)] hover:bg-status-warning/15 hover:text-status-warning disabled:opacity-40"
+                              className="inline-flex items-center justify-center text-xs font-medium text-muted transition-colors duration-150 ease-[var(--ease-out)] hover:bg-status-warning/15 hover:text-status-warning disabled:opacity-40"
                             >
                               停用
                             </button>
@@ -591,7 +593,7 @@ export function AdminMembersList({
                             type="button"
                             disabled={isPending}
                             onClick={() => onOpenDelete(member)}
-                            className="inline-flex h-7 items-center px-2.5 text-xs font-medium text-muted transition-colors duration-150 ease-[var(--ease-out)] hover:bg-status-danger/15 hover:text-status-danger disabled:opacity-40"
+                            className="inline-flex items-center justify-center text-xs font-medium text-muted transition-colors duration-150 ease-[var(--ease-out)] hover:bg-status-danger/15 hover:text-status-danger disabled:opacity-40"
                           >
                             删除
                           </button>
