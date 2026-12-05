@@ -966,6 +966,22 @@ export default function AppLightbox({
     []
   );
 
+  const handleSheetPointerCancel = useCallback(
+    (event: ReactPointerEvent<HTMLDivElement>) => {
+      if (sheetDragRef.current.pointerId !== event.pointerId) return;
+      sheetDragRef.current.pointerId = null;
+      try {
+        if (event.currentTarget.hasPointerCapture(event.pointerId)) {
+          event.currentTarget.releasePointerCapture(event.pointerId);
+        }
+      } catch {
+        // Ignore if pointer capture already ended.
+      }
+      setSheetDragY(0);
+    },
+    []
+  );
+
   const isStaleMeta = Boolean(meta && current && meta.id !== current.id);
   const hideStaleMeta = Boolean(metaError && isStaleMeta && !metaLoading);
   const activeMeta = meta && !isStaleMeta ? meta : null;
@@ -1305,12 +1321,12 @@ export default function AppLightbox({
               }
               className={
                 isDesktop
-                  ? `absolute right-4 top-16 z-[10003] flex max-h-[calc(100vh-168px)] w-80 origin-top-right flex-col overflow-hidden rounded-2xl border border-border bg-surface/92 backdrop-blur-xl transition-[opacity,transform] duration-150 ease-[var(--ease-out)] ${
+                  ? `absolute right-4 top-16 z-[10003] flex max-h-[calc(100vh-168px)] w-80 origin-top-right flex-col overflow-hidden rounded-2xl border border-border bg-surface/92 backdrop-blur-xl transition-[opacity,transform] duration-150 ease-[var(--ease-out)] motion-reduce:transition-none ${
                       metaOpen
                         ? "scale-100 opacity-100"
                         : "pointer-events-none scale-95 opacity-0"
                     }`
-                  : `absolute inset-x-3 bottom-3 z-[10003] flex max-h-[54vh] flex-col overflow-hidden rounded-2xl border border-border bg-surface/95 backdrop-blur-xl transition-[opacity,transform] duration-200 ease-[var(--ease-out)] ${
+                  : `absolute inset-x-3 bottom-3 z-[10003] flex max-h-[54vh] flex-col overflow-hidden rounded-2xl border border-border bg-surface/95 backdrop-blur-xl transition-[opacity,transform] duration-200 ease-[var(--ease-out)] motion-reduce:transition-none ${
                       metaOpen
                         ? "translate-y-0 opacity-100"
                         : "pointer-events-none translate-y-4 opacity-0"
@@ -1321,7 +1337,7 @@ export default function AppLightbox({
                 onPointerDown={handleSheetPointerDown}
                 onPointerMove={handleSheetPointerMove}
                 onPointerUp={handleSheetPointerEnd}
-                onPointerCancel={handleSheetPointerEnd}
+                onPointerCancel={handleSheetPointerCancel}
                 className={!isDesktop ? "touch-none select-none" : undefined}
               >
                 {!isDesktop && (
@@ -1667,8 +1683,8 @@ export default function AppLightbox({
                       ? "下一张 (→ / D)"
                       : "加载后续图片"
                 }
-                className={`absolute top-1/2 z-10 hidden h-11 w-11 -translate-y-1/2 cursor-pointer items-center justify-center rounded-full border border-border bg-surface/85 text-foreground backdrop-blur-md transition-[right,background-color,transform,opacity] duration-150 ease-[var(--ease-out)] hover:bg-surface-hover active:scale-95 disabled:pointer-events-none md:flex ${
-                  isDesktop && metaOpen ? "right-[352px]" : "right-4"
+                className={`right-4 absolute top-1/2 z-10 hidden h-11 w-11 -translate-y-1/2 cursor-pointer items-center justify-center rounded-full border border-border bg-surface/85 text-foreground backdrop-blur-md transition-[background-color,transform,opacity] duration-150 ease-[var(--ease-out)] motion-reduce:transition-none hover:bg-surface-hover active:scale-95 disabled:pointer-events-none md:flex ${
+                  isDesktop && metaOpen ? "-translate-x-[336px]" : ""
                 } ${isZoomed ? "pointer-events-none opacity-0" : "opacity-100"}`}
               >
                 {!canGoNext && loadingMore ? (

@@ -245,7 +245,7 @@ export default function InfiniteGalleries({
 
   useEffect(() => {
     const el = sentinelRef.current;
-    if (!el) return;
+    if (!el || !hasMore || error) return;
     const obs = new IntersectionObserver(
       (entries) => {
         if (entries[0]?.isIntersecting) void loadMore();
@@ -254,29 +254,7 @@ export default function InfiniteGalleries({
     );
     obs.observe(el);
     return () => obs.disconnect();
-  }, [loadMore]);
-
-  useEffect(() => {
-    let ticking = false;
-    const onScroll = () => {
-      if (ticking) return;
-      ticking = true;
-      requestAnimationFrame(() => {
-        ticking = false;
-        const el = sentinelRef.current;
-        if (!el || loadingRef.current || !hasMore) return;
-        if (el.getBoundingClientRect().top <= window.innerHeight + 800) {
-          void loadMore();
-        }
-      });
-    };
-    window.addEventListener("scroll", onScroll, { passive: true });
-    const t = window.setTimeout(onScroll, 100);
-    return () => {
-      window.removeEventListener("scroll", onScroll);
-      window.clearTimeout(t);
-    };
-  }, [loadMore, hasMore]);
+  }, [error, hasMore, items.length, loadMore]);
 
   const prevSyncPropsRef = useRef({ initial, category });
 
@@ -320,11 +298,21 @@ export default function InfiniteGalleries({
         className="flex min-h-24 items-center justify-center py-6"
       >
         {loading && (
-          <div className="h-6 w-6 animate-spin rounded-full border-2 border-foreground/20 border-t-foreground" />
+          <div
+            role="status"
+            aria-live="polite"
+            className="flex items-center gap-2.5 text-xs text-subtle"
+          >
+            <div className="h-5 w-5 animate-spin rounded-full border-2 border-foreground/20 border-t-foreground" />
+            <span>加载中…</span>
+          </div>
         )}
       </div>
       {error && (
-        <div className="py-4 text-center text-sm text-status-danger">
+        <div
+          role="alert"
+          className="py-4 text-center text-sm text-status-danger"
+        >
           {describeUpstreamError(error, "加载受限，请稍后再试")}
           <button
             type="button"

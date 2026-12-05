@@ -93,7 +93,7 @@ export default function SelectDropdown({
             onPointerDownOutside={() => {
               lastClosedAtRef.current = Date.now();
             }}
-            className="z-50 max-h-72 min-w-[var(--radix-select-trigger-width)] overflow-hidden rounded-xl border border-border bg-surface text-foreground shadow-lg shadow-black/25"
+            className="z-50 max-h-72 min-w-[var(--radix-select-trigger-width)] overflow-hidden rounded-xl border border-border bg-surface/95 text-foreground backdrop-blur-xl"
           >
             <Select.Viewport className="max-h-72 p-1.5">
               {options.map((option) => (

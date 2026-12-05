@@ -123,7 +123,10 @@ export default function GalleryImages({ gallery }: Props) {
                   priority={idx < PRIORITY_IMAGE_COUNT}
                 />
               </div>
-              <span className="keep-white pointer-events-none absolute left-2 top-2 z-10 rounded-md bg-black/60 px-1.5 py-0.5 text-[11px] tabular-nums opacity-0 backdrop-blur-sm transition-opacity duration-150 ease-[var(--ease-out)] group-hover:opacity-100">
+              <span
+                aria-hidden="true"
+                className="keep-white pointer-events-none absolute left-2 top-2 z-10 rounded-md bg-black/60 px-1.5 py-0.5 text-[11px] tabular-nums opacity-0 backdrop-blur-sm transition-opacity duration-150 ease-[var(--ease-out)] group-hover:opacity-100 group-focus-within:opacity-100"
+              >
                 {img.sort_order} / {total}
               </span>
             </div>

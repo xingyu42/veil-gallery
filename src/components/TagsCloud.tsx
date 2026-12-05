@@ -415,7 +415,10 @@ export default function TagsCloud({
       </form>
 
       {error && (
-        <div className="mb-6 rounded-xl border border-status-warning/30 bg-status-warning/10 px-4 py-4 text-center text-sm text-status-warning">
+        <div
+          role="alert"
+          className="mb-6 rounded-xl border border-status-warning/30 bg-status-warning/10 px-4 py-4 text-center text-sm text-status-warning"
+        >
           <p>{error}</p>
           <button
             type="button"
@@ -453,8 +456,13 @@ export default function TagsCloud({
       )}
 
       {!error && loading && items.length === 0 && (
-        <div className="flex min-h-40 items-center justify-center py-12">
-          <div className="h-6 w-6 animate-spin rounded-full border-2 border-foreground/20 border-t-foreground" />
+        <div
+          role="status"
+          aria-live="polite"
+          className="flex min-h-40 items-center justify-center gap-2.5 py-12 text-xs text-subtle"
+        >
+          <div className="h-5 w-5 animate-spin rounded-full border-2 border-foreground/20 border-t-foreground" />
+          <span>加载中…</span>
         </div>
       )}
 

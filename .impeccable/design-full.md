@@ -12,8 +12,8 @@ colors:
   ink-dark: "#111113"
   muted-dark: "#a1a1aa"
   muted-light: "#52525b"
-  subtle-dark: "#868690"
-  subtle-light: "#6b6b74"
+  subtle-dark: "#94949e"
+  subtle-light: "#5e5e67"
   placeholder-dark: "#19191d"
   placeholder-light: "#f1f1f3"
   saved-crimson: "#e5484d"
@@ -105,7 +105,7 @@ Veil Gallery 是一个纯数字原生的高清写真目录与浏览体验。设�
 - **Charcoal Canvas** (`#0f0f10`): 默认主画布底色，深沉不发蓝、不偏暖，避免干扰人像白平衡。
 - **Pure White Canvas** (`#ffffff`): 亮色主题画布底色。
 - **Surface / Hover** (`#18181b` → `#232328` 暗色；`#f4f4f5` → `#e4e4e7` 亮色): 搜索框、空态卡片与错误提示容器底色。
-- **Muted / Subtle** (`#a1a1aa` / `#868690` 暗色；`#52525b` / `#6b6b74` 亮色): 次级导航、频道未选中项、页数微标与次要说明文字（均满足 WCAG AA 对比度）。
+- **Muted / Subtle** (`#a1a1aa` / `#94949e` 暗色；`#52525b` / `#5e5e67` 亮色): 次级导航、频道未选中项、页数微标与次要说明文字（均满足 WCAG AA 对比度）。
 - **Placeholder** (`#19191d` 暗色 / `#f1f1f3` 亮色): 图片解码前的等比骨架占位底色。
 
 ### Named Rules

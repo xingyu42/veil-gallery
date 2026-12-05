@@ -20,7 +20,7 @@
         "role": "primary",
         "displayName": "Ink Light",
         "canonical": "#f4f4f6",
-        "tonalRamp": ["#f4f4f6", "#a1a1aa", "#868690"]
+        "tonalRamp": ["#f4f4f6", "#a1a1aa", "#94949e"]
       },
       "saved-crimson": {
         "role": "primary",

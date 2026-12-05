@@ -85,11 +85,21 @@ export default function InfinitePopular({
         className="flex min-h-24 items-center justify-center py-6"
       >
         {loading && (
-          <div className="h-6 w-6 animate-spin rounded-full border-2 border-foreground/20 border-t-foreground" />
+          <div
+            role="status"
+            aria-live="polite"
+            className="flex items-center gap-2.5 text-xs text-subtle"
+          >
+            <div className="h-5 w-5 animate-spin rounded-full border-2 border-foreground/20 border-t-foreground" />
+            <span>加载中…</span>
+          </div>
         )}
       </div>
       {error && (
-        <div className="py-4 text-center text-sm text-status-danger">
+        <div
+          role="alert"
+          className="py-4 text-center text-sm text-status-danger"
+        >
           加载失败
           <button
             type="button"
