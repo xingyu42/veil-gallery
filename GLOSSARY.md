@@ -85,3 +85,15 @@ _Avoid_: watch history, browsing log, reading progress
 **Composite Popularity Score**:
 A time-windowed ranking signal combining deduplicated gallery views and active Member Likes (weighted higher than a single view) to order the Popular boards.
 _Avoid_: PV score, hot score, view count, like rank
+
+**Administrator**:
+A privileged Member authorized to inspect system health, manage Member accounts and open registration, moderate catalog visibility, adjust Popular boards, and review Audit Logs.
+_Avoid_: superuser, root, moderator, staff
+
+**Hidden Gallery**:
+A gallery concealed from public browsing, search, Popular boards, direct detail pages, and Member personal lists by an Administrator without modifying the upstream source.
+_Avoid_: deleted gallery, banned gallery, soft-deleted item
+
+**Audit Log**:
+A chronological record of administrative actions taken on Member accounts, site controls, catalog visibility, or Popular boards.
+_Avoid_: activity feed, debug log, access log
