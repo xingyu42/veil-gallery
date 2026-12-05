@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import MasonryGrid from "./MasonryGrid";
-import { describeUpstreamError } from "@/lib/upstream-error";
+import { describeUpstreamError } from "@/lib/upstream-error-messages";
 import type { GalleryListItem, Paginated } from "@/lib/types";
 
 type CursorSource = "index" | "upstream";

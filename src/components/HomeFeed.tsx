@@ -12,7 +12,7 @@ import type {
   GalleryListItem,
   Paginated,
 } from "@/lib/types";
-import { describeUpstreamError } from "@/lib/upstream-error";
+import { describeUpstreamError } from "@/lib/upstream-error-messages";
 
 const INITIAL_VISIBLE_CATEGORIES = 8;
 

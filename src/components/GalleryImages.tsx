@@ -7,7 +7,7 @@ import JustifiedLayout, { type JustifiedItem } from "./JustifiedLayout";
 import { availableImages } from "@/lib/search-sql";
 import { aspectRatio } from "@/lib/justified";
 import type { GalleryDetail, GalleryImage, GalleryImagePage } from "@/lib/types";
-import { describeUpstreamError, getErrorMessage } from "@/lib/upstream-error";
+import { describeUpstreamError, getErrorMessage } from "@/lib/upstream-error-messages";
 
 const PAGE_SIZE = 20;
 /** First viewport: ~4 portrait tiles × 2 justified rows covers desktop LCP candidates. */
