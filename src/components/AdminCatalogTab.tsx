@@ -3,14 +3,10 @@
 import * as Dialog from "@radix-ui/react-dialog";
 import {
   CheckCircle2,
-  Eye,
-  EyeOff,
   Flame,
-  Heart,
+  Layers,
   Loader2,
-  RefreshCw,
   Search,
-  Trash2,
   X,
 } from "lucide-react";
 import Link from "next/link";
@@ -36,6 +32,22 @@ import AdminStatusPill from "./AdminStatusPill";
 
 const GALLERY_PAGE_SIZE = 24;
 const POPULAR_LIMIT = 50;
+
+export type AdminCatalogViewMode = "all" | "galleries" | "popular";
+
+export interface AdminCatalogTabProps {
+  refreshSignal?: number;
+  initialView?: AdminCatalogViewMode;
+}
+
+const VIEW_MODE_OPTIONS: ReadonlyArray<{
+  key: AdminCatalogViewMode;
+  label: string;
+}> = [
+  { key: "all", label: "全部视图" },
+  { key: "galleries", label: "仅看图集目录" },
+  { key: "popular", label: "仅看热门榜单" },
+];
 
 const FILTER_OPTIONS: ReadonlyArray<{
   key: AdminGalleryFilter;
@@ -85,7 +97,7 @@ export function AdminHideGalleryDialog({
     <Dialog.Root open={target !== null} onOpenChange={onOpenChange}>
       <Dialog.Portal>
         <Dialog.Overlay className="fixed inset-0 z-50 bg-black/70 backdrop-blur-xs" />
-        <Dialog.Content className="fixed left-1/2 top-1/2 z-50 w-[calc(100%-2rem)] max-w-md -translate-x-1/2 -translate-y-1/2 rounded-xl border border-border bg-background p-6 text-foreground outline-none">
+        <Dialog.Content className="fixed left-1/2 top-1/2 z-50 w-[calc(100%-2rem)] max-w-md -translate-x-1/2 -translate-y-1/2 rounded-lg border border-border bg-background p-6 text-foreground outline-none">
           <div className="flex items-start justify-between gap-3">
             <div>
               <Dialog.Title className="text-base font-semibold tracking-tight text-foreground">
@@ -99,7 +111,8 @@ export function AdminHideGalleryDialog({
               <button
                 type="button"
                 aria-label="关闭弹窗"
-                className="-mr-1 -mt-1 flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-muted transition-colors duration-150 ease-[var(--ease-out)] hover:bg-surface hover:text-foreground"
+                disabled={submitting}
+                className="-mr-1 -mt-1 flex h-8 w-8 shrink-0 items-center justify-center rounded-md text-muted transition-colors duration-150 ease-[var(--ease-out)] hover:bg-surface hover:text-foreground disabled:opacity-60"
               >
                 <X className="h-4 w-4" strokeWidth={1.75} aria-hidden="true" />
               </button>
@@ -107,7 +120,7 @@ export function AdminHideGalleryDialog({
           </div>
 
           {target && (
-            <p className="mt-3 truncate rounded-lg bg-surface px-3 py-2 text-xs text-foreground">
+            <p className="mt-3 truncate rounded-md border border-border/70 bg-surface px-3 py-2 text-xs text-foreground">
               {target.title}
             </p>
           )}
@@ -127,14 +140,14 @@ export function AdminHideGalleryDialog({
               maxLength={200}
               disabled={submitting}
               placeholder="例如：缺图、坏图或内容不适"
-              className="h-9 w-full rounded-lg border border-border bg-surface px-3 text-xs text-foreground placeholder:text-subtle transition-colors duration-150 ease-[var(--ease-out)] hover:bg-surface-hover focus:bg-surface-hover focus:border-foreground/40"
+              className="h-9 w-full rounded-md border border-border bg-surface px-3 text-xs text-foreground placeholder:text-subtle transition-colors duration-150 ease-[var(--ease-out)] hover:bg-surface-hover focus:border-foreground/40 focus:bg-surface-hover disabled:opacity-60"
             />
           </div>
 
           {error && (
             <div
               role="alert"
-              className="mt-3 rounded-lg border border-status-danger/30 bg-status-danger/10 px-3 py-2 text-xs text-status-danger"
+              className="mt-3 rounded-md border border-status-danger/30 bg-status-danger/10 px-3 py-2 text-xs text-status-danger"
             >
               {error}
             </div>
@@ -145,7 +158,7 @@ export function AdminHideGalleryDialog({
               <button
                 type="button"
                 disabled={submitting}
-                className="rounded-full bg-surface px-4 py-2 text-xs font-medium text-foreground transition-colors duration-150 ease-[var(--ease-out)] hover:bg-surface-hover disabled:opacity-60"
+                className="inline-flex h-9 items-center justify-center rounded-md border border-border bg-surface px-3.5 text-xs font-medium text-foreground transition-colors duration-150 ease-[var(--ease-out)] hover:bg-surface-hover disabled:opacity-60"
               >
                 取消
               </button>
@@ -154,7 +167,7 @@ export function AdminHideGalleryDialog({
               type="button"
               disabled={submitting}
               onClick={onConfirm}
-              className="inline-flex items-center gap-1.5 rounded-full bg-status-danger/15 px-4 py-2 text-xs font-medium text-status-danger transition-colors duration-150 ease-[var(--ease-out)] hover:bg-status-danger/25 disabled:opacity-60"
+              className="inline-flex h-9 items-center justify-center gap-1.5 rounded-md border border-status-danger/30 bg-status-danger/15 px-3.5 text-xs font-medium text-status-danger transition-colors duration-150 ease-[var(--ease-out)] hover:bg-status-danger/25 disabled:opacity-60"
             >
               {submitting && (
                 <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
@@ -188,7 +201,7 @@ export function AdminRemovePopularDialog({
     <Dialog.Root open={target !== null} onOpenChange={onOpenChange}>
       <Dialog.Portal>
         <Dialog.Overlay className="fixed inset-0 z-50 bg-black/70 backdrop-blur-xs" />
-        <Dialog.Content className="fixed left-1/2 top-1/2 z-50 w-[calc(100%-2rem)] max-w-md -translate-x-1/2 -translate-y-1/2 rounded-xl border border-border bg-background p-6 text-foreground outline-none">
+        <Dialog.Content className="fixed left-1/2 top-1/2 z-50 w-[calc(100%-2rem)] max-w-md -translate-x-1/2 -translate-y-1/2 rounded-lg border border-border bg-background p-6 text-foreground outline-none">
           <div className="flex items-start justify-between gap-3">
             <div>
               <Dialog.Title className="text-base font-semibold tracking-tight text-foreground">
@@ -202,7 +215,8 @@ export function AdminRemovePopularDialog({
               <button
                 type="button"
                 aria-label="关闭弹窗"
-                className="-mr-1 -mt-1 flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-muted transition-colors duration-150 ease-[var(--ease-out)] hover:bg-surface hover:text-foreground"
+                disabled={submitting}
+                className="-mr-1 -mt-1 flex h-8 w-8 shrink-0 items-center justify-center rounded-md text-muted transition-colors duration-150 ease-[var(--ease-out)] hover:bg-surface hover:text-foreground disabled:opacity-60"
               >
                 <X className="h-4 w-4" strokeWidth={1.75} aria-hidden="true" />
               </button>
@@ -210,7 +224,7 @@ export function AdminRemovePopularDialog({
           </div>
 
           {target && (
-            <p className="mt-3 truncate rounded-lg bg-surface px-3 py-2 text-xs text-foreground">
+            <p className="mt-3 truncate rounded-md border border-border/70 bg-surface px-3 py-2 text-xs text-foreground">
               {target.title}
             </p>
           )}
@@ -218,7 +232,7 @@ export function AdminRemovePopularDialog({
           {error && (
             <div
               role="alert"
-              className="mt-3 rounded-lg border border-status-danger/30 bg-status-danger/10 px-3 py-2 text-xs text-status-danger"
+              className="mt-3 rounded-md border border-status-danger/30 bg-status-danger/10 px-3 py-2 text-xs text-status-danger"
             >
               {error}
             </div>
@@ -229,7 +243,7 @@ export function AdminRemovePopularDialog({
               <button
                 type="button"
                 disabled={submitting}
-                className="rounded-full bg-surface px-4 py-2 text-xs font-medium text-foreground transition-colors duration-150 ease-[var(--ease-out)] hover:bg-surface-hover disabled:opacity-60"
+                className="inline-flex h-9 items-center justify-center rounded-md border border-border bg-surface px-3.5 text-xs font-medium text-foreground transition-colors duration-150 ease-[var(--ease-out)] hover:bg-surface-hover disabled:opacity-60"
               >
                 取消
               </button>
@@ -238,7 +252,7 @@ export function AdminRemovePopularDialog({
               type="button"
               disabled={submitting}
               onClick={() => onConfirm(activeWindow)}
-              className="inline-flex items-center gap-1.5 rounded-full bg-surface px-4 py-2 text-xs font-medium text-foreground transition-colors duration-150 ease-[var(--ease-out)] hover:bg-surface-hover disabled:opacity-60"
+              className="inline-flex h-9 items-center justify-center gap-1.5 rounded-md border border-border bg-surface px-3.5 text-xs font-medium text-foreground transition-colors duration-150 ease-[var(--ease-out)] hover:bg-surface-hover disabled:opacity-60"
             >
               {submitting && (
                 <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
@@ -249,7 +263,7 @@ export function AdminRemovePopularDialog({
               type="button"
               disabled={submitting}
               onClick={() => onConfirm("all_windows")}
-              className="inline-flex items-center gap-1.5 rounded-full bg-status-danger/15 px-4 py-2 text-xs font-medium text-status-danger transition-colors duration-150 ease-[var(--ease-out)] hover:bg-status-danger/25 disabled:opacity-60"
+              className="inline-flex h-9 items-center justify-center gap-1.5 rounded-md border border-status-danger/30 bg-status-danger/15 px-3.5 text-xs font-medium text-status-danger transition-colors duration-150 ease-[var(--ease-out)] hover:bg-status-danger/25 disabled:opacity-60"
             >
               {submitting && (
                 <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
@@ -267,6 +281,7 @@ export function AdminCatalogSection({
   galleries,
   filter,
   queryInput,
+  hasActiveQuery = false,
   offset,
   loading,
   error,
@@ -285,6 +300,7 @@ export function AdminCatalogSection({
   galleries: AdminGalleriesResponse | null;
   filter: AdminGalleryFilter;
   queryInput: string;
+  hasActiveQuery?: boolean;
   offset: number;
   loading: boolean;
   error: string | null;
@@ -300,91 +316,104 @@ export function AdminCatalogSection({
   onOpenHideDialog: (gallery: AdminGallerySummary) => void;
   onUnhideGallery: (galleryId: number) => void;
 }) {
+  const showReset = queryInput.trim().length > 0 || hasActiveQuery;
+
   return (
-    <section className="overflow-hidden rounded-xl border border-border bg-surface">
-      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border px-4 py-3.5">
-        <div className="flex items-center gap-2">
-          <EyeOff
-            className="h-4 w-4 text-muted"
-            strokeWidth={1.75}
-            aria-hidden="true"
-          />
-          <h2 className="text-sm font-medium text-foreground">图集管理</h2>
-          {galleries && (
-            <span className="text-xs tabular-nums text-subtle">
-              共 {galleries.total.toLocaleString()} 条
-            </span>
-          )}
+    <section className="border-b border-border bg-background">
+      {/* Integrated Flush Section Toolbar */}
+      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border bg-surface/40 px-4 py-2.5 sm:px-6">
+        <div className="flex flex-wrap items-center gap-2.5">
+          <div className="flex items-center gap-2">
+            <Layers
+              className="h-4 w-4 text-muted"
+              strokeWidth={1.75}
+              aria-hidden="true"
+            />
+            <h2 className="text-sm font-medium text-foreground">图集管理</h2>
+            {galleries && (
+              <span className="text-xs tabular-nums text-subtle">
+                共 {galleries.total.toLocaleString()} 条
+              </span>
+            )}
+          </div>
+
+          <div
+            role="group"
+            aria-label="图集状态筛选"
+            className="inline-flex h-8 items-center rounded-md border border-border bg-background p-0.5"
+          >
+            {FILTER_OPTIONS.map((opt) => {
+              const active = filter === opt.key;
+              return (
+                <button
+                  key={opt.key}
+                  type="button"
+                  aria-pressed={active}
+                  onClick={() => onFilterChange(opt.key)}
+                  className={`inline-flex h-full items-center rounded-[4px] px-2.5 text-xs font-medium transition-colors duration-150 ease-[var(--ease-out)] ${
+                    active
+                      ? "bg-foreground text-background"
+                      : "text-muted hover:text-foreground"
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              );
+            })}
+          </div>
         </div>
 
-        <div className="inline-flex flex-wrap items-center gap-0.5 rounded-full border border-border bg-background/60 p-0.5">
-          {FILTER_OPTIONS.map((opt) => {
-            const active = filter === opt.key;
-            return (
-              <button
-                key={opt.key}
-                type="button"
-                aria-pressed={active}
-                onClick={() => onFilterChange(opt.key)}
-                className={`rounded-full px-3 py-1 text-xs font-medium transition-colors duration-150 ease-[var(--ease-out)] ${
-                  active
-                    ? "bg-foreground text-background"
-                    : "text-muted hover:text-foreground"
-                }`}
-              >
-                {opt.label}
-              </button>
-            );
-          })}
-        </div>
-      </div>
+        <form
+          onSubmit={onSearchSubmit}
+          className="flex flex-wrap items-center gap-2"
+        >
+          <div className="relative min-w-[200px] flex-1 sm:w-60 sm:flex-initial">
+            <Search
+              className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-subtle"
+              strokeWidth={1.75}
+              aria-hidden="true"
+            />
+            <input
+              type="search"
+              value={queryInput}
+              onChange={(e) => onQueryInputChange(e.target.value)}
+              placeholder="输入图集 ID、标题或模特关键词…"
+              aria-label="检索图集"
+              className="h-8 w-full rounded-md border border-border bg-background pl-8 pr-2.5 text-xs text-foreground placeholder:text-subtle transition-colors duration-150 ease-[var(--ease-out)] hover:border-foreground/25 focus:border-foreground/40"
+            />
+          </div>
 
-      <form
-        onSubmit={onSearchSubmit}
-        className="flex flex-wrap items-center justify-between gap-2 border-b border-border bg-background/30 px-4 py-2.5"
-      >
-        <div className="relative min-w-[220px] flex-1 sm:max-w-md">
-          <Search
-            className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-subtle"
-            strokeWidth={1.75}
-            aria-hidden="true"
-          />
-          <input
-            type="search"
-            value={queryInput}
-            onChange={(e) => onQueryInputChange(e.target.value)}
-            placeholder="输入图集 ID、标题或模特关键词…"
-            aria-label="检索图集"
-            className="h-9 w-full rounded-full border border-border bg-surface pl-9 pr-3 text-xs text-foreground placeholder:text-subtle transition-colors duration-150 ease-[var(--ease-out)] hover:bg-surface-hover focus:border-foreground/40 focus:bg-surface-hover"
-          />
-        </div>
-
-        <div className="flex items-center gap-2">
           <button
             type="submit"
             disabled={loading}
-            className="h-8 rounded-full border border-border bg-surface px-3.5 text-xs font-medium text-foreground transition-colors hover:bg-surface-hover disabled:opacity-60"
+            className="inline-flex h-8 shrink-0 items-center justify-center rounded-md border border-border bg-surface px-3 text-xs font-medium text-foreground transition-colors duration-150 ease-[var(--ease-out)] hover:bg-surface-hover disabled:opacity-50"
           >
             搜索
           </button>
-          {queryInput.trim().length > 0 && (
+
+          {showReset && (
             <button
               type="button"
               onClick={onResetSearch}
-              className="h-8 rounded-full border border-border bg-surface px-3 text-xs text-muted transition-colors hover:bg-surface-hover hover:text-foreground"
+              className="inline-flex h-8 shrink-0 items-center justify-center rounded-md border border-border bg-background px-2.5 text-xs font-medium text-muted transition-colors duration-150 ease-[var(--ease-out)] hover:bg-surface-hover hover:text-foreground"
             >
               清空
             </button>
           )}
+
           {galleries && (
-            <>
+            <div
+              role="group"
+              aria-label="图集列表分页"
+              className="inline-flex h-8 divide-x divide-border overflow-hidden rounded-md border border-border bg-background"
+            >
               <button
                 type="button"
                 disabled={loading || offset <= 0}
                 onClick={() =>
                   onPageChange(Math.max(0, offset - GALLERY_PAGE_SIZE))
                 }
-                className="h-8 rounded-full border border-border bg-surface px-3 text-xs font-medium text-foreground transition-colors hover:bg-surface-hover disabled:opacity-45"
+                className="px-2.5 text-xs font-medium text-foreground transition-colors duration-150 ease-[var(--ease-out)] hover:bg-surface-hover disabled:opacity-40"
               >
                 上一页
               </button>
@@ -392,19 +421,19 @@ export function AdminCatalogSection({
                 type="button"
                 disabled={loading || !galleries.has_next}
                 onClick={() => onPageChange(galleries.next_offset)}
-                className="h-8 rounded-full border border-border bg-surface px-3 text-xs font-medium text-foreground transition-colors hover:bg-surface-hover disabled:opacity-45"
+                className="px-2.5 text-xs font-medium text-foreground transition-colors duration-150 ease-[var(--ease-out)] hover:bg-surface-hover disabled:opacity-40"
               >
                 下一页
               </button>
-            </>
+            </div>
           )}
-        </div>
-      </form>
+        </form>
+      </div>
 
       {notice && (
         <div
           role="status"
-          className="flex items-center gap-2 border-b border-border bg-background/40 px-4 py-2.5 text-xs text-foreground"
+          className="flex items-center gap-2 border-b border-border bg-surface/60 px-4 py-2.5 text-xs text-foreground sm:px-6"
         >
           <CheckCircle2
             className="h-3.5 w-3.5 shrink-0 text-foreground"
@@ -418,13 +447,13 @@ export function AdminCatalogSection({
       {error && (
         <div
           role="alert"
-          className="flex items-center justify-between gap-3 border-b border-status-danger/30 bg-status-danger/10 px-4 py-3 text-xs text-status-danger"
+          className="flex items-center justify-between gap-3 border-b border-status-danger/30 bg-status-danger/10 px-4 py-2.5 text-xs text-status-danger sm:px-6"
         >
           <span>{error}</span>
           <button
             type="button"
             onClick={onRetry}
-            className="rounded-full border border-border bg-surface px-3 py-1 text-xs font-medium text-foreground hover:bg-surface-hover"
+            className="inline-flex h-7 shrink-0 items-center rounded-md border border-border bg-background px-2.5 text-xs font-medium text-foreground transition-colors duration-150 ease-[var(--ease-out)] hover:bg-surface-hover"
           >
             重试
           </button>
@@ -435,31 +464,42 @@ export function AdminCatalogSection({
         <div
           role="status"
           aria-label="正在加载图集列表"
-          className="space-y-2 p-4"
+          className="space-y-2 px-4 py-4 sm:px-6"
         >
           {[0, 1, 2, 3].map((idx) => (
             <div
               key={idx}
-              className="h-10 animate-pulse rounded-lg bg-background/60"
+              className="h-9 animate-pulse rounded-md bg-surface/60"
             />
           ))}
         </div>
       ) : galleries && galleries.items.length === 0 ? (
-        <div className="px-4 py-12 text-center text-xs text-muted">
+        <div className="px-4 py-12 text-center text-xs text-muted sm:px-6">
           未找到符合条件的图集
         </div>
       ) : galleries ? (
         <div className="overflow-x-auto">
-          <table className="w-full min-w-[780px] border-collapse text-left text-xs">
+          <table className="w-full min-w-[860px] table-fixed border-collapse text-left text-xs">
+            <colgroup>
+              <col className="w-[92px]" />
+              <col />
+              <col className="w-[136px]" />
+              <col className="w-[96px]" />
+              <col className="w-[164px]" />
+              <col className="w-[80px]" />
+              <col className="w-[184px]" />
+            </colgroup>
             <thead>
-              <tr className="border-b border-border bg-background/40 text-[11px] text-muted">
-                <th className="px-4 py-2.5 font-medium">编号</th>
-                <th className="px-4 py-2.5 font-medium">标题</th>
-                <th className="px-4 py-2.5 font-medium">分类</th>
-                <th className="w-24 px-3 py-2.5 text-center font-medium">张数</th>
-                <th className="px-4 py-2.5 font-medium">状态</th>
-                <th className="w-20 px-3 py-2.5 text-center font-medium">赞数</th>
-                <th className="w-px whitespace-nowrap px-4 py-2.5 text-left font-medium">操作</th>
+              <tr className="border-b border-border bg-surface/35 text-[11px] font-medium text-muted">
+                <th className="py-2.5 pl-4 pr-3 font-medium sm:pl-6">编号</th>
+                <th className="px-3 py-2.5 font-medium">标题</th>
+                <th className="px-3 py-2.5 font-medium">分类</th>
+                <th className="px-3 py-2.5 text-right font-medium">张数</th>
+                <th className="py-2.5 pl-5 pr-3 font-medium">状态</th>
+                <th className="px-3 py-2.5 text-right font-medium">赞数</th>
+                <th className="py-2.5 pl-3 pr-4 text-left font-medium sm:pr-6">
+                  操作
+                </th>
               </tr>
             </thead>
             <tbody className="divide-y divide-border/60">
@@ -469,9 +509,9 @@ export function AdminCatalogSection({
                 return (
                   <tr
                     key={item.id}
-                    className="transition-colors duration-150 ease-[var(--ease-out)] hover:bg-surface-hover/50"
+                    className="transition-colors duration-150 ease-[var(--ease-out)] hover:bg-surface/60"
                   >
-                    <td className="whitespace-nowrap px-4 py-2.5 align-middle font-mono tabular-nums text-muted">
+                    <td className="whitespace-nowrap py-3 pl-4 pr-3 align-middle font-mono tabular-nums text-muted sm:pl-6">
                       {isHidden ? (
                         `#${item.id}`
                       ) : (
@@ -483,16 +523,19 @@ export function AdminCatalogSection({
                         </Link>
                       )}
                     </td>
-                    <td className="max-w-xs truncate px-4 py-2.5 align-middle font-medium text-foreground">
+                    <td
+                      title={item.title}
+                      className="truncate px-3 py-3 align-middle font-medium text-foreground"
+                    >
                       {item.title}
                     </td>
-                    <td className="whitespace-nowrap px-4 py-2.5 align-middle text-muted">
+                    <td className="truncate whitespace-nowrap px-3 py-3 align-middle text-muted">
                       {item.category ?? "—"}
                     </td>
-                    <td className="w-24 whitespace-nowrap px-3 py-2.5 text-center align-middle font-mono text-[11px] tabular-nums text-muted">
+                    <td className="whitespace-nowrap px-3 py-3 text-right align-middle font-mono text-[11px] tabular-nums text-muted">
                       {item.uploadedImages}/{item.imageCount}P
                     </td>
-                    <td className="whitespace-nowrap px-4 py-2.5 align-middle">
+                    <td className="whitespace-nowrap py-3 pl-5 pr-3 align-middle">
                       <div className="flex items-center gap-1.5">
                         {isHidden && (
                           <AdminStatusPill tone="danger" label="已屏蔽" />
@@ -503,53 +546,52 @@ export function AdminCatalogSection({
                         />
                       </div>
                     </td>
-                    <td className="w-20 whitespace-nowrap px-3 py-2.5 text-center align-middle tabular-nums text-foreground">
+                    <td
+                      className={`whitespace-nowrap px-3 py-3 text-right align-middle font-mono tabular-nums ${
+                        item.likeCount > 0
+                          ? "font-medium text-foreground"
+                          : "text-subtle"
+                      }`}
+                    >
                       {item.likeCount.toLocaleString()}
                     </td>
-                    <td className="w-px whitespace-nowrap px-4 py-2.5 text-left align-middle">
-                      <div className="inline-flex items-center gap-1.5">
+                    <td className="whitespace-nowrap py-3 pl-3 pr-4 text-left align-middle sm:pr-6">
+                      <div
+                        role="group"
+                        aria-label={`图集 #${item.id} 操作`}
+                        className="grid h-7 w-[148px] grid-cols-[1fr_72px] divide-x divide-border overflow-hidden rounded-md border border-border bg-background/50"
+                      >
                         <button
                           type="button"
                           disabled={isBusy}
                           onClick={() => onRefreshGallery(item.id)}
-                          className="inline-flex h-7 items-center gap-1 rounded-full border border-border bg-background/60 px-2.5 text-xs font-medium leading-none text-foreground transition-colors hover:bg-surface-hover disabled:opacity-50"
+                          className="inline-flex items-center justify-center gap-0.5 text-xs font-medium text-muted transition-colors duration-150 ease-[var(--ease-out)] hover:bg-surface-hover hover:text-foreground disabled:opacity-40"
                         >
-                          <RefreshCw
-                            className={`h-3 w-3 text-muted ${
-                              isBusy ? "animate-spin" : ""
-                            }`}
-                            strokeWidth={1.75}
-                            aria-hidden="true"
-                          />
-                          <span className="translate-y-px">刷新元数据</span>
+                          {isBusy && (
+                            <Loader2
+                              className="h-3 w-3 shrink-0 animate-spin"
+                              aria-hidden="true"
+                            />
+                          )}
+                          <span>刷新元数据</span>
                         </button>
                         {isHidden ? (
                           <button
                             type="button"
                             disabled={isBusy}
                             onClick={() => onUnhideGallery(item.id)}
-                            className="inline-flex h-7 items-center gap-1 rounded-full border border-foreground/20 bg-foreground/10 px-2.5 text-xs font-medium leading-none text-foreground transition-colors hover:bg-foreground/20 disabled:opacity-50"
+                            className="inline-flex items-center justify-center text-xs font-medium text-foreground transition-colors duration-150 ease-[var(--ease-out)] hover:bg-surface-hover disabled:opacity-40"
                           >
-                            <Eye
-                              className="h-3 w-3"
-                              strokeWidth={1.75}
-                              aria-hidden="true"
-                            />
-                            <span className="translate-y-px">恢复展示</span>
+                            恢复展示
                           </button>
                         ) : (
                           <button
                             type="button"
                             disabled={isBusy}
                             onClick={() => onOpenHideDialog(item)}
-                            className="inline-flex h-7 items-center gap-1 rounded-full border border-status-danger/25 bg-status-danger/10 px-2.5 text-xs font-medium leading-none text-status-danger transition-colors hover:bg-status-danger/20 disabled:opacity-50"
+                            className="inline-flex items-center justify-center text-xs font-medium text-muted transition-colors duration-150 ease-[var(--ease-out)] hover:bg-status-danger/15 hover:text-status-danger disabled:opacity-40"
                           >
-                            <EyeOff
-                              className="h-3 w-3"
-                              strokeWidth={1.75}
-                              aria-hidden="true"
-                            />
-                            <span className="translate-y-px">屏蔽</span>
+                            屏蔽
                           </button>
                         )}
                       </div>
@@ -589,8 +631,9 @@ export function AdminPopularSection({
   onRecalibrateLikes: (galleryId: number) => void;
 }) {
   return (
-    <section className="overflow-hidden rounded-xl border border-border bg-surface">
-      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border px-4 py-3.5">
+    <section className="border-b border-border bg-background">
+      {/* Integrated Flush Section Toolbar */}
+      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border bg-surface/40 px-4 py-2.5 sm:px-6">
         <div className="flex items-center gap-2">
           <Flame
             className="h-4 w-4 text-muted"
@@ -605,7 +648,11 @@ export function AdminPopularSection({
           )}
         </div>
 
-        <div className="inline-flex flex-wrap items-center gap-0.5 rounded-full border border-border bg-background/60 p-0.5">
+        <div
+          role="group"
+          aria-label="热门榜时间窗口"
+          className="inline-flex h-8 items-center rounded-md border border-border bg-background p-0.5"
+        >
           {POPULAR_WINDOW_OPTIONS.map((opt) => {
             const active = window === opt.key;
             return (
@@ -614,7 +661,7 @@ export function AdminPopularSection({
                 type="button"
                 aria-pressed={active}
                 onClick={() => onWindowChange(opt.key)}
-                className={`rounded-full px-3 py-1 text-xs font-medium transition-colors duration-150 ease-[var(--ease-out)] ${
+                className={`inline-flex h-full items-center rounded-[4px] px-2.5 text-xs font-medium transition-colors duration-150 ease-[var(--ease-out)] ${
                   active
                     ? "bg-foreground text-background"
                     : "text-muted hover:text-foreground"
@@ -630,7 +677,7 @@ export function AdminPopularSection({
       {notice && (
         <div
           role="status"
-          className="flex items-center gap-2 border-b border-border bg-background/40 px-4 py-2.5 text-xs text-foreground"
+          className="flex items-center gap-2 border-b border-border bg-surface/60 px-4 py-2.5 text-xs text-foreground sm:px-6"
         >
           <CheckCircle2
             className="h-3.5 w-3.5 shrink-0 text-foreground"
@@ -644,13 +691,13 @@ export function AdminPopularSection({
       {error && (
         <div
           role="alert"
-          className="flex items-center justify-between gap-3 border-b border-status-danger/30 bg-status-danger/10 px-4 py-3 text-xs text-status-danger"
+          className="flex items-center justify-between gap-3 border-b border-status-danger/30 bg-status-danger/10 px-4 py-2.5 text-xs text-status-danger sm:px-6"
         >
           <span>{error}</span>
           <button
             type="button"
             onClick={onRetry}
-            className="rounded-full border border-border bg-surface px-3 py-1 text-xs font-medium text-foreground hover:bg-surface-hover"
+            className="inline-flex h-7 shrink-0 items-center rounded-md border border-border bg-background px-2.5 text-xs font-medium text-foreground transition-colors duration-150 ease-[var(--ease-out)] hover:bg-surface-hover"
           >
             重试
           </button>
@@ -661,31 +708,44 @@ export function AdminPopularSection({
         <div
           role="status"
           aria-label="正在加载热门榜单"
-          className="space-y-2 p-4"
+          className="space-y-2 px-4 py-4 sm:px-6"
         >
           {[0, 1, 2, 3].map((idx) => (
             <div
               key={idx}
-              className="h-10 animate-pulse rounded-lg bg-background/60"
+              className="h-9 animate-pulse rounded-md bg-surface/60"
             />
           ))}
         </div>
       ) : board && board.items.length === 0 ? (
-        <div className="px-4 py-12 text-center text-xs text-muted">
+        <div className="px-4 py-12 text-center text-xs text-muted sm:px-6">
           当前周期暂无上榜图集
         </div>
       ) : board ? (
         <div className="overflow-x-auto">
-          <table className="w-full min-w-[760px] border-collapse text-left text-xs">
+          <table className="w-full min-w-[840px] table-fixed border-collapse text-left text-xs">
+            <colgroup>
+              <col className="w-[76px]" />
+              <col className="w-[92px]" />
+              <col />
+              <col className="w-[136px]" />
+              <col className="w-[104px]" />
+              <col className="w-[88px]" />
+              <col className="w-[184px]" />
+            </colgroup>
             <thead>
-              <tr className="border-b border-border bg-background/40 text-[11px] text-muted">
-                <th className="w-16 px-3 py-2.5 text-center font-medium">名次</th>
-                <th className="px-4 py-2.5 font-medium">编号</th>
-                <th className="px-4 py-2.5 font-medium">标题</th>
-                <th className="px-4 py-2.5 font-medium">分类</th>
-                <th className="w-28 px-3 py-2.5 text-center font-medium">综合热度分</th>
-                <th className="w-24 px-3 py-2.5 text-center font-medium">公开赞数</th>
-                <th className="w-px whitespace-nowrap px-4 py-2.5 text-left font-medium">操作</th>
+              <tr className="border-b border-border bg-surface/35 text-[11px] font-medium text-muted">
+                <th className="py-2.5 pl-4 pr-3 font-medium sm:pl-6">名次</th>
+                <th className="px-3 py-2.5 font-medium">编号</th>
+                <th className="px-3 py-2.5 font-medium">标题</th>
+                <th className="px-3 py-2.5 font-medium">分类</th>
+                <th className="px-3 py-2.5 text-right font-medium">
+                  综合热度分
+                </th>
+                <th className="px-3 py-2.5 text-right font-medium">公开赞数</th>
+                <th className="py-2.5 pl-3 pr-4 text-left font-medium sm:pr-6">
+                  操作
+                </th>
               </tr>
             </thead>
             <tbody className="divide-y divide-border/60">
@@ -694,10 +754,10 @@ export function AdminPopularSection({
                 return (
                   <tr
                     key={item.galleryId}
-                    className="transition-colors duration-150 ease-[var(--ease-out)] hover:bg-surface-hover/50"
+                    className="transition-colors duration-150 ease-[var(--ease-out)] hover:bg-surface/60"
                   >
                     <td
-                      className={`w-16 whitespace-nowrap px-3 py-2.5 text-center align-middle font-mono tabular-nums ${
+                      className={`whitespace-nowrap py-3 pl-4 pr-3 align-middle font-mono tabular-nums sm:pl-6 ${
                         item.rank <= 3
                           ? "font-semibold text-foreground"
                           : "text-muted"
@@ -705,7 +765,7 @@ export function AdminPopularSection({
                     >
                       #{item.rank}
                     </td>
-                    <td className="whitespace-nowrap px-4 py-2.5 align-middle font-mono tabular-nums text-muted">
+                    <td className="whitespace-nowrap px-3 py-3 align-middle font-mono tabular-nums text-muted">
                       {item.hidden ? (
                         `#${item.galleryId}`
                       ) : (
@@ -717,50 +777,59 @@ export function AdminPopularSection({
                         </Link>
                       )}
                     </td>
-                    <td className="max-w-xs px-4 py-2.5 align-middle font-medium text-foreground">
-                      <div className="flex items-center gap-2">
+                    <td
+                      title={item.title}
+                      className="px-3 py-3 align-middle font-medium text-foreground"
+                    >
+                      <div className="flex min-w-0 items-center gap-2">
                         <span className="truncate">{item.title}</span>
                         {item.hidden && (
                           <AdminStatusPill tone="danger" label="已屏蔽" />
                         )}
                       </div>
                     </td>
-                    <td className="whitespace-nowrap px-4 py-2.5 align-middle text-muted">
+                    <td className="truncate whitespace-nowrap px-3 py-3 align-middle text-muted">
                       {item.category ?? "—"}
                     </td>
-                    <td className="w-28 whitespace-nowrap px-3 py-2.5 text-center align-middle font-mono tabular-nums text-foreground">
+                    <td className="whitespace-nowrap px-3 py-3 text-right align-middle font-mono tabular-nums text-foreground">
                       {item.score.toLocaleString()}
                     </td>
-                    <td className="w-24 whitespace-nowrap px-3 py-2.5 text-center align-middle tabular-nums text-foreground">
+                    <td
+                      className={`whitespace-nowrap px-3 py-3 text-right align-middle font-mono tabular-nums ${
+                        item.likeCount > 0
+                          ? "font-medium text-foreground"
+                          : "text-subtle"
+                      }`}
+                    >
                       {item.likeCount.toLocaleString()}
                     </td>
-                    <td className="w-px whitespace-nowrap px-4 py-2.5 text-left align-middle">
-                      <div className="inline-flex items-center gap-1.5">
+                    <td className="whitespace-nowrap py-3 pl-3 pr-4 text-left align-middle sm:pr-6">
+                      <div
+                        role="group"
+                        aria-label={`榜单图集 #${item.galleryId} 操作`}
+                        className="grid h-7 w-[148px] grid-cols-2 divide-x divide-border overflow-hidden rounded-md border border-border bg-background/50"
+                      >
                         <button
                           type="button"
                           disabled={isBusy}
                           onClick={() => onRecalibrateLikes(item.galleryId)}
-                          className="inline-flex h-7 items-center gap-1 rounded-full border border-border bg-background/60 px-2.5 text-xs font-medium leading-none text-foreground transition-colors hover:bg-surface-hover disabled:opacity-50"
+                          className="inline-flex items-center justify-center gap-0.5 text-xs font-medium text-muted transition-colors duration-150 ease-[var(--ease-out)] hover:bg-surface-hover hover:text-foreground disabled:opacity-40"
                         >
-                          <Heart
-                            className="h-3 w-3 text-muted"
-                            strokeWidth={1.75}
-                            aria-hidden="true"
-                          />
-                          <span className="translate-y-px">校准赞数</span>
+                          {isBusy && (
+                            <Loader2
+                              className="h-3 w-3 shrink-0 animate-spin"
+                              aria-hidden="true"
+                            />
+                          )}
+                          <span>校准赞数</span>
                         </button>
                         <button
                           type="button"
                           disabled={isBusy}
                           onClick={() => onOpenRemoveDialog(item)}
-                          className="inline-flex h-7 items-center gap-1 rounded-full border border-status-danger/25 bg-status-danger/10 px-2.5 text-xs font-medium leading-none text-status-danger transition-colors hover:bg-status-danger/20 disabled:opacity-50"
+                          className="inline-flex items-center justify-center text-xs font-medium text-muted transition-colors duration-150 ease-[var(--ease-out)] hover:bg-status-danger/15 hover:text-status-danger disabled:opacity-40"
                         >
-                          <Trash2
-                            className="h-3 w-3"
-                            strokeWidth={1.75}
-                            aria-hidden="true"
-                          />
-                          <span className="translate-y-px">移出榜单</span>
+                          移出榜单
                         </button>
                       </div>
                     </td>
@@ -777,9 +846,10 @@ export function AdminPopularSection({
 
 export default function AdminCatalogTab({
   refreshSignal = 0,
-}: {
-  refreshSignal?: number;
-}) {
+  initialView = "all",
+}: AdminCatalogTabProps) {
+  const [viewMode, setViewMode] = useState<AdminCatalogViewMode>(initialView);
+
   // Catalog search & moderation state
   const [filter, setFilter] = useState<AdminGalleryFilter>("all");
   const [queryInput, setQueryInput] = useState("");
@@ -823,6 +893,10 @@ export default function AdminCatalogTab({
   );
   const [removeSubmitting, setRemoveSubmitting] = useState(false);
   const [removeError, setRemoveError] = useState<string | null>(null);
+
+  useEffect(() => {
+    setViewMode(initialView);
+  }, [initialView]);
 
   const loadGalleries = useCallback(
     async (
@@ -1171,44 +1245,89 @@ export default function AdminCatalogTab({
     );
   }, []);
 
-  return (
-    <div className="space-y-8">
-      <AdminCatalogSection
-        galleries={galleries}
-        filter={filter}
-        queryInput={queryInput}
-        offset={offset}
-        loading={galleriesLoading}
-        error={galleriesError}
-        notice={catalogNotice}
-        busyGalleryIds={busyCatalogIds}
-        onFilterChange={(next) => {
-          setFilter(next);
-          setOffset(0);
-        }}
-        onQueryInputChange={setQueryInput}
-        onSearchSubmit={(e) => {
-          e.preventDefault();
-          setOffset(0);
-          setSubmittedQuery(queryInput.trim());
-        }}
-        onResetSearch={() => {
-          setQueryInput("");
-          setOffset(0);
-          setSubmittedQuery("");
-        }}
-        onPageChange={(nextOffset) => setOffset(nextOffset)}
-        onRetry={() => void loadGalleries(filter, submittedQuery, offset)}
-        onRefreshGallery={(id) => void handleRefreshGallery(id)}
-        onOpenHideDialog={(item) => {
-          setHideError(null);
-          setHideReason("");
-          setHideTarget(item);
-        }}
-        onUnhideGallery={(id) => void handleUnhideGallery(id)}
-      />
+  const showCatalog = viewMode === "all" || viewMode === "galleries";
+  const showPopular = viewMode === "all" || viewMode === "popular";
 
-      <div className="border-t border-border/70 pt-6">
+  return (
+    <div>
+      {/* Top Flush Sub-Navigation Strip */}
+      <div className="flex flex-wrap items-center justify-between gap-2.5 border-b border-border bg-surface/25 px-4 py-2 sm:px-6">
+        <div
+          role="group"
+          aria-label="内容与榜单视图切换"
+          className="inline-flex h-8 items-center rounded-md border border-border bg-background p-0.5"
+        >
+          {VIEW_MODE_OPTIONS.map((opt) => {
+            const active = viewMode === opt.key;
+            return (
+              <button
+                key={opt.key}
+                type="button"
+                aria-pressed={active}
+                onClick={() => setViewMode(opt.key)}
+                className={`inline-flex h-full items-center rounded-[4px] px-2.5 text-xs font-medium transition-colors duration-150 ease-[var(--ease-out)] ${
+                  active
+                    ? "bg-foreground text-background"
+                    : "text-muted hover:text-foreground"
+                }`}
+              >
+                {opt.label}
+              </button>
+            );
+          })}
+        </div>
+
+        <span className="text-xs text-subtle">
+          支持双栏同屏联检或单表独立巡检
+        </span>
+      </div>
+
+      {showCatalog && (
+        <AdminCatalogSection
+          galleries={galleries}
+          filter={filter}
+          queryInput={queryInput}
+          hasActiveQuery={submittedQuery.length > 0}
+          offset={offset}
+          loading={galleriesLoading}
+          error={galleriesError}
+          notice={catalogNotice}
+          busyGalleryIds={busyCatalogIds}
+          onFilterChange={(next) => {
+            setFilter(next);
+            setOffset(0);
+          }}
+          onQueryInputChange={setQueryInput}
+          onSearchSubmit={(e) => {
+            e.preventDefault();
+            setOffset(0);
+            setSubmittedQuery(queryInput.trim());
+          }}
+          onResetSearch={() => {
+            setQueryInput("");
+            setOffset(0);
+            setSubmittedQuery("");
+          }}
+          onPageChange={(nextOffset) => setOffset(nextOffset)}
+          onRetry={() => void loadGalleries(filter, submittedQuery, offset)}
+          onRefreshGallery={(id) => void handleRefreshGallery(id)}
+          onOpenHideDialog={(item) => {
+            setHideError(null);
+            setHideReason("");
+            setHideTarget(item);
+          }}
+          onUnhideGallery={(id) => void handleUnhideGallery(id)}
+        />
+      )}
+
+      {viewMode === "all" && (
+        <div
+          aria-hidden="true"
+          className="h-2.5 border-b border-border bg-surface/20"
+        />
+      )}
+
+      {showPopular && (
         <AdminPopularSection
           window={popularWindow}
           board={popularBoard}
@@ -1224,7 +1343,7 @@ export default function AdminCatalogTab({
           }}
           onRecalibrateLikes={(id) => void handleRecalibrateLikes(id)}
         />
-      </div>
+      )}
 
       <AdminHideGalleryDialog
         target={hideTarget}

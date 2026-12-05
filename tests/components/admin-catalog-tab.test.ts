@@ -73,6 +73,10 @@ describe("AdminCatalogTab", () => {
   it("renders both catalog management and popular board patrol panels cleanly", () => {
     const html = renderToStaticMarkup(createElement(AdminCatalogTab));
 
+    expect(html).toContain("全部视图");
+    expect(html).toContain("仅看图集目录");
+    expect(html).toContain("仅看热门榜单");
+
     expect(html).toContain("图集管理");
     expect(html).toContain("全部");
     expect(html).toContain("已屏蔽");
@@ -86,7 +90,21 @@ describe("AdminCatalogTab", () => {
     expect(html).toContain("总榜");
   });
 
-  it("renders AdminCatalogSection rows with status pills, tabular-nums, and moderation actions", () => {
+  it("supports isolating either the catalog directory or the popular board via sub-view mode", () => {
+    const galleriesOnlyHtml = renderToStaticMarkup(
+      createElement(AdminCatalogTab, { initialView: "galleries" })
+    );
+    expect(galleriesOnlyHtml).toContain("图集管理");
+    expect(galleriesOnlyHtml).not.toContain("热门榜巡检");
+
+    const popularOnlyHtml = renderToStaticMarkup(
+      createElement(AdminCatalogTab, { initialView: "popular" })
+    );
+    expect(popularOnlyHtml).toContain("热门榜巡检");
+    expect(popularOnlyHtml).not.toContain("图集管理");
+  });
+
+  it("renders AdminCatalogSection rows with status pills, colgroup alignment, tabular-nums, and segmented actions", () => {
     const html = renderToStaticMarkup(
       createElement(AdminCatalogSection, {
         galleries: {
@@ -121,12 +139,12 @@ describe("AdminCatalogTab", () => {
           next_offset: 24,
         },
         filter: "all",
-        queryInput: "",
+        queryInput: "星之迟迟",
         offset: 0,
         loading: false,
         error: null,
-        notice: null,
-        busyGalleryIds: new Set<number>(),
+        notice: "已刷新图集 #447 元数据",
+        busyGalleryIds: new Set<number>([447]),
         onFilterChange: () => {},
         onQueryInputChange: () => {},
         onSearchSubmit: () => {},
@@ -139,6 +157,8 @@ describe("AdminCatalogTab", () => {
       })
     );
 
+    expect(html).toContain("<colgroup>");
+    expect(html).toContain("table-fixed");
     expect(html).toContain("#447");
     expect(html).toContain("Vol.447 星之迟迟");
     expect(html).toContain("XingYan");
@@ -150,12 +170,15 @@ describe("AdminCatalogTab", () => {
     expect(html).toContain("刷新元数据");
     expect(html).toContain("屏蔽");
     expect(html).toContain("恢复展示");
+    expect(html).toContain("清空");
     expect(html).toContain("上一页");
     expect(html).toContain("下一页");
     expect(html).toContain("共 30 条");
+    expect(html).toContain("已刷新图集 #447 元数据");
+    expect(html).toContain("grid-cols-[1fr_72px]");
   });
 
-  it("renders AdminPopularSection rows with rank, score, likeCount, and board actions", () => {
+  it("renders AdminPopularSection rows with rank, colgroup alignment, score, likeCount, and segmented actions", () => {
     const html = renderToStaticMarkup(
       createElement(AdminPopularSection, {
         window: "day",
@@ -198,6 +221,8 @@ describe("AdminCatalogTab", () => {
       })
     );
 
+    expect(html).toContain("<colgroup>");
+    expect(html).toContain("table-fixed");
     expect(html).toContain("共 2 套上榜");
     expect(html).toContain("#1");
     expect(html).toContain("#447");
@@ -207,6 +232,7 @@ describe("AdminCatalogTab", () => {
     expect(html).toContain("移出榜单");
     expect(html).toContain("校准赞数");
     expect(html).toContain("tabular-nums");
+    expect(html).toContain("grid-cols-2");
   });
 
   it("renders Radix dialogs for hiding a gallery with optional reason and removing from popular boards", () => {
@@ -263,7 +289,7 @@ describe("AdminCatalogTab", () => {
     expect(removeHtml).toContain("移出全部四个榜单");
   });
 
-  it("uses Radix Dialog, manual refresh only (no setInterval), and zero engineering jargon", () => {
+  it("uses Radix Dialog, flush zero-box grammar, manual refresh only (no setInterval), and zero engineering jargon", () => {
     const src = readFileSync(
       resolve(process.cwd(), "src/components/AdminCatalogTab.tsx"),
       "utf8"
@@ -277,6 +303,8 @@ describe("AdminCatalogTab", () => {
     expect(src).toContain("/api/admin/popular");
     expect(src).not.toMatch(/\bsetInterval\b/);
     expect(src).not.toMatch(/\bfocus:outline-none\b/);
+    expect(src).not.toContain(" · ");
+    expect(src).not.toMatch(/\brounded-xl\b|\brounded-full\b/);
     expect(src).not.toMatch(
       /Neon|Postgres|Redis|API|源站|数据库|索引|Cookie|已上传图片|接口/
     );
