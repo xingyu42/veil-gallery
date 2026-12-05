@@ -4,6 +4,7 @@ import { AccountDbUnavailableError } from "@/lib/auth-session";
 
 const mocks = vi.hoisted(() => ({
   getSession: vi.fn(),
+  isRegistrationPaused: vi.fn(),
 }));
 
 vi.mock("@/lib/auth-session", async (importOriginal) => {
@@ -14,6 +15,10 @@ vi.mock("@/lib/auth-session", async (importOriginal) => {
   };
 });
 
+vi.mock("@/lib/site-controls", () => ({
+  isRegistrationPaused: mocks.isRegistrationPaused,
+}));
+
 import { GET, runtime } from "@/app/api/auth/me/route";
 
 const ORIG_RESEND = process.env.RESEND_API_KEY;
@@ -21,6 +26,7 @@ const ORIG_FROM = process.env.EMAIL_FROM;
 
 beforeEach(() => {
   vi.clearAllMocks();
+  mocks.isRegistrationPaused.mockResolvedValue(false);
   delete process.env.RESEND_API_KEY;
   delete process.env.EMAIL_FROM;
 });
@@ -48,6 +54,7 @@ describe("GET /api/auth/me", () => {
     await expect(res.json()).resolves.toEqual({
       authenticated: false,
       emailEnabled: false,
+      registrationPaused: false,
       user: null,
     });
   });
@@ -76,6 +83,7 @@ describe("GET /api/auth/me", () => {
     expect(body).toEqual({
       authenticated: false,
       emailEnabled: true,
+      registrationPaused: false,
       user: null,
     });
     expect(JSON.stringify(body)).not.toContain("re_secret_123");
@@ -107,6 +115,7 @@ describe("GET /api/auth/me", () => {
     await expect(res.json()).resolves.toEqual({
       authenticated: true,
       emailEnabled: false,
+      registrationPaused: false,
       user,
     });
   });
@@ -120,6 +129,24 @@ describe("GET /api/auth/me", () => {
     expect(res.headers.get("Cache-Control")).toBe("private, no-store");
     await expect(res.json()).resolves.toEqual({
       error: "账号服务暂时繁忙，请稍后再试",
+    });
+  });
+
+  it("exposes registrationPaused: true when open registration is paused", async () => {
+    mocks.getSession.mockResolvedValue({
+      user: null,
+      tokenHash: null,
+      refreshedCookieValue: null,
+    });
+    mocks.isRegistrationPaused.mockResolvedValueOnce(true);
+
+    const res = await GET(new NextRequest("http://localhost:3000/api/auth/me"));
+    expect(res.status).toBe(200);
+    await expect(res.json()).resolves.toEqual({
+      authenticated: false,
+      emailEnabled: false,
+      registrationPaused: true,
+      user: null,
     });
   });
 });

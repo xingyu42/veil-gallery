@@ -12,7 +12,6 @@ import {
   Server,
   Shield,
   UserCheck,
-  Users,
 } from "lucide-react";
 import {
   type FormEvent,
@@ -34,6 +33,7 @@ import {
 } from "@/lib/account-types";
 import { changeMePassword } from "@/lib/me-client";
 import AdminCatalogTab from "./AdminCatalogTab";
+import AdminMembersTab from "./AdminMembersTab";
 import { useAuth } from "./AuthProvider";
 import PasswordInput from "./PasswordInput";
 
@@ -135,26 +135,6 @@ function MetricCard({
         {value.toLocaleString()}
       </div>
       {hint && <div className="mt-1 text-[11px] text-subtle">{hint}</div>}
-    </div>
-  );
-}
-
-function PlaceholderPanel({
-  icon,
-  title,
-  description,
-}: {
-  icon: ReactNode;
-  title: string;
-  description: string;
-}) {
-  return (
-    <div className="flex flex-col items-center justify-center rounded-xl border border-border bg-surface px-6 py-16 text-center">
-      {icon}
-      <p className="text-sm font-medium text-foreground">{title}</p>
-      <p className="mt-1.5 max-w-md text-xs leading-relaxed text-muted">
-        {description}
-      </p>
     </div>
   );
 }
@@ -620,6 +600,7 @@ export default function AdminConsole({
   const [auditError, setAuditError] = useState<string | null>(null);
   const auditAbortRef = useRef<AbortController | null>(null);
   const [catalogRefreshKey, setCatalogRefreshKey] = useState(0);
+  const [membersRefreshKey, setMembersRefreshKey] = useState(0);
 
   useEffect(() => {
     setActiveTab(initialTab);
@@ -711,6 +692,8 @@ export default function AdminConsole({
   const handleManualRefresh = useCallback(() => {
     if (activeTab === "audit") {
       void loadAuditLogs(auditOffset);
+    } else if (activeTab === "members") {
+      setMembersRefreshKey((prev) => prev + 1);
     } else if (activeTab === "catalog") {
       setCatalogRefreshKey((prev) => prev + 1);
     } else {
@@ -934,16 +917,9 @@ export default function AdminConsole({
         <Tabs.Content value="members" className="outline-none">
           {activeTab === "members" &&
             (membersSlot ?? (
-              <PlaceholderPanel
-                icon={
-                  <Users
-                    className="mb-3 h-5 w-5 text-subtle"
-                    strokeWidth={1.75}
-                    aria-hidden="true"
-                  />
-                }
-                title="成员与风控面板即将接入"
-                description="此处将提供开放注册开关、成员状态筛选、强制全端下线、封禁并回滚点赞以及账号清理功能。"
+              <AdminMembersTab
+                currentAdminId={activeUser.id}
+                refreshSignal={membersRefreshKey}
               />
             ))}
         </Tabs.Content>

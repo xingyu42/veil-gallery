@@ -1,0 +1,62 @@
+import { NextRequest } from "next/server";
+import { recordAdminAuditLog } from "@/lib/admin-audit";
+import { requireAdminContext } from "@/lib/admin-auth";
+import { resolveAdminUserActionTarget } from "@/lib/admin-users";
+import { authUnavailableResponse, guardSameOrigin } from "@/lib/auth-http";
+import { sanitizeDbErrorMessage } from "@/lib/db-error";
+
+export const runtime = "nodejs";
+
+/**
+ * Unban (re-enable) a disabled Member account by clearing `disabled_at` and `disabled_reason`.
+ * Stealth-404 protected for Visitors and non-admin Members.
+ */
+export async function POST(
+  req: NextRequest,
+  context: { params: Promise<{ id: string }> }
+) {
+  const ctx = await requireAdminContext(req);
+  if (!ctx.ok) return ctx.response;
+
+  const guardError = guardSameOrigin(req);
+  if (guardError) return ctx.withRefreshedCookie(guardError);
+
+  const { id } = await context.params;
+
+  try {
+    const resolved = await resolveAdminUserActionTarget(ctx, id, {
+      allowOtherAdmins: false,
+      selfError: "不能对管理员或当前账号执行此操作",
+    });
+    if (!resolved.ok) return resolved.response;
+
+    const { target } = resolved;
+    const rows = await ctx.db.query(
+      `UPDATE users
+       SET disabled_at = NULL,
+           disabled_reason = NULL,
+           updated_at = NOW()
+       WHERE id = $1 AND role <> 'admin'
+       RETURNING id, username`,
+      [target.id]
+    );
+    if (rows.length === 0) {
+      return ctx.json({ error: "不能对管理员或当前账号执行此操作" }, 400);
+    }
+
+    await recordAdminAuditLog(ctx.db, {
+      actorUserId: ctx.user.id,
+      actorUsername: ctx.user.username,
+      action: "user.unban",
+      targetType: "user",
+      targetId: String(target.id),
+      summary: `解封成员 ${target.username}`,
+      metadata: { targetUsername: target.username },
+    });
+
+    return ctx.json({ ok: true }, 200);
+  } catch (error) {
+    console.error("[admin/users/unban] Failed:", sanitizeDbErrorMessage(error));
+    return authUnavailableResponse();
+  }
+}

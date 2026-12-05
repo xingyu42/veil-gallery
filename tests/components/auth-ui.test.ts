@@ -62,6 +62,7 @@ function ProbeOutsideProvider() {
       "data-authenticated": String(auth.authenticated),
       "data-loading": String(auth.loading),
       "data-email-enabled": String(auth.emailEnabled),
+      "data-registration-paused": String(auth.registrationPaused),
       "data-modal-open": String(auth.authModalOpen),
     },
     auth.user ? auth.user.username : "visitor"
@@ -78,6 +79,7 @@ describe("Ticket 01 Auth UI & SSR boundaries", () => {
     expect(probeHtml).toContain('data-authenticated="false"');
     expect(probeHtml).toContain('data-loading="false"');
     expect(probeHtml).toContain('data-email-enabled="false"');
+    expect(probeHtml).toContain('data-registration-paused="false"');
     expect(probeHtml).toContain('data-modal-open="false"');
     expect(probeHtml).toContain("visitor");
 
@@ -112,6 +114,7 @@ describe("Ticket 01 Auth UI & SSR boundaries", () => {
             authenticated: true,
             loading: false,
             emailEnabled: false,
+            registrationPaused: false,
             authModalOpen: false,
             authModalTab: "login",
             pendingAction: null,
@@ -191,6 +194,7 @@ describe("Ticket 01 Auth UI & SSR boundaries", () => {
       user: null,
       authenticated: false,
       loading: false,
+      registrationPaused: false,
       authModalOpen: true,
       pendingAction: null,
       openAuthModal: () => {},
@@ -243,5 +247,45 @@ describe("Ticket 01 Auth UI & SSR boundaries", () => {
     expect(modalSrc).toContain("/api/auth/password-reset/confirm");
     expect(modalSrc).toContain("emailEnabled");
     expect(modalSrc).not.toMatch(/Neon|Postgres|Redis|源站|数据库|索引|已上传图片|Cookie/);
+  });
+
+  it("shows calm registration paused notice on AuthModal register tab and disables registration submit when registrationPaused is true", () => {
+    const baseCtx = {
+      user: null,
+      authenticated: false,
+      loading: false,
+      emailEnabled: false,
+      registrationPaused: true,
+      authModalOpen: true,
+      pendingAction: null,
+      openAuthModal: () => {},
+      closeAuthModal: () => {},
+      setAuthModalTab: () => {},
+      refreshSession: async () => null,
+      setAuthenticatedUser: () => {},
+      logout: async () => true,
+      registerPendingActionHandler: () => () => {},
+      completeAuthSuccess: async () => {},
+    };
+
+    const registerPausedHtml = renderToStaticMarkup(
+      createElement(
+        AuthContext.Provider,
+        { value: { ...baseCtx, authModalTab: "register" } },
+        createElement(AuthModal)
+      )
+    );
+    expect(registerPausedHtml).toContain("当前暂停新用户注册，请稍后再试");
+    expect(registerPausedHtml).toMatch(/<button[^>]*type="submit"[^>]*\sdisabled=""/);
+
+    const loginHtml = renderToStaticMarkup(
+      createElement(
+        AuthContext.Provider,
+        { value: { ...baseCtx, authModalTab: "login" } },
+        createElement(AuthModal)
+      )
+    );
+    expect(loginHtml).not.toContain("当前暂停新用户注册，请稍后再试");
+    expect(loginHtml).not.toMatch(/<button[^>]*type="submit"[^>]*\sdisabled=""/);
   });
 });

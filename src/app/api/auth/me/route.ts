@@ -6,6 +6,7 @@ import {
   applySessionCookie,
   getSession,
 } from "@/lib/auth-session";
+import { isRegistrationPaused } from "@/lib/site-controls";
 
 export const runtime = "nodejs";
 
@@ -16,10 +17,14 @@ export async function GET(req: NextRequest) {
   const emailEnabled = isEmailEnabled();
 
   try {
-    const session = await getSession(req);
+    const [session, registrationPaused] = await Promise.all([
+      getSession(req),
+      isRegistrationPaused(),
+    ]);
     const payload: AuthMeResponse = {
       authenticated: session.user !== null,
       emailEnabled,
+      registrationPaused,
       user: session.user,
     };
     const res = authJson(payload, 200);

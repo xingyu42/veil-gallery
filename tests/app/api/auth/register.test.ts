@@ -7,10 +7,15 @@ const mocks = vi.hoisted(() => ({
   checkAuthRegisterRateLimit: vi.fn(),
   createSession: vi.fn(),
   hashPassword: vi.fn(),
+  isRegistrationPaused: vi.fn(),
 }));
 
 vi.mock("@/lib/db", () => ({
   getDb: mocks.getDb,
+}));
+
+vi.mock("@/lib/site-controls", () => ({
+  isRegistrationPaused: mocks.isRegistrationPaused,
 }));
 
 vi.mock("@/lib/rate-limit", () => ({
@@ -69,6 +74,7 @@ beforeEach(() => {
     resetMs: 0,
   });
   mocks.hashPassword.mockResolvedValue("scrypt$16384$8$1$salt$hash");
+  mocks.isRegistrationPaused.mockResolvedValue(false);
   mocks.createSession.mockResolvedValue({
     token: "session-token-123",
     tokenHash: "hash-123",
@@ -224,5 +230,24 @@ describe("POST /api/auth/register", () => {
     );
     expect(dbErr.status).toBe(503);
     errSpy.mockRestore();
+  });
+
+  it("returns 403 when open registration is paused without hashing passwords or inserting users", async () => {
+    const db: DbClient = { query: vi.fn() };
+    mocks.getDb.mockReturnValue(db);
+    mocks.isRegistrationPaused.mockResolvedValueOnce(true);
+
+    const res = await POST(
+      makeRegisterRequest({ username: "Alice_01", password: "password123" })
+    );
+
+    expect(res.status).toBe(403);
+    expect(res.headers.get("Cache-Control")).toBe("private, no-store");
+    await expect(res.json()).resolves.toEqual({
+      error: "当前暂停新用户注册，请稍后再试",
+    });
+    expect(mocks.isRegistrationPaused).toHaveBeenCalledWith(db);
+    expect(mocks.hashPassword).not.toHaveBeenCalled();
+    expect(db.query).not.toHaveBeenCalled();
   });
 });

@@ -4,12 +4,14 @@ import { describe, expect, it } from "vitest";
 import {
   ACCOUNT_UNAVAILABLE_MESSAGE,
   ADMIN_TABS,
+  ADMIN_USER_FILTERS,
   INTERACTIONS_BROADCAST_CHANNEL,
   INTERACTION_CHANGE_EVENT,
   ME_INTERACTIONS_MAX_IDS,
   ME_TABS,
   UNBOUND_EMAIL_WARNING,
   normalizeAdminTab,
+  normalizeAdminUserFilter,
   normalizeMeTab,
   parseMePaging,
   parsePositiveIntId,
@@ -189,5 +191,14 @@ describe("account-types", () => {
       limit: 24,
       offset: 0,
     });
+  });
+
+  it("normalizes admin user filter values safely to all fallback", () => {
+    expect(ADMIN_USER_FILTERS).toEqual(["all", "disabled", "verified"]);
+    expect(normalizeAdminUserFilter("all")).toBe("all");
+    expect(normalizeAdminUserFilter("disabled")).toBe("disabled");
+    expect(normalizeAdminUserFilter("  VERIFIED  ")).toBe("verified");
+    expect(normalizeAdminUserFilter("unknown")).toBe("all");
+    expect(normalizeAdminUserFilter(null)).toBe("all");
   });
 });

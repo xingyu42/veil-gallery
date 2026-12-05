@@ -29,6 +29,7 @@ export interface AuthContextValue {
   authenticated: boolean;
   loading: boolean;
   emailEnabled: boolean;
+  registrationPaused: boolean;
   authModalOpen: boolean;
   authModalTab: AuthModalTab;
   pendingAction: PendingInteractionAction | null;
@@ -54,6 +55,7 @@ const VISITOR_FALLBACK: AuthContextValue = {
   authenticated: false,
   loading: false,
   emailEnabled: false,
+  registrationPaused: false,
   authModalOpen: false,
   authModalTab: "login",
   pendingAction: null,
@@ -82,6 +84,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [user, setUser] = useState<AuthUser | null>(null);
   const [loading, setLoading] = useState(true);
   const [emailEnabled, setEmailEnabled] = useState(false);
+  const [registrationPaused, setRegistrationPaused] = useState(false);
   const [authModalOpen, setAuthModalOpen] = useState(false);
   const [authModalTab, setAuthModalTab] = useState<AuthModalTab>("login");
   const [pendingAction, setPendingAction] =
@@ -102,6 +105,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       }
       const data = (await res.json()) as Partial<AuthMeResponse>;
       setEmailEnabled(Boolean(data.emailEnabled));
+      setRegistrationPaused(Boolean(data.registrationPaused));
       const nextUser = data.authenticated && data.user ? data.user : null;
       setUser(nextUser);
       return nextUser;
@@ -209,6 +213,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       authenticated: user !== null,
       loading,
       emailEnabled,
+      registrationPaused,
       authModalOpen,
       authModalTab,
       pendingAction,
@@ -225,6 +230,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       user,
       loading,
       emailEnabled,
+      registrationPaused,
       authModalOpen,
       authModalTab,
       pendingAction,

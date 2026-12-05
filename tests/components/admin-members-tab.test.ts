@@ -1,0 +1,240 @@
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
+import { createElement, type ReactNode } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { describe, expect, it, vi } from "vitest";
+import type { AdminUserSummary, AuthUser } from "@/lib/account-types";
+
+const mocks = vi.hoisted(async () => {
+  const reactMod = await import("react");
+  (globalThis as Record<string, unknown>).React = reactMod;
+  return {};
+});
+
+vi.mock("@radix-ui/react-dialog", () => ({
+  Root: ({ open, children }: { open?: boolean; children?: ReactNode }) =>
+    open ? createElement("div", { "data-dialog-root": "open" }, children) : null,
+  Portal: ({ children }: { children?: ReactNode }) =>
+    createElement("div", { "data-dialog-portal": "true" }, children),
+  Overlay: ({ ...rest }: Record<string, unknown>) =>
+    createElement("div", { "data-dialog-overlay": "true", ...rest }),
+  Content: ({
+    children,
+    ...rest
+  }: {
+    children?: ReactNode;
+    [key: string]: unknown;
+  }) => createElement("div", { role: "dialog", ...rest }, children),
+  Title: ({
+    children,
+    ...rest
+  }: {
+    children?: ReactNode;
+    [key: string]: unknown;
+  }) => createElement("h2", rest, children),
+  Description: ({
+    children,
+    ...rest
+  }: {
+    children?: ReactNode;
+    [key: string]: unknown;
+  }) => createElement("p", rest, children),
+  Close: ({ children }: { children?: ReactNode }) =>
+    createElement("span", { "data-dialog-close": "true" }, children),
+}));
+
+import AdminConsole from "@/components/AdminConsole";
+import AdminMembersTab, {
+  AdminMembersList,
+  BanMemberDialog,
+  DeleteMemberDialog,
+} from "@/components/AdminMembersTab";
+
+const ADMIN_USER: AuthUser = {
+  id: 1,
+  username: "admin",
+  role: "admin",
+  mustChangePassword: false,
+  hasEmail: true,
+  emailMasked: "ad***@example.com",
+  historyPaused: false,
+  createdAt: "2026-10-01T00:00:00.000Z",
+};
+
+const SAMPLE_MEMBERS: AdminUserSummary[] = [
+  {
+    id: 1,
+    username: "admin",
+    role: "admin",
+    mustChangePassword: false,
+    hasEmail: true,
+    emailMasked: "ad***@example.com",
+    disabledAt: null,
+    disabledReason: null,
+    historyPaused: false,
+    createdAt: "2026-10-01T00:00:00.000Z",
+    bookmarkCount: 0,
+    likeCount: 0,
+    activeSessionCount: 1,
+  },
+  {
+    id: 12,
+    username: "Alice_01",
+    role: "member",
+    mustChangePassword: false,
+    hasEmail: true,
+    emailMasked: "al***@qq.com",
+    disabledAt: null,
+    disabledReason: null,
+    historyPaused: false,
+    createdAt: "2026-11-10T08:00:00.000Z",
+    bookmarkCount: 14,
+    likeCount: 9,
+    activeSessionCount: 2,
+  },
+  {
+    id: 19,
+    username: "SpamBot_9",
+    role: "member",
+    mustChangePassword: false,
+    hasEmail: false,
+    emailMasked: null,
+    disabledAt: "2026-12-05T10:00:00.000Z",
+    disabledReason: "异常刷赞",
+    historyPaused: true,
+    createdAt: "2026-12-04T08:00:00.000Z",
+    bookmarkCount: 0,
+    likeCount: 35,
+    activeSessionCount: 0,
+  },
+];
+
+describe("AdminMembersTab & AdminConsole integration", () => {
+  it("renders registration switch bar, search input, and filter buttons safely outside AuthProvider", () => {
+    void mocks;
+    const html = renderToStaticMarkup(
+      createElement(AdminMembersTab, { currentAdminId: 1 })
+    );
+
+    expect(html).toContain('role="switch"');
+    expect(html).toContain("暂停新用户注册");
+    expect(html).toContain("搜索用户名或邮箱");
+    expect(html).toContain("全部");
+    expect(html).toContain("已停用");
+    expect(html).toContain("已绑邮箱");
+  });
+
+  it("renders member summaries with role/status pills, masked email, tabular-nums counts, and protected admin actions", () => {
+    const html = renderToStaticMarkup(
+      createElement(AdminMembersList, {
+        data: {
+          items: SAMPLE_MEMBERS,
+          total: 25,
+          has_next: true,
+          next_offset: 24,
+        },
+        offset: 0,
+        pageSize: 24,
+        loading: false,
+        error: null,
+        selfId: 1,
+        pendingUserId: null,
+        onRetry: () => {},
+        onPageChange: () => {},
+        onForceLogout: () => {},
+        onOpenBan: () => {},
+        onUnban: () => {},
+        onOpenDelete: () => {},
+      })
+    );
+
+    expect(html).toContain("Alice_01");
+    expect(html).toContain("al***@qq.com");
+    expect(html).toContain("SpamBot_9");
+    expect(html).toContain("未绑定邮箱");
+    expect(html).toContain("异常刷赞");
+    expect(html).toContain("管理员");
+    expect(html).toContain("成员");
+    expect(html).toContain("正常");
+    expect(html).toContain("已停用");
+    expect(html).toContain("tabular-nums");
+    expect(html).toContain("14");
+    expect(html).toContain("9");
+    expect(html).toContain("2");
+    expect(html).toContain("强退");
+    expect(html).toContain("停用");
+    expect(html).toContain("解封");
+    expect(html).toContain("删除");
+    expect(html).toContain("上一页");
+    expect(html).toContain("下一页");
+    expect(html).toContain("共 25 位成员");
+  });
+
+  it("renders BanMemberDialog (checked-by-default rollback checkbox) and DeleteMemberDialog", () => {
+    const banHtml = renderToStaticMarkup(
+      createElement(BanMemberDialog, {
+        member: SAMPLE_MEMBERS[1]!,
+        submitting: false,
+        error: null,
+        onClose: () => {},
+        onConfirm: () => {},
+      })
+    );
+
+    expect(banHtml).toContain("停用成员账号");
+    expect(banHtml).toContain("Alice_01");
+    expect(banHtml).toContain("一并撤销该账号的公开点赞并扣减榜单热度");
+    expect(banHtml).toMatch(/<input[^>]*type="checkbox"[^>]*checked=""/);
+    expect(banHtml).toContain("确认停用");
+
+    const deleteHtml = renderToStaticMarkup(
+      createElement(DeleteMemberDialog, {
+        member: SAMPLE_MEMBERS[2]!,
+        submitting: false,
+        error: null,
+        onClose: () => {},
+        onConfirm: () => {},
+      })
+    );
+
+    expect(deleteHtml).toContain("永久删除成员账号");
+    expect(deleteHtml).toContain("SpamBot_9");
+    expect(deleteHtml).toContain("此操作不可撤销");
+    expect(deleteHtml).toContain("确认删除");
+  });
+
+  it("mounts AdminMembersTab inside AdminConsole members tab while preserving membersSlot and catalogSlot", () => {
+    const mountedHtml = renderToStaticMarkup(
+      createElement(AdminConsole, {
+        initialUser: ADMIN_USER,
+        initialTab: "members",
+      })
+    );
+    expect(mountedHtml).toContain("暂停新用户注册");
+    expect(mountedHtml).toContain("搜索用户名或邮箱");
+    expect(mountedHtml).not.toContain("成员与风控面板即将接入");
+
+    const customSlotHtml = renderToStaticMarkup(
+      createElement(AdminConsole, {
+        initialUser: ADMIN_USER,
+        initialTab: "members",
+        membersSlot: createElement("div", null, "CUSTOM_MEMBERS_OVERRIDE"),
+      })
+    );
+    expect(customSlotHtml).toContain("CUSTOM_MEMBERS_OVERRIDE");
+  });
+
+  it("uses Radix Switch/Dialog, zero setInterval polling, and clean Chinese copy without engineering jargon", () => {
+    const src = readFileSync(
+      resolve(process.cwd(), "src/components/AdminMembersTab.tsx"),
+      "utf8"
+    );
+    expect(src.startsWith('"use client";')).toBe(true);
+    expect(src).toContain("@radix-ui/react-switch");
+    expect(src).toContain("@radix-ui/react-dialog");
+    expect(src).not.toMatch(/\bsetInterval\b/);
+    expect(src).not.toMatch(
+      /Neon|Postgres|Redis|API|源站|数据库|索引|Cookie|已上传图片|接口/
+    );
+  });
+});
