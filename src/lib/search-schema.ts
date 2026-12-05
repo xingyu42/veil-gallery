@@ -32,9 +32,14 @@ CREATE TABLE IF NOT EXISTS galleries (
   tags TEXT[] NOT NULL DEFAULT '{}',
   release_time TIMESTAMPTZ,
   synced_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-  enriched_at TIMESTAMPTZ
+  enriched_at TIMESTAMPTZ,
+  hidden_at TIMESTAMPTZ
 );
 `;
+
+const ALTER_GALLERIES_COLUMNS_SQL = [
+  `ALTER TABLE galleries ADD COLUMN IF NOT EXISTS hidden_at TIMESTAMPTZ`,
+];
 
 const CREATE_SYNC_STATE_TABLE_SQL = `
 CREATE TABLE IF NOT EXISTS sync_state (
@@ -61,6 +66,7 @@ const CREATE_BASE_INDEXES_SQL = [
   `CREATE INDEX IF NOT EXISTS galleries_category_id_idx ON galleries (category, id DESC) WHERE ${DISPLAYABLE_GALLERY_SQL}`,
   `CREATE INDEX IF NOT EXISTS galleries_tags_gin_idx ON galleries USING GIN (tags)`,
   `CREATE INDEX IF NOT EXISTS galleries_unenriched_id_idx ON galleries (id DESC) WHERE enriched_at IS NULL AND ${DISPLAYABLE_GALLERY_SQL}`,
+  `CREATE INDEX IF NOT EXISTS galleries_hidden_at_idx ON galleries (hidden_at DESC, id DESC) WHERE hidden_at IS NOT NULL`,
   `CREATE INDEX IF NOT EXISTS tags_gallery_count_idx ON tags (gallery_count DESC, id ASC)`,
   `CREATE INDEX IF NOT EXISTS tags_name_idx ON tags (LOWER(name) ASC, name ASC, id ASC)`,
 ];
@@ -87,6 +93,10 @@ export async function ensureSearchSchema(
   await db.query(CREATE_GALLERIES_TABLE_SQL);
   await db.query(CREATE_TAGS_TABLE_SQL);
   await db.query(CREATE_SYNC_STATE_TABLE_SQL);
+
+  for (const sql of ALTER_GALLERIES_COLUMNS_SQL) {
+    await db.query(sql);
+  }
 
   for (const sql of CREATE_BASE_INDEXES_SQL) {
     await db.query(sql);

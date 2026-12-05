@@ -5,9 +5,13 @@
 
 import type { GalleryListItem } from "./types";
 
+export type UserRole = "member" | "admin";
+
 export interface AuthUser {
   id: number;
   username: string;
+  role: UserRole;
+  mustChangePassword: boolean;
   hasEmail: boolean;
   emailMasked: string | null;
   historyPaused: boolean;
@@ -17,6 +21,7 @@ export interface AuthUser {
 export interface AuthMeResponse {
   authenticated: boolean;
   emailEnabled: boolean;
+  registrationPaused?: boolean;
   user: AuthUser | null;
 }
 
@@ -74,6 +79,87 @@ export function normalizeMeTab(
   if (typeof first !== "string") return "bookmarks";
   const normalized = first.trim().toLowerCase();
   return ME_TAB_SET.has(normalized) ? (normalized as MeTab) : "bookmarks";
+}
+
+export type AdminTab = "overview" | "members" | "catalog" | "audit";
+
+export const ADMIN_TABS: readonly AdminTab[] = [
+  "overview",
+  "members",
+  "catalog",
+  "audit",
+] as const;
+
+const ADMIN_TAB_SET = new Set<string>(ADMIN_TABS);
+
+/**
+ * Normalize an arbitrary `?tab=` query value to one of the four `/admin` tabs,
+ * defaulting safely to `"overview"`.
+ */
+export function normalizeAdminTab(
+  raw: string | string[] | null | undefined
+): AdminTab {
+  const first = Array.isArray(raw) ? raw[0] : raw;
+  if (typeof first !== "string") return "overview";
+  const normalized = first.trim().toLowerCase();
+  return ADMIN_TAB_SET.has(normalized) ? (normalized as AdminTab) : "overview";
+}
+
+export interface AdminServiceProbe {
+  ok: boolean;
+  configured: boolean;
+  latencyMs: number | null;
+  error?: string;
+}
+
+export interface AdminSyncStateItem {
+  key: string;
+  updatedAt: string;
+  summary: Record<string, unknown>;
+}
+
+export interface AdminOverviewResponse {
+  checkedAt: string;
+  services: {
+    db: AdminServiceProbe;
+    redis: AdminServiceProbe;
+    emailEnabled: boolean;
+    registrationPaused: boolean;
+  };
+  metrics: {
+    usersTotal: number;
+    usersToday: number;
+    usersDisabled: number;
+    usersVerifiedEmail: number;
+    activeSessions: number;
+    bookmarksTotal: number;
+    likesTotal: number;
+    viewHistoryTotal: number;
+    galleriesDisplayable: number;
+    galleriesEnriched: number;
+    galleriesHidden: number;
+    tagsTotal: number;
+  };
+  syncStates: AdminSyncStateItem[];
+}
+
+export interface AdminAuditLogItem {
+  id: number;
+  actorUserId: number | null;
+  actorUsername: string;
+  action: string;
+  targetType: string;
+  targetId: string | null;
+  summary: string;
+  metadata: Record<string, unknown>;
+  createdAt: string;
+}
+
+export interface AdminAuditLogsResponse {
+  items: AdminAuditLogItem[];
+  total: number;
+  has_next: boolean;
+  next_offset: number;
 }
 
 export interface MeBookmarkMutationResponse {

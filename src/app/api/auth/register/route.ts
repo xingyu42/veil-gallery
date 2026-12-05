@@ -58,7 +58,7 @@ export async function POST(req: NextRequest) {
       `INSERT INTO users (username, username_lower, password_hash)
        VALUES ($1, $2, $3)
        ON CONFLICT (username_lower) DO NOTHING
-       RETURNING id, username, email, email_verified_at, history_paused, created_at`,
+       RETURNING id, username, role, must_change_password, email, email_verified_at, history_paused, created_at`,
       [usernameResult.username, usernameResult.usernameLower, passwordHash]
     );
 

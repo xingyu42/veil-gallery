@@ -72,7 +72,7 @@ export async function DELETE(req: NextRequest) {
              email_verified_at = NULL,
              updated_at = NOW()
          WHERE id = $1
-         RETURNING id, username, email, email_lower, email_verified_at, history_paused, created_at
+         RETURNING id, username, role, must_change_password, email, email_lower, email_verified_at, history_paused, created_at
        ),
        expired_codes AS (
          UPDATE verification_codes
@@ -84,7 +84,7 @@ export async function DELETE(req: NextRequest) {
          RETURNING id
        )
        SELECT
-         id, username, email, email_lower, email_verified_at, history_paused, created_at
+         id, username, role, must_change_password, email, email_lower, email_verified_at, history_paused, created_at
        FROM updated_user`,
       [ctx.user.id]
     );

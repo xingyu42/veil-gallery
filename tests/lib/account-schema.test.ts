@@ -24,13 +24,31 @@ describe("account-schema", () => {
       "user_bookmarks",
       "user_likes",
       "user_view_history",
+      "admin_audit_logs",
     ]) {
       expect(joined).toMatch(
         new RegExp(`CREATE\\s+TABLE\\s+IF\\s+NOT\\s+EXISTS\\s+${table}\\b`, "i")
       );
     }
 
+    for (const col of [
+      "role",
+      "must_change_password",
+      "disabled_at",
+      "disabled_reason",
+    ]) {
+      expect(joined).toMatch(
+        new RegExp(
+          `ALTER\\s+TABLE\\s+users\\s+ADD\\s+COLUMN\\s+IF\\s+NOT\\s+EXISTS\\s+${col}\\b`,
+          "i"
+        )
+      );
+    }
+
     for (const idx of [
+      "users_created_at_idx",
+      "users_role_idx",
+      "users_disabled_at_idx",
       "user_sessions_user_expires_idx",
       "user_sessions_expires_idx",
       "verification_codes_lookup_idx",
@@ -39,11 +57,31 @@ describe("account-schema", () => {
       "user_likes_user_created_idx",
       "user_likes_gallery_idx",
       "user_view_history_user_viewed_idx",
+      "admin_audit_logs_created_idx",
     ]) {
       expect(joined).toMatch(
         new RegExp(`CREATE\\s+INDEX\\s+IF\\s+NOT\\s+EXISTS\\s+${idx}\\b`, "i")
       );
     }
+
+    const roleAlterIdx = executedSql.findIndex((sql) =>
+      /ALTER\s+TABLE\s+users\s+ADD\s+COLUMN\s+IF\s+NOT\s+EXISTS\s+role\b/i.test(sql)
+    );
+    const roleIdxCreateIdx = executedSql.findIndex((sql) =>
+      /CREATE\s+INDEX\s+IF\s+NOT\s+EXISTS\s+users_role_idx\b/i.test(sql)
+    );
+    const disabledAlterIdx = executedSql.findIndex((sql) =>
+      /ALTER\s+TABLE\s+users\s+ADD\s+COLUMN\s+IF\s+NOT\s+EXISTS\s+disabled_at\b/i.test(
+        sql
+      )
+    );
+    const disabledIdxCreateIdx = executedSql.findIndex((sql) =>
+      /CREATE\s+INDEX\s+IF\s+NOT\s+EXISTS\s+users_disabled_at_idx\b/i.test(sql)
+    );
+    expect(roleAlterIdx).toBeGreaterThan(-1);
+    expect(roleIdxCreateIdx).toBeGreaterThan(roleAlterIdx);
+    expect(disabledAlterIdx).toBeGreaterThan(-1);
+    expect(disabledIdxCreateIdx).toBeGreaterThan(disabledAlterIdx);
 
     // Never modifies galleries table or adds FK to galleries
     expect(joined).not.toMatch(/ALTER\s+TABLE\s+galleries/i);

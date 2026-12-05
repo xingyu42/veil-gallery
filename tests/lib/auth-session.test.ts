@@ -31,6 +31,8 @@ import {
   evictSessionCaches,
   getSession,
   invalidateUserSessionCaches,
+  mapUserRowToAuthUser,
+  resolveSessionByToken,
   revokeAllUserSessions,
   revokeOtherUserSessions,
   revokeSessionByHash,
@@ -49,6 +51,8 @@ function makeUser(overrides: Partial<AuthUser> = {}): AuthUser {
   return {
     id: 7,
     username: "Alice_01",
+    role: "member",
+    mustChangePassword: false,
     hasEmail: true,
     emailMasked: "al***@qq.com",
     historyPaused: false,
@@ -119,6 +123,44 @@ describe("auth-session", () => {
       tokenHash,
       refreshedCookieValue: null,
     });
+
+    // Cached admin session preserves role & mustChangePassword
+    const adminToken = "admin-cached-token";
+    const adminHash = hashSessionToken(adminToken);
+    redis.get.mockResolvedValueOnce({
+      userId: 1,
+      username: "admin",
+      role: "admin",
+      mustChangePassword: true,
+      hasEmail: false,
+      emailMasked: null,
+      historyPaused: false,
+      createdAt: "2026-10-01T00:00:00.000Z",
+      expiresAt: future,
+    });
+    const adminRes = await resolveSessionByToken(adminToken);
+    expect(adminRes.user).toEqual(
+      makeUser({
+        id: 1,
+        username: "admin",
+        role: "admin",
+        mustChangePassword: true,
+        hasEmail: false,
+        emailMasked: null,
+      })
+    );
+    expect(adminRes.tokenHash).toBe(adminHash);
+
+    expect(await resolveSessionByToken(null)).toEqual({
+      user: null,
+      tokenHash: null,
+      refreshedCookieValue: null,
+    });
+    expect(await resolveSessionByToken("   ")).toEqual({
+      user: null,
+      tokenHash: null,
+      refreshedCookieValue: null,
+    });
   });
 
   it("falls back to Neon on Redis miss, fills cache capped at 600s, and throws 503 marker on Neon outage", async () => {
@@ -131,23 +173,54 @@ describe("auth-session", () => {
     const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
     mocks.getRedis.mockReturnValue(redis);
 
+    const queries: string[] = [];
     const db: DbClient = {
-      query: vi.fn().mockResolvedValue([
-        {
-          user_id: "7",
-          username: "Alice_01",
-          has_email: true,
-          email: "alice@qq.com",
-          history_paused: false,
-          created_at: new Date("2026-10-01T00:00:00.000Z"),
-          expires_at: new Date(futureSoon),
-        },
-      ]),
+      query: vi.fn(async (sql: string): Promise<DbRow[]> => {
+        queries.push(sql);
+        return [
+          {
+            user_id: "7",
+            username: "Alice_01",
+            has_email: true,
+            email: "alice@qq.com",
+            history_paused: false,
+            created_at: new Date("2026-10-01T00:00:00.000Z"),
+            expires_at: new Date(futureSoon),
+          },
+        ];
+      }),
     };
     mocks.getDb.mockReturnValue(db);
 
     const res = await getSession(makeReq(token));
+    expect(queries[0]).toMatch(/u\.disabled_at\s+IS\s+NULL/i);
+    expect(queries[0]).toMatch(/u\.role/i);
+    expect(queries[0]).toMatch(/u\.must_change_password/i);
     expect(res.user).toEqual(makeUser());
+
+    expect(
+      mapUserRowToAuthUser({
+        id: 1,
+        username: "admin",
+        role: "admin",
+        must_change_password: true,
+        history_paused: false,
+        created_at: "2026-10-01T00:00:00.000Z",
+      })
+    ).toMatchObject({
+      role: "admin",
+      mustChangePassword: true,
+    });
+    expect(
+      mapUserRowToAuthUser({
+        id: 2,
+        username: "legacy",
+        created_at: "2026-10-01T00:00:00.000Z",
+      })
+    ).toMatchObject({
+      role: "member",
+      mustChangePassword: false,
+    });
     expect(res.tokenHash).toBe(tokenHash);
     expect(res.refreshedCookieValue).toBeNull();
     expect(redis.set).toHaveBeenCalledWith(

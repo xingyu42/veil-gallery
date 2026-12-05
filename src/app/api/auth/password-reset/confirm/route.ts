@@ -114,6 +114,7 @@ export async function POST(req: NextRequest) {
        updated_user AS (
          UPDATE users
          SET password_hash = $3,
+             must_change_password = FALSE,
              updated_at = NOW()
          WHERE id = $2
            AND EXISTS (SELECT 1 FROM consumed)

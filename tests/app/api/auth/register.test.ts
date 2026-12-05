@@ -165,6 +165,7 @@ describe("POST /api/auth/register", () => {
 
     expect(mocks.hashPassword).toHaveBeenCalledWith("  password 123  ");
     expect(queries[0]!.sql).toMatch(/INSERT\s+INTO\s+users/i);
+    expect(queries[0]!.sql).toMatch(/RETURNING[\s\S]*\brole\b[\s\S]*\bmust_change_password\b/i);
     expect(queries[0]!.params).toEqual([
       "Alice_01",
       "alice_01",
@@ -176,6 +177,8 @@ describe("POST /api/auth/register", () => {
       user: {
         id: 12,
         username: "Alice_01",
+        role: "member",
+        mustChangePassword: false,
         hasEmail: false,
         emailMasked: null,
         historyPaused: false,

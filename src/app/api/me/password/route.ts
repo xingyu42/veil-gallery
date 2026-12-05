@@ -11,6 +11,7 @@ import {
 } from "@/lib/auth-http";
 import {
   clearSessionCookie,
+  evictSessionCaches,
   revokeAllUserSessions,
   revokeOtherUserSessions,
 } from "@/lib/auth-session";
@@ -75,6 +76,7 @@ export async function POST(req: NextRequest) {
     await db.query(
       `UPDATE users
        SET password_hash = $2,
+           must_change_password = FALSE,
            updated_at = NOW()
        WHERE id = $1`,
       [ctx.user.id, nextHash]
@@ -82,6 +84,7 @@ export async function POST(req: NextRequest) {
 
     if (ctx.tokenHash) {
       await revokeOtherUserSessions(db, ctx.user.id, ctx.tokenHash);
+      await evictSessionCaches([ctx.tokenHash]);
     } else {
       await revokeAllUserSessions(db, ctx.user.id);
     }

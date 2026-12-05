@@ -13,6 +13,7 @@ import {
   Moon,
   Search,
   Settings,
+  Shield,
   Sun,
   User,
 } from "lucide-react";
@@ -223,6 +224,29 @@ export default function Header() {
                       <span>账号设置</span>
                     </Link>
                   </DropdownMenu.Item>
+
+                  {user.role === "admin" && (
+                    <DropdownMenu.Item asChild>
+                      <Link
+                        href="/admin"
+                        className="flex cursor-pointer select-none items-center gap-2 rounded-lg px-2.5 py-2 text-xs text-foreground outline-none transition-colors data-[highlighted]:bg-surface-hover"
+                      >
+                        <Shield
+                          className="h-3.5 w-3.5 text-muted"
+                          strokeWidth={1.75}
+                          aria-hidden="true"
+                        />
+                        <span>管理后台</span>
+                        {user.mustChangePassword && (
+                          <span
+                            aria-label="需修改初始密码"
+                            title="需修改初始密码"
+                            className="ml-auto h-1.5 w-1.5 rounded-full bg-status-warning"
+                          />
+                        )}
+                      </Link>
+                    </DropdownMenu.Item>
+                  )}
 
                   <DropdownMenu.Separator className="my-1 h-px bg-border" />
 

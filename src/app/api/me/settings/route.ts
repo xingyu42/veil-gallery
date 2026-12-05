@@ -45,7 +45,7 @@ export async function PATCH(req: NextRequest) {
        SET history_paused = $2,
            updated_at = NOW()
        WHERE id = $1
-       RETURNING id, username, email, email_lower, email_verified_at, history_paused, created_at`,
+       RETURNING id, username, role, must_change_password, email, email_lower, email_verified_at, history_paused, created_at`,
       [ctx.user.id, body.historyPaused]
     );
 

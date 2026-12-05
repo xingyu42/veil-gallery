@@ -62,6 +62,8 @@ import {
 const MEMBER_UNBOUND: AuthUser = {
   id: 21,
   username: "MailUser",
+  role: "member",
+  mustChangePassword: false,
   hasEmail: false,
   emailMasked: null,
   historyPaused: false,
@@ -568,6 +570,8 @@ describe("POST /api/me/email/verify", () => {
       user: {
         id: 21,
         username: "MailUser",
+        role: "member",
+        mustChangePassword: false,
         hasEmail: true,
         emailMasked: "Al***@QQ.com",
         historyPaused: false,
@@ -678,6 +682,8 @@ describe("DELETE /api/me/email", () => {
       user: {
         id: 21,
         username: "MailUser",
+        role: "member",
+        mustChangePassword: false,
         hasEmail: false,
         emailMasked: null,
         historyPaused: false,

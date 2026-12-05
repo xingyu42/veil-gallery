@@ -64,7 +64,17 @@ export async function POST(req: NextRequest) {
 
   try {
     const rows = await db.query(
-      `SELECT id, username, password_hash, email, email_verified_at, history_paused, created_at
+      `SELECT
+         id,
+         username,
+         password_hash,
+         role,
+         must_change_password,
+         disabled_at,
+         email,
+         email_verified_at,
+         history_paused,
+         created_at
        FROM users
        WHERE username_lower = $1
        LIMIT 1`,
@@ -78,6 +88,10 @@ export async function POST(req: NextRequest) {
     );
     if (!row || !passwordOk) {
       return authJson({ error: "用户名或密码错误" }, 401);
+    }
+
+    if (row.disabled_at != null) {
+      return authJson({ error: "该账号已被停用" }, 403);
     }
 
     const user = mapUserRowToAuthUser(row);
