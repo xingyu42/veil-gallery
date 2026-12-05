@@ -220,6 +220,14 @@ describe("GET /api/admin/users", () => {
     expect(queries[0]!.sql).toMatch(/email_lower\s+IS\s+NOT\s+NULL/i);
     expect(queries[0]!.sql).toMatch(/email_verified_at\s+IS\s+NOT\s+NULL/i);
 
+    // Invalid/oversized paging params return 400 before querying Neon
+    const dbSpy: DbClient = { query: vi.fn() };
+    mocks.getDb.mockReturnValueOnce(dbSpy);
+    const badPaging = await GET(makeReq("?offset=100001"));
+    expect(badPaging.status).toBe(400);
+    await expect(badPaging.json()).resolves.toEqual({ error: "无效的分页参数" });
+    expect(dbSpy.query).not.toHaveBeenCalled();
+
     const errSpy = vi.spyOn(console, "error").mockImplementation(() => {});
     mocks.getDb.mockReturnValueOnce({
       query: vi.fn().mockRejectedValue(new Error("neon error")),

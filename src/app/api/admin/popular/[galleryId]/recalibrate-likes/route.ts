@@ -30,7 +30,6 @@ export async function POST(req: NextRequest, context: RouteContext) {
   }
 
   try {
-    await invalidateGalleryLikeCount(galleryId);
     const rows = await ctx.db.query(
       "SELECT COUNT(*)::int AS count FROM user_likes WHERE gallery_id = $1",
       [galleryId]
@@ -38,6 +37,11 @@ export async function POST(req: NextRequest, context: RouteContext) {
     const rawCount = Number(rows[0]?.count ?? 0);
     const likeCount =
       Number.isFinite(rawCount) && rawCount > 0 ? Math.floor(rawCount) : 0;
+
+    const cacheInvalidated = await invalidateGalleryLikeCount(galleryId);
+    if (!cacheInvalidated) {
+      return ctx.json({ error: "缓存刷新失败，请稍后重试" }, 503);
+    }
 
     await recordAdminAuditLog(ctx.db, {
       actorUserId: ctx.user.id,

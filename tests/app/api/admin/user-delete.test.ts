@@ -9,7 +9,6 @@ const mocks = vi.hoisted(() => ({
   getDb: vi.fn(),
   evictSessionCaches: vi.fn(),
   rollbackGalleryLikeScores: vi.fn(),
-  recordAdminAuditLog: vi.fn(),
 }));
 
 vi.mock("@/lib/auth-session", async (importOriginal) => {
@@ -27,10 +26,6 @@ vi.mock("@/lib/db", () => ({
 
 vi.mock("@/lib/gallery-views", () => ({
   rollbackGalleryLikeScores: mocks.rollbackGalleryLikeScores,
-}));
-
-vi.mock("@/lib/admin-audit", () => ({
-  recordAdminAuditLog: mocks.recordAdminAuditLog,
 }));
 
 import { DELETE, runtime } from "@/app/api/admin/users/[id]/route";
@@ -74,7 +69,6 @@ beforeEach(() => {
   vi.clearAllMocks();
   mocks.evictSessionCaches.mockResolvedValue(undefined);
   mocks.rollbackGalleryLikeScores.mockResolvedValue(undefined);
-  mocks.recordAdminAuditLog.mockResolvedValue(undefined);
 });
 
 describe("DELETE /api/admin/users/[id]", () => {
@@ -188,7 +182,21 @@ describe("DELETE /api/admin/users/[id]", () => {
     expect(cteCall!.sql).toMatch(/DELETE\s+FROM\s+user_likes/i);
     expect(cteCall!.sql).toMatch(/DELETE\s+FROM\s+user_sessions/i);
     expect(cteCall!.sql).toMatch(/DELETE\s+FROM\s+users/i);
-    expect(cteCall!.params).toEqual([18]);
+    expect(cteCall!.sql).toMatch(/pg_advisory_xact_lock\(704200101\)/i);
+    expect(cteCall!.sql).toMatch(/WHERE\s+EXISTS\s*\(\s*SELECT\s+1\s+FROM\s+deleted_user\s*\)/i);
+    expect(cteCall!.sql).toMatch(/INSERT\s+INTO\s+admin_audit_logs/i);
+    expect(cteCall!.sql).toMatch(/DELETE\s+FROM\s+admin_audit_logs/i);
+    expect(cteCall!.params).toEqual([
+      18,
+      1,
+      "admin",
+      "user.delete",
+      "user",
+      "18",
+      "删除成员 ByeUser",
+      JSON.stringify({ targetUsername: "ByeUser" }),
+      999,
+    ]);
 
     expect(mocks.rollbackGalleryLikeScores).toHaveBeenCalledWith(
       [{ userId: 18, galleryId: 300, createdAt: "2026-12-06T00:00:00.000Z" }],
@@ -198,20 +206,6 @@ describe("DELETE /api/admin/users/[id]", () => {
       userId: 18,
       userDisabled: true,
     });
-    expect(mocks.recordAdminAuditLog).toHaveBeenCalledWith(
-      db,
-      expect.objectContaining({
-        actorUserId: 1,
-        actorUsername: "admin",
-        action: "user.delete",
-        targetType: "user",
-        targetId: "18",
-        metadata: expect.objectContaining({
-          targetUsername: "ByeUser",
-          revokedLikesCount: 1,
-        }),
-      })
-    );
   });
 
   it("returns calm 503 when database fails during deletion", async () => {

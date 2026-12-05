@@ -1,4 +1,3 @@
-import { revalidatePath } from "next/cache";
 import { NextRequest } from "next/server";
 import {
   type AdminGallerySummary,
@@ -13,6 +12,7 @@ import {
 import { getGallery } from "@/lib/api";
 import { authUnavailableResponse, guardSameOrigin } from "@/lib/auth-http";
 import { sanitizeDbErrorMessage } from "@/lib/db-error";
+import { safeRevalidateCatalogCaches } from "@/lib/gallery-hidden";
 import {
   updateExistingEnrichmentFromDetail,
   upsertGalleryEnrichmentFromDetail,
@@ -73,7 +73,10 @@ export async function POST(req: NextRequest, context: RouteContext) {
 
   let detail: GalleryDetail;
   try {
-    detail = await getGallery(String(id));
+    detail = await getGallery(String(id), {
+      bypassCache: true,
+      timeoutMs: 15_000,
+    });
   } catch (error) {
     if (isUpstreamNotFound(error)) {
       return ctx.json({ error: "未找到对应图集" }, 404);
@@ -110,11 +113,7 @@ export async function POST(req: NextRequest, context: RouteContext) {
     const gallery =
       rows.length > 0 ? mapAdminGalleryRow(rows[0]!) : buildFallbackSummary(detail);
 
-    try {
-      revalidatePath(`/gallery/${id}`);
-    } catch {
-      // Ignore outside Next.js request contexts.
-    }
+    safeRevalidateCatalogCaches(id);
 
     await recordAdminAuditLog(ctx.db, {
       actorUserId: ctx.user.id,

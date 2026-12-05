@@ -126,7 +126,8 @@ export async function PUT(req: NextRequest, context: RouteContext) {
         // Snapshot lookup is best-effort; never fail a committed like.
       }
 
-      await applyGalleryLikeScore(user.id, galleryId, snapshot);
+      const createdAt = insertedRows[0]?.created_at as string | Date | undefined;
+      await applyGalleryLikeScore(user.id, galleryId, snapshot, { createdAt });
       if (!existsInCatalog) {
         await scheduleMissingGalleryEnrichment(db, galleryId);
       }

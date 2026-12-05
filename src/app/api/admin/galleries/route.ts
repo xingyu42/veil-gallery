@@ -2,8 +2,8 @@ import { NextRequest } from "next/server";
 import {
   type AdminGalleriesResponse,
   normalizeAdminGalleryFilter,
-  parseMePaging,
   parsePositiveIntId,
+  validateMePaging,
 } from "@/lib/account-types";
 import { createAdminMethodGuard, requireAdminContext } from "@/lib/admin-auth";
 import {
@@ -27,7 +27,11 @@ export async function GET(req: NextRequest) {
   const sp = req.nextUrl.searchParams;
   const q = sp.get("q")?.trim() ?? "";
   const filter = normalizeAdminGalleryFilter(sp.get("filter"));
-  const { limit, offset } = parseMePaging(sp, 24, 48);
+  const paging = validateMePaging(sp, 24, 48);
+  if (!paging.ok) {
+    return ctx.json({ error: paging.error }, 400);
+  }
+  const { limit, offset } = paging;
 
   const whereParts: string[] = [];
   const params: unknown[] = [];

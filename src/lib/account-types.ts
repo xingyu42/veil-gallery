@@ -521,32 +521,96 @@ export function parsePositiveIntIdList(
   return result;
 }
 
+export const ME_PAGING_MAX_OFFSET = 100_000;
+
+export type MePagingValidationResult =
+  | { ok: true; limit: number; offset: number }
+  | { ok: false; error: string };
+
 /**
- * Parse and clamp `limit` (`1..maxLimit`, default `defaultLimit`) and `offset` (`>= 0`)
- * query parameters for personal collection list endpoints.
+ * Parse and clamp `limit` (`1..maxLimit`, default `defaultLimit`) and `offset` (`0..maxOffset`)
+ * query parameters safely, rejecting non-strict integers and capping out-of-range values so
+ * unsafe or >bigint numbers never reach PostgreSQL.
  */
 export function parseMePaging(
   searchParams: URLSearchParams,
   defaultLimit = 24,
-  maxLimit = 48
+  maxLimit = 48,
+  maxOffset = ME_PAGING_MAX_OFFSET
 ): { limit: number; offset: number } {
-  const rawLimit = searchParams.get("limit");
-  const parsedLimit =
-    rawLimit !== null && rawLimit.trim() !== ""
-      ? Number.parseInt(rawLimit, 10)
-      : Number.NaN;
-  const limit = Number.isFinite(parsedLimit)
-    ? Math.min(maxLimit, Math.max(1, parsedLimit))
-    : defaultLimit;
+  const safeMaxLimit = Math.max(1, Math.floor(maxLimit));
+  const safeDefaultLimit = Math.min(safeMaxLimit, Math.max(1, Math.floor(defaultLimit)));
+  const safeMaxOffset = Math.max(0, Math.floor(maxOffset));
 
-  const rawOffset = searchParams.get("offset");
-  const parsedOffset =
-    rawOffset !== null && rawOffset.trim() !== ""
-      ? Number.parseInt(rawOffset, 10)
-      : Number.NaN;
-  const offset = Number.isFinite(parsedOffset) ? Math.max(0, parsedOffset) : 0;
+  const rawLimit = searchParams.get("limit")?.trim() ?? "";
+  let limit = safeDefaultLimit;
+  if (rawLimit !== "" && /^-?\d+$/.test(rawLimit)) {
+    const parsedLimit = Number(rawLimit);
+    if (!Number.isSafeInteger(parsedLimit)) {
+      limit = rawLimit.startsWith("-") ? 1 : safeMaxLimit;
+    } else {
+      limit = Math.min(safeMaxLimit, Math.max(1, parsedLimit));
+    }
+  }
+
+  const rawOffset = searchParams.get("offset")?.trim() ?? "";
+  let offset = 0;
+  if (rawOffset !== "" && /^-?\d+$/.test(rawOffset)) {
+    const parsedOffset = Number(rawOffset);
+    if (!Number.isSafeInteger(parsedOffset)) {
+      offset = rawOffset.startsWith("-") ? 0 : safeMaxOffset;
+    } else {
+      offset = Math.min(safeMaxOffset, Math.max(0, parsedOffset));
+    }
+  }
 
   return { limit, offset };
+}
+
+/**
+ * Strictly validate `limit` (`>= 1`, clamped to `maxLimit`) and `offset` (`0..maxOffset`)
+ * query parameters for `/api/me/*` and `/api/admin/*` list endpoints.
+ * Rejects non-decimal strings, non-safe integers, `limit < 1`, or `offset > maxOffset`.
+ */
+export function validateMePaging(
+  searchParams: URLSearchParams,
+  defaultLimit = 24,
+  maxLimit = 48,
+  maxOffset = ME_PAGING_MAX_OFFSET
+): MePagingValidationResult {
+  const safeMaxLimit = Math.max(1, Math.floor(maxLimit));
+  const safeDefaultLimit = Math.min(safeMaxLimit, Math.max(1, Math.floor(defaultLimit)));
+  const safeMaxOffset = Math.max(0, Math.floor(maxOffset));
+
+  let limit = safeDefaultLimit;
+  const rawLimit = searchParams.get("limit");
+  if (rawLimit !== null && rawLimit.trim() !== "") {
+    const trimmed = rawLimit.trim();
+    if (!/^\d+$/.test(trimmed)) {
+      return { ok: false, error: "无效的分页参数" };
+    }
+    const parsed = Number(trimmed);
+    if (!Number.isSafeInteger(parsed) || parsed < 1) {
+      return { ok: false, error: "无效的分页参数" };
+    }
+    limit = Math.min(safeMaxLimit, parsed);
+  }
+
+  let offset = 0;
+  const rawOffset = searchParams.get("offset");
+  if (rawOffset !== null && rawOffset.trim() !== "") {
+    const trimmed = rawOffset.trim();
+    if (!/^\d+$/.test(trimmed)) {
+      return { ok: false, error: "无效的分页参数" };
+    }
+    const parsed = Number(trimmed);
+    if (!Number.isSafeInteger(parsed) || parsed < 0 || parsed > safeMaxOffset) {
+      return { ok: false, error: "无效的分页参数" };
+    }
+    offset = parsed;
+  }
+
+  return { ok: true, limit, offset };
 }
 
 /**

@@ -22,6 +22,7 @@ import {
   SITE_CONTROLS_CACHE_KEY,
   SITE_CONTROLS_CACHE_TTL_S,
   SITE_CONTROLS_DB_KEY,
+  SITE_CONTROLS_LOCK_ID,
 } from "@/lib/site-controls";
 
 beforeEach(() => {
@@ -89,7 +90,7 @@ describe("site-controls", () => {
     expect(redis.set).toHaveBeenCalledWith(
       SITE_CONTROLS_CACHE_KEY,
       JSON.stringify({ registrationPaused: true }),
-      { ex: SITE_CONTROLS_CACHE_TTL_S }
+      { ex: SITE_CONTROLS_CACHE_TTL_S, nx: true }
     );
     expect(SITE_CONTROLS_CACHE_TTL_S).toBe(60);
 
@@ -108,8 +109,38 @@ describe("site-controls", () => {
     expect(redis.set).toHaveBeenLastCalledWith(
       SITE_CONTROLS_CACHE_KEY,
       JSON.stringify({ registrationPaused: false }),
-      { ex: 60 }
+      { ex: 60, nx: true }
     );
+  });
+
+  it("supports cacheOnly mode with zero Neon Postgres queries on Redis miss or error", async () => {
+    const db: DbClient = { query: vi.fn() };
+    mocks.getDb.mockReturnValue(db);
+
+    const redis = {
+      get: vi.fn().mockResolvedValueOnce(null),
+      set: vi.fn(),
+    };
+    mocks.getRedis.mockReturnValue(redis);
+
+    expect(await isRegistrationPaused(undefined, { cacheOnly: true })).toBe(false);
+    expect(mocks.getDb).not.toHaveBeenCalled();
+    expect(db.query).not.toHaveBeenCalled();
+    expect(redis.set).not.toHaveBeenCalled();
+
+    // Cache hit still works in cacheOnly mode
+    redis.get.mockResolvedValueOnce(JSON.stringify({ registrationPaused: true }));
+    expect(await isRegistrationPaused(db, { cacheOnly: true })).toBe(true);
+    expect(db.query).not.toHaveBeenCalled();
+
+    // Redis error returns false without touching DB
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+    redis.get.mockRejectedValueOnce(new Error("redis down"));
+    expect(await getSiteControls(db, { cacheOnly: true })).toEqual({
+      registrationPaused: false,
+    });
+    expect(db.query).not.toHaveBeenCalled();
+    warnSpy.mockRestore();
   });
 
   it("fails open to registrationPaused: false when Redis or DB is missing or errors", async () => {
@@ -163,9 +194,11 @@ describe("site-controls", () => {
       }),
     };
 
+    expect(SITE_CONTROLS_LOCK_ID).toBe(704200201);
     const result = await setRegistrationPaused(db, true);
     expect(result).toEqual({ registrationPaused: true });
     expect(queries).toHaveLength(1);
+    expect(queries[0]!.sql).toMatch(/pg_advisory_xact_lock\(704200201\)/i);
     expect(queries[0]!.sql).toMatch(/INSERT\s+INTO\s+sync_state/i);
     expect(queries[0]!.sql).toMatch(/ON\s+CONFLICT\s*\(key\)\s+DO\s+UPDATE/i);
     expect(queries[0]!.params).toEqual([
@@ -175,6 +208,47 @@ describe("site-controls", () => {
 
     expect(await getSiteControls(db)).toEqual({ registrationPaused: true });
     expect(db.query).toHaveBeenCalledTimes(1);
+
+    // Transactional audit mode embeds admin_audit_logs insert & trim in the same SQL statement
+    queries.length = 0;
+    const audited = await setRegistrationPaused(db, false, {
+      audit: {
+        actorUserId: 1,
+        actorUsername: "admin",
+        action: "registration.toggle",
+        targetType: "site_controls",
+        targetId: "site_controls",
+        summary: "恢复开放新用户注册",
+        metadata: { registrationPaused: false },
+      },
+    });
+    expect(audited).toEqual({ registrationPaused: false });
+    expect(queries).toHaveLength(1);
+    expect(queries[0]!.sql).toMatch(/pg_advisory_xact_lock\(704200201\)/i);
+    expect(queries[0]!.sql).toMatch(/pg_advisory_xact_lock\(704200101\)/i);
+    expect(queries[0]!.sql).toMatch(/INSERT\s+INTO\s+admin_audit_logs/i);
+    expect(queries[0]!.sql).toMatch(/DELETE\s+FROM\s+admin_audit_logs/i);
+    expect(queries[0]!.params).toHaveLength(10);
+
+    // If DB throws during transactional write, Redis is NOT updated
+    redis.set.mockClear();
+    const brokenDb: DbClient = {
+      query: vi.fn().mockRejectedValue(new Error("audit insert failed")),
+    };
+    await expect(
+      setRegistrationPaused(brokenDb, true, {
+        audit: {
+          actorUserId: 1,
+          actorUsername: "admin",
+          action: "registration.toggle",
+          targetType: "site_controls",
+          targetId: "site_controls",
+          summary: "暂停新用户注册",
+          metadata: { registrationPaused: true },
+        },
+      })
+    ).rejects.toThrow("audit insert failed");
+    expect(redis.set).not.toHaveBeenCalled();
 
     // If Redis set fails, falls back to del without throwing
     const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});

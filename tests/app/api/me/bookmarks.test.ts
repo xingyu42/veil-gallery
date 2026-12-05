@@ -97,6 +97,21 @@ describe("GET /api/me/bookmarks", () => {
       new NextRequest("http://localhost:3000/api/me/bookmarks?offset=-5")
     );
     expect(negativeOffset.status).toBe(400);
+
+    const hugeOffset = await GET(
+      new NextRequest("http://localhost:3000/api/me/bookmarks?offset=100001")
+    );
+    expect(hugeOffset.status).toBe(400);
+    await expect(hugeOffset.json()).resolves.toEqual({
+      error: "无效的分页参数",
+    });
+
+    const overflowOffset = await GET(
+      new NextRequest(
+        "http://localhost:3000/api/me/bookmarks?offset=999999999999999999999"
+      )
+    );
+    expect(overflowOffset.status).toBe(400);
   });
 
   it("returns paginated bookmarks ordered by created_at DESC with placeholder fallback for unsynced galleries", async () => {

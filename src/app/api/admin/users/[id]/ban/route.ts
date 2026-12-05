@@ -1,5 +1,5 @@
 import { NextRequest } from "next/server";
-import { recordAdminAuditLog } from "@/lib/admin-audit";
+import { buildAdminAuditCteFragment } from "@/lib/admin-audit";
 import { createAdminMethodGuard, requireAdminContext } from "@/lib/admin-auth";
 import {
   extractRollbackLikes,
@@ -66,6 +66,27 @@ export async function POST(
     if (!resolved.ok) return resolved.response;
 
     const { target } = resolved;
+    const auditCte = buildAdminAuditCteFragment(
+      {
+        actorUserId: ctx.user.id,
+        actorUsername: ctx.user.username,
+        action: "user.ban",
+        targetType: "user",
+        targetId: String(target.id),
+        summary: `停用成员 ${target.username}`,
+        metadata: {
+          targetUsername: target.username,
+          reason,
+          rollbackLikes,
+        },
+      },
+      {
+        paramStart: 4,
+        conditionSql: "EXISTS (SELECT 1 FROM banned_user)",
+        metadataMergeSql:
+          "jsonb_build_object('revokedLikesCount', (SELECT COUNT(*)::int FROM deleted_likes))",
+      }
+    );
 
     const rows = await ctx.db.query(
       `WITH banned_user AS (
@@ -88,13 +109,14 @@ export async function POST(
          WHERE user_id = $1 AND $3::boolean
            AND EXISTS (SELECT 1 FROM banned_user)
          RETURNING gallery_id, created_at
-       )
+       ),
+       ${auditCte.sql}
        SELECT
          EXISTS (SELECT 1 FROM banned_user) AS user_banned,
          (SELECT session_version FROM banned_user) AS session_version,
          (SELECT json_agg(token_hash) FROM deleted_sessions) AS token_hashes,
          (SELECT json_agg(json_build_object('gallery_id', gallery_id, 'created_at', created_at)) FROM deleted_likes) AS likes`,
-      [target.id, reason, rollbackLikes]
+      [target.id, reason, rollbackLikes, ...auditCte.params]
     );
     const row = rows[0];
     if (row && row.user_banned === false) {
@@ -119,21 +141,6 @@ export async function POST(
     if (rollbackLikes && likeEntries.length > 0) {
       await rollbackGalleryLikeScores(likeEntries, { recordWindowLock: false });
     }
-
-    await recordAdminAuditLog(ctx.db, {
-      actorUserId: ctx.user.id,
-      actorUsername: ctx.user.username,
-      action: "user.ban",
-      targetType: "user",
-      targetId: String(target.id),
-      summary: `停用成员 ${target.username}`,
-      metadata: {
-        targetUsername: target.username,
-        reason,
-        rollbackLikes,
-        revokedLikesCount: likeEntries.length,
-      },
-    });
 
     return ctx.json({ ok: true, revokedLikesCount: likeEntries.length }, 200);
   } catch (error) {

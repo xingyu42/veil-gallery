@@ -421,9 +421,18 @@ describe("like counts & composite popularity score", () => {
     expect(await getGalleryLikeCount(db, 448)).toBe(0);
     expect(db.query).toHaveBeenCalledTimes(1);
 
-    // Invalidation clears cache key
-    await invalidateGalleryLikeCount(447);
+    // Invalidation clears cache key and returns true; unconfigured returns true; Redis error or invalid ID returns false
+    expect(await invalidateGalleryLikeCount(447)).toBe(true);
     expect(redis.kv.has("gallery:likes:447")).toBe(false);
+    expect(await invalidateGalleryLikeCount(0)).toBe(false);
+
+    mocks.getRedis.mockReturnValueOnce(null);
+    expect(await invalidateGalleryLikeCount(447)).toBe(true);
+
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+    redis.del.mockRejectedValueOnce(new Error("redis del fail"));
+    expect(await invalidateGalleryLikeCount(447)).toBe(false);
+    warnSpy.mockRestore();
 
     // Miss + DB unavailable -> AccountDbUnavailableError
     await expect(getGalleryLikeCount(null, 447)).rejects.toThrow(
@@ -627,10 +636,112 @@ describe("like counts & composite popularity score", () => {
     expect(redis.zsets.get("gallery:pv:day:2026-12-07")?.has("447")).toBe(false);
     expect(redis.kv.has("like:window_lock:7:447")).toBe(false);
   });
+
+  it("aligns applyGalleryLikeScore windows to DB createdAt, blocks out-of-order apply after revoke, and skips rollback on failed apply", async () => {
+    vi.useFakeTimers();
+    const redis = statefulRedis();
+    mocks.getRedis.mockReturnValue(redis);
+
+    const {
+      applyGalleryLikeScore,
+      recordGalleryView,
+      rollbackGalleryLikeScores,
+    } = await import("@/lib/gallery-views");
+
+    // 1. Midnight drift protection: DB created_at is 2026-12-05 23:59:59 UTC+8 (15:59:59Z),
+    //    but apply runs 2s later on 2026-12-06 00:00:01 UTC+8 (16:00:01Z).
+    vi.setSystemTime(new Date("2026-12-05T16:00:01.000Z"));
+    await applyGalleryLikeScore(7, 447, undefined, {
+      createdAt: "2026-12-05T15:59:59.000Z",
+    });
+    expect(redis.zsets.get("gallery:pv:day:2026-12-05")?.get("447")).toBe(5);
+    expect(redis.zsets.get("gallery:pv:day:2026-12-06")?.has("447") ?? false).toBe(false);
+    const receipt = JSON.parse(redis.kv.get("gallery:like:applied:7:447")!);
+    expect(receipt).toMatchObject({
+      createdAtMs: Date.parse("2026-12-05T15:59:59.000Z"),
+      all: true,
+      windows: [
+        "gallery:pv:day:2026-12-05",
+        "gallery:pv:week:2026-W49",
+        "gallery:pv:month:2026-12",
+      ],
+    });
+    expect(redis.ttls.get("gallery:like:applied:7:447")).toBe(62 * 86_400);
+
+    // Unliking on 2026-12-06 only rolls back week/month/all (not day:2026-12-06) and writes revoked watermark
+    await recordGalleryView({
+      id: 447,
+      title: "T",
+      coverId: 1,
+      category: null,
+      imageCount: 10,
+    });
+    await rollbackGalleryLikeScores([
+      { userId: 7, galleryId: 447, createdAt: "2026-12-05T15:59:59.000Z" },
+    ]);
+    expect(redis.zsets.get("gallery:pv")?.get("447")).toBe(1);
+    expect(redis.zsets.get("gallery:pv:day:2026-12-06")?.get("447")).toBe(1);
+    expect(redis.kv.has("gallery:like:applied:7:447")).toBe(false);
+    expect(redis.kv.get("gallery:like:revoked:7:447")).toBe(
+      String(Date.parse("2026-12-05T15:59:59.000Z"))
+    );
+    expect(redis.ttls.get("gallery:like:revoked:7:447")).toBe(300);
+
+    // 2. Delayed out-of-order apply with createdAt <= revoked watermark is skipped completely
+    await applyGalleryLikeScore(7, 447, undefined, {
+      createdAt: "2026-12-05T15:59:59.000Z",
+    });
+    expect(redis.zsets.get("gallery:pv")?.get("447")).toBe(1);
+    expect(redis.kv.has("gallery:like:applied:7:447")).toBe(false);
+
+    // 3. Failed apply records __FAILED__; rollback must NOT subtract existing PV score
+    await recordGalleryView({
+      id: 449,
+      title: "View Only",
+      coverId: 2,
+      category: null,
+      imageCount: 10,
+    });
+    await recordGalleryView({
+      id: 449,
+      title: "View Only",
+      coverId: 2,
+      category: null,
+      imageCount: 10,
+    });
+    await redis.set("gallery:likes:449", 1, { ex: 300 });
+
+    const errSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    redis.pipeline.mockImplementationOnce(() => ({
+      zincrby: vi.fn().mockReturnThis(),
+      zrem: vi.fn().mockReturnThis(),
+      expire: vi.fn().mockReturnThis(),
+      eval: vi.fn().mockReturnThis(),
+      set: vi.fn().mockReturnThis(),
+      del: vi.fn().mockReturnThis(),
+      exec: vi.fn().mockRejectedValue(new Error("redis pipeline failed")),
+    }));
+    await applyGalleryLikeScore(8, 449, undefined, {
+      createdAt: "2026-12-05T16:00:01.000Z",
+    });
+    errSpy.mockRestore();
+
+    expect(redis.kv.get("gallery:like:applied:8:449")).toBe("__FAILED__");
+    expect(redis.zsets.get("gallery:pv")?.get("449")).toBe(2);
+
+    await rollbackGalleryLikeScores([
+      { userId: 8, galleryId: 449, createdAt: "2026-12-05T16:00:01.000Z" },
+    ]);
+    // PV score of 2 is untouched, applied marker & likes cache are cleaned
+    expect(redis.zsets.get("gallery:pv")?.get("449")).toBe(2);
+    expect(redis.zsets.get("gallery:pv:day:2026-12-06")?.get("449")).toBe(2);
+    expect(redis.kv.has("gallery:like:applied:8:449")).toBe(false);
+    expect(redis.kv.has("gallery:likes:449")).toBe(false);
+  });
 });
 
 describe("admin popular board controls", () => {
-  it("removeGalleryFromPopular deletes from a single window or all 4 windows fail-open", async () => {
+  it("removeGalleryFromPopular deletes from a single window or all 4 windows and reports structured failure on unconfigured/invalid/error", async () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date("2026-12-06T02:00:00.000Z")); // 2026-12-06 10:00 +08, W49
 
@@ -658,23 +769,41 @@ describe("admin popular board controls", () => {
     });
 
     // Single window removal leaves other windows untouched
-    await removeGalleryFromPopular(447, "day");
+    await expect(removeGalleryFromPopular(447, "day")).resolves.toEqual({
+      ok: true,
+    });
     expect(redis.zsets.get("gallery:pv:day:2026-12-06")?.has("447")).toBe(false);
     expect(redis.zsets.get("gallery:pv:week:2026-W49")?.has("447")).toBe(true);
     expect(redis.zsets.get("gallery:pv:month:2026-12")?.has("447")).toBe(true);
     expect(redis.zsets.get("gallery:pv")?.has("447")).toBe(true);
 
     // all_windows removes across all 4 ZSETs
-    await removeGalleryFromPopular(448, "all_windows");
+    await expect(removeGalleryFromPopular(448, "all_windows")).resolves.toEqual({
+      ok: true,
+    });
     expect(redis.zsets.get("gallery:pv:day:2026-12-06")?.has("448")).toBe(false);
     expect(redis.zsets.get("gallery:pv:week:2026-W49")?.has("448")).toBe(false);
     expect(redis.zsets.get("gallery:pv:month:2026-12")?.has("448")).toBe(false);
     expect(redis.zsets.get("gallery:pv")?.has("448")).toBe(false);
 
-    // Invalid ID or missing Redis does not throw
+    // Invalid ID, missing Redis, and Redis error report structured failure reasons
     mocks.getRedis.mockReturnValueOnce(null);
-    await expect(removeGalleryFromPopular(447, "all")).resolves.toBeUndefined();
-    await expect(removeGalleryFromPopular(0, "all")).resolves.toBeUndefined();
+    await expect(removeGalleryFromPopular(447, "all")).resolves.toEqual({
+      ok: false,
+      reason: "unconfigured",
+    });
+    await expect(removeGalleryFromPopular(0, "all")).resolves.toEqual({
+      ok: false,
+      reason: "invalid",
+    });
+
+    const errSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    redis.zrem.mockRejectedValueOnce(new Error("redis timeout"));
+    await expect(removeGalleryFromPopular(447, "all")).resolves.toEqual({
+      ok: false,
+      reason: "redis_error",
+    });
+    errSpy.mockRestore();
   });
 
   it("getPopularBoardWithScores parses both flat and tuple Upstash zrange shapes, merges gallery:info + batch user_likes + hidden status", async () => {

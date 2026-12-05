@@ -58,17 +58,38 @@ export async function POST(
     return ctx.withRefreshedCookie(authJson({ error: "图集不存在" }, 404));
   }
 
+  let recorded = false;
   try {
-    await db.query(
-      `INSERT INTO user_view_history (user_id, gallery_id, last_viewed_at)
-       VALUES ($1, $2, NOW())
-       ON CONFLICT (user_id, gallery_id)
-       DO UPDATE SET last_viewed_at = NOW()`,
+    const rows = await db.query(
+      `WITH user_state AS (
+         SELECT id
+         FROM users
+         WHERE id = $1
+           AND disabled_at IS NULL
+           AND history_paused = FALSE
+         FOR SHARE
+       ),
+       upserted AS (
+         INSERT INTO user_view_history (user_id, gallery_id, last_viewed_at)
+         SELECT id, $2, NOW()
+         FROM user_state
+         ON CONFLICT (user_id, gallery_id)
+         DO UPDATE SET last_viewed_at = NOW()
+         RETURNING gallery_id
+       )
+       SELECT EXISTS (SELECT 1 FROM upserted) AS recorded`,
       [ctx.user.id, galleryId]
     );
+    recorded = Boolean(rows[0]?.recorded);
   } catch (error) {
     console.error("[me/history] POST upsert failed:", sanitizeDbErrorMessage(error));
     return authUnavailableResponse();
+  }
+
+  if (!recorded) {
+    return ctx.withRefreshedCookie(
+      new NextResponse(null, { status: 204, headers: PRIVATE_NO_STORE_HEADERS })
+    );
   }
 
   try {

@@ -81,8 +81,8 @@ beforeEach(() => {
     tokenHash: "admin-hash",
     refreshedCookieValue: null,
   });
-  mocks.removeGalleryFromPopular.mockResolvedValue(undefined);
-  mocks.invalidateGalleryLikeCount.mockResolvedValue(undefined);
+  mocks.removeGalleryFromPopular.mockResolvedValue({ ok: true });
+  mocks.invalidateGalleryLikeCount.mockResolvedValue(true);
   mocks.recordAdminAuditLog.mockResolvedValue(undefined);
 });
 
@@ -201,6 +201,33 @@ describe("/api/admin/popular/*", () => {
         metadata: { window: "all_windows" },
       })
     );
+
+    // Redis failure or unconfigured returns 503 and must NOT write a false success audit
+    mocks.recordAdminAuditLog.mockClear();
+    mocks.removeGalleryFromPopular.mockResolvedValueOnce({
+      ok: false,
+      reason: "redis_error",
+    });
+    const failedRemove = await removePopularEntry(
+      makeMutateReq("DELETE", "/api/admin/popular/447?window=day"),
+      { params: Promise.resolve({ galleryId: "447" }) }
+    );
+    expect(failedRemove.status).toBe(503);
+    await expect(failedRemove.json()).resolves.toEqual({
+      error: "热门榜单服务暂不可用，请稍后重试",
+    });
+    expect(mocks.recordAdminAuditLog).not.toHaveBeenCalled();
+
+    mocks.removeGalleryFromPopular.mockResolvedValueOnce({
+      ok: false,
+      reason: "unconfigured",
+    });
+    const unconfiguredRemove = await removePopularEntry(
+      makeMutateReq("DELETE", "/api/admin/popular/447?window=day"),
+      { params: Promise.resolve({ galleryId: "447" }) }
+    );
+    expect(unconfiguredRemove.status).toBe(503);
+    expect(mocks.recordAdminAuditLog).not.toHaveBeenCalled();
   });
 
   it("POST /api/admin/popular/[galleryId]/recalibrate-likes evicts cache, reads authoritative user_likes COUNT(*), and logs audit", async () => {
@@ -240,5 +267,18 @@ describe("/api/admin/popular/*", () => {
         metadata: { likeCount: 12 },
       })
     );
+
+    // Cache invalidation failure returns 503 without recording false success audit
+    mocks.recordAdminAuditLog.mockClear();
+    mocks.invalidateGalleryLikeCount.mockResolvedValueOnce(false);
+    const cacheFailRes = await recalibrateLikes(
+      makeMutateReq("POST", "/api/admin/popular/447/recalibrate-likes"),
+      { params: Promise.resolve({ galleryId: "447" }) }
+    );
+    expect(cacheFailRes.status).toBe(503);
+    await expect(cacheFailRes.json()).resolves.toEqual({
+      error: "缓存刷新失败，请稍后重试",
+    });
+    expect(mocks.recordAdminAuditLog).not.toHaveBeenCalled();
   });
 });

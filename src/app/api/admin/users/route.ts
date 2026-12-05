@@ -2,7 +2,7 @@ import { NextRequest } from "next/server";
 import {
   type AdminUsersResponse,
   normalizeAdminUserFilter,
-  parseMePaging,
+  validateMePaging,
 } from "@/lib/account-types";
 import { createAdminMethodGuard, requireAdminContext } from "@/lib/admin-auth";
 import { mapAdminUserSummaryRow } from "@/lib/admin-users";
@@ -23,7 +23,11 @@ export async function GET(req: NextRequest) {
   const { searchParams } = req.nextUrl;
   const rawQuery = (searchParams.get("q") ?? "").trim().slice(0, 100);
   const filter = normalizeAdminUserFilter(searchParams.get("filter"));
-  const { limit, offset } = parseMePaging(searchParams, 24, 48);
+  const paging = validateMePaging(searchParams, 24, 48);
+  if (!paging.ok) {
+    return ctx.json({ error: paging.error }, 400);
+  }
+  const { limit, offset } = paging;
 
   const conditions: string[] = [];
   const filterParams: unknown[] = [];

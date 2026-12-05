@@ -1,5 +1,5 @@
 import { NextRequest } from "next/server";
-import { recordAdminAuditLog } from "@/lib/admin-audit";
+import { buildAdminAuditCteFragment } from "@/lib/admin-audit";
 import { createAdminMethodGuard, requireAdminContext } from "@/lib/admin-auth";
 import { resolveAdminUserActionTarget } from "@/lib/admin-users";
 import { authUnavailableResponse, guardSameOrigin } from "@/lib/auth-http";
@@ -32,14 +32,34 @@ export async function POST(
     if (!resolved.ok) return resolved.response;
 
     const { target } = resolved;
+    const auditCte = buildAdminAuditCteFragment(
+      {
+        actorUserId: ctx.user.id,
+        actorUsername: ctx.user.username,
+        action: "user.unban",
+        targetType: "user",
+        targetId: String(target.id),
+        summary: `解封成员 ${target.username}`,
+        metadata: { targetUsername: target.username },
+      },
+      {
+        paramStart: 2,
+        conditionSql: "EXISTS (SELECT 1 FROM unbanned_user)",
+      }
+    );
+
     const rows = await ctx.db.query(
-      `UPDATE users
-       SET disabled_at = NULL,
-           disabled_reason = NULL,
-           updated_at = NOW()
-       WHERE id = $1 AND role <> 'admin'
-       RETURNING id, username, session_version`,
-      [target.id]
+      `WITH unbanned_user AS (
+         UPDATE users
+         SET disabled_at = NULL,
+             disabled_reason = NULL,
+             updated_at = NOW()
+         WHERE id = $1 AND role <> 'admin'
+         RETURNING id, username, session_version
+       ),
+       ${auditCte.sql}
+       SELECT id, username, session_version FROM unbanned_user`,
+      [target.id, ...auditCte.params]
     );
     if (rows.length === 0) {
       return ctx.json({ error: "不能对管理员或当前账号执行此操作" }, 400);
@@ -51,16 +71,6 @@ export async function POST(
         ? parsedVersion
         : undefined;
     await clearUserDisabledCache(target.id, sessionVersion);
-
-    await recordAdminAuditLog(ctx.db, {
-      actorUserId: ctx.user.id,
-      actorUsername: ctx.user.username,
-      action: "user.unban",
-      targetType: "user",
-      targetId: String(target.id),
-      summary: `解封成员 ${target.username}`,
-      metadata: { targetUsername: target.username },
-    });
 
     return ctx.json({ ok: true }, 200);
   } catch (error) {

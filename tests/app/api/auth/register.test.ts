@@ -14,9 +14,13 @@ vi.mock("@/lib/db", () => ({
   getDb: mocks.getDb,
 }));
 
-vi.mock("@/lib/site-controls", () => ({
-  isRegistrationPaused: mocks.isRegistrationPaused,
-}));
+vi.mock("@/lib/site-controls", async (importOriginal) => {
+  const original = await importOriginal<typeof import("@/lib/site-controls")>();
+  return {
+    ...original,
+    isRegistrationPaused: mocks.isRegistrationPaused,
+  };
+});
 
 vi.mock("@/lib/rate-limit", () => ({
   checkAuthRegisterRateLimit: mocks.checkAuthRegisterRateLimit,
@@ -144,12 +148,14 @@ describe("POST /api/auth/register", () => {
         queries.push({ sql, params });
         return [
           {
+            registration_paused: false,
             id: "12",
             username: "Alice_01",
             email: null,
             email_verified_at: null,
             history_paused: false,
             created_at: "2026-10-01T00:00:00.000Z",
+            session_version: 1,
           },
         ];
       }),
@@ -170,7 +176,10 @@ describe("POST /api/auth/register", () => {
     expect(res.headers.get("set-cookie")).toMatch(/SameSite=lax/i);
 
     expect(mocks.hashPassword).toHaveBeenCalledWith("  password 123  ");
+    expect(queries[0]!.sql).toMatch(/pg_advisory_xact_lock\(704200201\)/i);
+    expect(queries[0]!.sql).toMatch(/FROM\s+sync_state/i);
     expect(queries[0]!.sql).toMatch(/INSERT\s+INTO\s+users/i);
+    expect(queries[0]!.sql).toMatch(/WHERE\s+paused\s*=\s*FALSE/i);
     expect(queries[0]!.sql).toMatch(/RETURNING[\s\S]*\brole\b[\s\S]*\bmust_change_password\b/i);
     expect(queries[0]!.params).toEqual([
       "Alice_01",
@@ -193,9 +202,22 @@ describe("POST /api/auth/register", () => {
     });
   });
 
-  it("returns 409 on duplicate username and 503 when Neon is unavailable or errors", async () => {
+  it("returns 403 when registration is atomically paused during CTE insert, 409 on duplicate username, and 503 on DB failure", async () => {
+    // Concurrent pause committed after fast-path check -> CTE sees registration_paused: true and returns 403 without creating session
     mocks.getDb.mockReturnValue({
-      query: vi.fn().mockResolvedValue([]),
+      query: vi.fn().mockResolvedValue([{ registration_paused: true, id: null }]),
+    });
+    const atomicPaused = await POST(
+      makeRegisterRequest({ username: "Alice_01", password: "password123" })
+    );
+    expect(atomicPaused.status).toBe(403);
+    await expect(atomicPaused.json()).resolves.toEqual({
+      error: "当前暂停新用户注册，请稍后再试",
+    });
+    expect(mocks.createSession).not.toHaveBeenCalled();
+
+    mocks.getDb.mockReturnValue({
+      query: vi.fn().mockResolvedValue([{ registration_paused: false, id: null }]),
     });
     const dupConflict = await POST(
       makeRegisterRequest({ username: "Alice_01", password: "password123" })

@@ -148,5 +148,19 @@ describe("GET /api/auth/me", () => {
       registrationPaused: true,
       user: null,
     });
+    expect(mocks.isRegistrationPaused).toHaveBeenCalledWith(undefined, {
+      cacheOnly: true,
+    });
+
+    // Cookie-bearing request uses normal DB-backed fallback path
+    mocks.isRegistrationPaused.mockClear();
+    mocks.isRegistrationPaused.mockResolvedValueOnce(false);
+    const withCookie = await GET(
+      new NextRequest("http://localhost:3000/api/auth/me", {
+        headers: { cookie: "vg_session=tok-123" },
+      })
+    );
+    expect(withCookie.status).toBe(200);
+    expect(mocks.isRegistrationPaused).toHaveBeenCalledWith(undefined, undefined);
   });
 });

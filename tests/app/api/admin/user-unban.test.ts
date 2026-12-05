@@ -8,7 +8,6 @@ const mocks = vi.hoisted(() => ({
   getSession: vi.fn(),
   getDb: vi.fn(),
   clearUserDisabledCache: vi.fn(),
-  recordAdminAuditLog: vi.fn(),
 }));
 
 vi.mock("@/lib/auth-session", async (importOriginal) => {
@@ -22,10 +21,6 @@ vi.mock("@/lib/auth-session", async (importOriginal) => {
 
 vi.mock("@/lib/db", () => ({
   getDb: mocks.getDb,
-}));
-
-vi.mock("@/lib/admin-audit", () => ({
-  recordAdminAuditLog: mocks.recordAdminAuditLog,
 }));
 
 import { POST, runtime } from "@/app/api/admin/users/[id]/unban/route";
@@ -68,7 +63,6 @@ function makeReq(
 beforeEach(() => {
   vi.clearAllMocks();
   mocks.clearUserDisabledCache.mockResolvedValue(undefined);
-  mocks.recordAdminAuditLog.mockResolvedValue(undefined);
 });
 
 describe("POST /api/admin/users/[id]/unban", () => {
@@ -142,18 +136,24 @@ describe("POST /api/admin/users/[id]/unban", () => {
 
     const updateSql = queries.find((q) => /UPDATE\s+users/i.test(q.sql));
     expect(updateSql).toBeDefined();
+    expect(updateSql!.sql).toMatch(/WITH\s+unbanned_user\s+AS/i);
     expect(updateSql!.sql).toMatch(/disabled_at\s*=\s*NULL/i);
     expect(updateSql!.sql).toMatch(/disabled_reason\s*=\s*NULL/i);
+    expect(updateSql!.sql).toMatch(/pg_advisory_xact_lock\(704200101\)/i);
+    expect(updateSql!.sql).toMatch(/WHERE\s+EXISTS\s*\(\s*SELECT\s+1\s+FROM\s+unbanned_user\s*\)/i);
+    expect(updateSql!.sql).toMatch(/INSERT\s+INTO\s+admin_audit_logs/i);
+    expect(updateSql!.sql).toMatch(/DELETE\s+FROM\s+admin_audit_logs/i);
+    expect(updateSql!.params).toEqual([
+      12,
+      1,
+      "admin",
+      "user.unban",
+      "user",
+      "12",
+      "解封成员 BannedMember",
+      JSON.stringify({ targetUsername: "BannedMember" }),
+      999,
+    ]);
     expect(mocks.clearUserDisabledCache).toHaveBeenCalledWith(12, 4);
-    expect(mocks.recordAdminAuditLog).toHaveBeenCalledWith(
-      db,
-      expect.objectContaining({
-        actorUserId: 1,
-        actorUsername: "admin",
-        action: "user.unban",
-        targetType: "user",
-        targetId: "12",
-      })
-    );
   });
 });

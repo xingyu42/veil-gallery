@@ -6,6 +6,7 @@ import {
 import type { DbClient, DbRow } from "./db";
 
 export const ADMIN_AUDIT_MAX_ROWS = 1_000;
+export const ADMIN_AUDIT_LOCK_ID = 704200101;
 
 export interface RecordAdminAuditLogInput {
   actorUserId: number | null;
@@ -59,49 +60,78 @@ function mapAuditLogRow(row: DbRow): AdminAuditLogItem {
   };
 }
 
+export interface AdminAuditCteOptions {
+  /** Starting `$N` placeholder index (1-based). Consumes 8 sequential parameters. */
+  paramStart: number;
+  /** Optional SQL boolean condition gating both lock acquisition and audit insert. */
+  conditionSql?: string;
+  /** Optional SQL jsonb expression merged onto `metadata` via `||` (e.g. dynamic counts). */
+  metadataMergeSql?: string;
+}
+
+export interface AdminAuditCteFragment {
+  /** CTE clauses (`audit_lock`, `audit_inserted`, `audit_trimmed`) without leading `WITH`. */
+  sql: string;
+  /** Parameter values matching `$paramStart..$(paramStart + 7)`. */
+  params: unknown[];
+}
+
 /**
- * Append one administrative action to `admin_audit_logs` and trim rows
- * beyond the newest `1,000` entries inside a single atomic PostgreSQL CTE.
+ * Build composable PostgreSQL Writable CTE clauses (`audit_lock`, `audit_inserted`,
+ * `audit_trimmed`) that serialize audit insertion and 1,000-row trimming under
+ * `pg_advisory_xact_lock(704200101)` inside the same DB transaction as an admin mutation.
  */
-export async function recordAdminAuditLog(
-  db: DbClient,
-  entry: RecordAdminAuditLogInput
-): Promise<void> {
+export function buildAdminAuditCteFragment(
+  entry: RecordAdminAuditLogInput,
+  options: AdminAuditCteOptions
+): AdminAuditCteFragment {
   const targetId =
     entry.targetId === undefined || entry.targetId === null
       ? null
       : String(entry.targetId);
   const metadataJson = JSON.stringify(entry.metadata ?? {});
-
   // Keep newest (MAX - 1) pre-existing rows + 1 newly inserted row = MAX total rows.
   const keepPreExisting = Math.max(0, ADMIN_AUDIT_MAX_ROWS - 1);
 
-  await db.query(
-    `WITH inserted AS (
-       INSERT INTO admin_audit_logs (
-         actor_user_id,
-         actor_username,
-         action,
-         target_type,
-         target_id,
-         summary,
-         metadata
-       )
-       VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb)
-       RETURNING id
-     ),
-     trimmed AS (
-       DELETE FROM admin_audit_logs
-       WHERE id IN (
-         SELECT id
-         FROM admin_audit_logs
-         ORDER BY created_at DESC, id DESC
-         OFFSET $8
-       )
-         AND EXISTS (SELECT 1 FROM inserted)
-     )
-     SELECT id FROM inserted`,
-    [
+  const p = options.paramStart;
+  const whereClause = options.conditionSql
+    ? `\n  WHERE ${options.conditionSql}`
+    : "";
+  const metadataExpr = options.metadataMergeSql
+    ? `($${p + 6}::jsonb || ${options.metadataMergeSql})`
+    : `$${p + 6}::jsonb`;
+
+  const sql = `audit_lock AS (
+  SELECT pg_advisory_xact_lock(${ADMIN_AUDIT_LOCK_ID}) AS locked${whereClause}
+),
+audit_inserted AS (
+  INSERT INTO admin_audit_logs (
+    actor_user_id,
+    actor_username,
+    action,
+    target_type,
+    target_id,
+    summary,
+    metadata
+  )
+  SELECT $${p}, $${p + 1}, $${p + 2}, $${p + 3}, $${p + 4}, $${p + 5}, ${metadataExpr}
+  FROM audit_lock
+  RETURNING id
+),
+audit_trimmed AS (
+  DELETE FROM admin_audit_logs
+  WHERE id IN (
+    SELECT id
+    FROM admin_audit_logs
+    ORDER BY created_at DESC, id DESC
+    OFFSET $${p + 7}
+  )
+    AND EXISTS (SELECT 1 FROM audit_inserted)
+)`;
+
+  return {
+    sql,
+    params: [
       entry.actorUserId,
       entry.actorUsername,
       entry.action,
@@ -110,7 +140,23 @@ export async function recordAdminAuditLog(
       entry.summary,
       metadataJson,
       keepPreExisting,
-    ]
+    ],
+  };
+}
+
+/**
+ * Append one administrative action to `admin_audit_logs` and trim rows
+ * beyond the newest `1,000` entries inside a single serialized atomic PostgreSQL CTE.
+ */
+export async function recordAdminAuditLog(
+  db: DbClient,
+  entry: RecordAdminAuditLogInput
+): Promise<void> {
+  const auditCte = buildAdminAuditCteFragment(entry, { paramStart: 1 });
+  await db.query(
+    `WITH ${auditCte.sql}
+     SELECT id FROM audit_inserted`,
+    auditCte.params
   );
 }
 

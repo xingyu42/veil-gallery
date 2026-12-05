@@ -4,7 +4,10 @@ import {
   mapJoinedGalleryRow,
   scheduleMissingGalleriesEnrichment,
 } from "@/lib/account-galleries";
-import type { MeBookmarksResponse } from "@/lib/account-types";
+import {
+  type MeBookmarksResponse,
+  validateMePaging,
+} from "@/lib/account-types";
 import {
   authJson,
   authUnavailableResponse,
@@ -12,7 +15,6 @@ import {
   requireMemberContext,
 } from "@/lib/auth-http";
 import { sanitizeDbErrorMessage } from "@/lib/db-error";
-import { validatePagingParams } from "@/lib/search-sql";
 
 export const runtime = "nodejs";
 
@@ -26,13 +28,13 @@ export async function GET(req: NextRequest) {
   const ctx = await requireMemberContext(req, { requireDb: false });
   if (!ctx.ok) return ctx.response;
 
-  const paging = validatePagingParams(
+  const paging = validateMePaging(
     req.nextUrl.searchParams,
     DEFAULT_BOOKMARKS_LIMIT,
     MAX_BOOKMARKS_LIMIT
   );
   if (!paging.ok) {
-    return authJson({ error: "请求参数无效" }, 400);
+    return ctx.withRefreshedCookie(authJson({ error: paging.error }, 400));
   }
 
   const dbResult = requireAccountDb();

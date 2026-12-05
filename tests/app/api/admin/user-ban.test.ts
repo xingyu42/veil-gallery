@@ -9,7 +9,6 @@ const mocks = vi.hoisted(() => ({
   getDb: vi.fn(),
   evictSessionCaches: vi.fn(),
   rollbackGalleryLikeScores: vi.fn(),
-  recordAdminAuditLog: vi.fn(),
 }));
 
 vi.mock("@/lib/auth-session", async (importOriginal) => {
@@ -27,10 +26,6 @@ vi.mock("@/lib/db", () => ({
 
 vi.mock("@/lib/gallery-views", () => ({
   rollbackGalleryLikeScores: mocks.rollbackGalleryLikeScores,
-}));
-
-vi.mock("@/lib/admin-audit", () => ({
-  recordAdminAuditLog: mocks.recordAdminAuditLog,
 }));
 
 import { OPTIONS, POST, PUT, runtime } from "@/app/api/admin/users/[id]/ban/route";
@@ -79,7 +74,6 @@ beforeEach(() => {
   vi.clearAllMocks();
   mocks.evictSessionCaches.mockResolvedValue(undefined);
   mocks.rollbackGalleryLikeScores.mockResolvedValue(undefined);
-  mocks.recordAdminAuditLog.mockResolvedValue(undefined);
 });
 
 describe("POST /api/admin/users/[id]/ban", () => {
@@ -211,7 +205,27 @@ describe("POST /api/admin/users/[id]/ban", () => {
     expect(cteCall!.sql).toMatch(/DELETE\s+FROM\s+user_sessions/i);
     expect(cteCall!.sql).toMatch(/DELETE\s+FROM\s+user_likes/i);
     expect(cteCall!.sql).toMatch(/WHERE\s+user_id\s*=\s*\$1\s+AND\s+\$3::boolean/i);
-    expect(cteCall!.params).toEqual([12, "刷赞账号", true]);
+    expect(cteCall!.sql).toMatch(/pg_advisory_xact_lock\(704200101\)/i);
+    expect(cteCall!.sql).toMatch(/WHERE\s+EXISTS\s*\(\s*SELECT\s+1\s+FROM\s+banned_user\s*\)/i);
+    expect(cteCall!.sql).toMatch(/INSERT\s+INTO\s+admin_audit_logs/i);
+    expect(cteCall!.sql).toMatch(/DELETE\s+FROM\s+admin_audit_logs/i);
+    expect(cteCall!.params).toEqual([
+      12,
+      "刷赞账号",
+      true,
+      1,
+      "admin",
+      "user.ban",
+      "user",
+      "12",
+      "停用成员 SpamUser",
+      JSON.stringify({
+        targetUsername: "SpamUser",
+        reason: "刷赞账号",
+        rollbackLikes: true,
+      }),
+      999,
+    ]);
 
     expect(mocks.evictSessionCaches).toHaveBeenCalledWith(["tok-1", "tok-2"], {
       userId: 12,
@@ -224,21 +238,6 @@ describe("POST /api/admin/users/[id]/ban", () => {
         { userId: 12, galleryId: 202, createdAt: "2026-10-01T00:00:00.000Z" },
       ],
       { recordWindowLock: false }
-    );
-    expect(mocks.recordAdminAuditLog).toHaveBeenCalledWith(
-      db,
-      expect.objectContaining({
-        actorUserId: 1,
-        actorUsername: "admin",
-        action: "user.ban",
-        targetType: "user",
-        targetId: "12",
-        metadata: expect.objectContaining({
-          reason: "刷赞账号",
-          rollbackLikes: true,
-          revokedLikesCount: 2,
-        }),
-      })
     );
   });
 
@@ -281,23 +280,15 @@ describe("POST /api/admin/users/[id]/ban", () => {
     expect(cteCall).toBeDefined();
     expect(cteCall!.sql).toMatch(/DELETE\s+FROM\s+user_likes/i);
     expect(cteCall!.sql).toMatch(/WHERE\s+user_id\s*=\s*\$1\s+AND\s+\$3::boolean/i);
-    expect(cteCall!.params).toEqual([15, null, false]);
+    expect(cteCall!.sql).toMatch(/INSERT\s+INTO\s+admin_audit_logs/i);
+    expect(cteCall!.params.slice(0, 3)).toEqual([15, null, false]);
+    expect(cteCall!.params[5]).toBe("user.ban");
     expect(mocks.evictSessionCaches).toHaveBeenCalledWith(["tok-15"], {
       userId: 15,
       minSessionVersion: 3,
       userDisabled: true,
     });
     expect(mocks.rollbackGalleryLikeScores).not.toHaveBeenCalled();
-    expect(mocks.recordAdminAuditLog).toHaveBeenCalledWith(
-      db,
-      expect.objectContaining({
-        action: "user.ban",
-        metadata: expect.objectContaining({
-          rollbackLikes: false,
-          revokedLikesCount: 0,
-        }),
-      })
-    );
   });
 
   it("returns calm 503 when database fails during ban", async () => {

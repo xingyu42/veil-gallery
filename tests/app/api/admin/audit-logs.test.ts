@@ -135,9 +135,16 @@ describe("GET /api/admin/audit-logs", () => {
       next_offset: 1,
     });
 
-    // limit=100 is clamped to 48 by parseMePaging
+    // limit=100 is clamped to 48 by validateMePaging
     const listQuery = queries.find((q) => /LIMIT\s+\$1\s+OFFSET\s+\$2/i.test(q.sql));
     expect(listQuery?.params).toEqual([48, 0]);
+
+    // Invalid or oversized paging params return 400 before querying Neon
+    queries.length = 0;
+    const badOffset = await GET(makeReq("?offset=999999999999999999999"));
+    expect(badOffset.status).toBe(400);
+    await expect(badOffset.json()).resolves.toEqual({ error: "无效的分页参数" });
+    expect(queries).toHaveLength(0);
   });
 
   it("returns calm 503 when audit log query fails", async () => {

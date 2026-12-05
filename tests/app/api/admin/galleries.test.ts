@@ -11,8 +11,10 @@ const mocks = vi.hoisted(() => ({
   upsertGalleryEnrichmentFromDetail: vi.fn(),
   hideGallery: vi.fn(),
   unhideGallery: vi.fn(),
+  safeRevalidateCatalogCaches: vi.fn(),
   recordAdminAuditLog: vi.fn(),
   revalidatePath: vi.fn(),
+  revalidateTag: vi.fn(),
 }));
 
 vi.mock("@/lib/auth-session", async (importOriginal) => {
@@ -39,6 +41,7 @@ vi.mock("@/lib/search-enrichment", async (importOriginal) => {
 vi.mock("@/lib/gallery-hidden", () => ({
   hideGallery: mocks.hideGallery,
   unhideGallery: mocks.unhideGallery,
+  safeRevalidateCatalogCaches: mocks.safeRevalidateCatalogCaches,
 }));
 
 vi.mock("@/lib/admin-audit", () => ({
@@ -47,6 +50,7 @@ vi.mock("@/lib/admin-audit", () => ({
 
 vi.mock("next/cache", () => ({
   revalidatePath: mocks.revalidatePath,
+  revalidateTag: mocks.revalidateTag,
 }));
 
 import { GET as listGalleries, runtime as listRuntime } from "@/app/api/admin/galleries/route";
@@ -228,6 +232,13 @@ describe("/api/admin/galleries/*", () => {
     await listGalleries(makeListReq("?filter=unenriched"));
     expect(queries[0]!.sql).toMatch(/g\.enriched_at\s+IS\s+NULL/i);
     expect(queries[0]!.sql).toMatch(/hidden_at\s+IS\s+NULL/i);
+
+    // Invalid or oversized paging params return 400 before querying Neon
+    queries.length = 0;
+    const badOffset = await listGalleries(makeListReq("?offset=100001"));
+    expect(badOffset.status).toBe(400);
+    await expect(badOffset.json()).resolves.toEqual({ error: "无效的分页参数" });
+    expect(queries).toHaveLength(0);
   });
 
   it("POST /api/admin/galleries/[id]/refresh enforces CSRF, updates metadata without touching hidden_at, revalidates, and logs audit", async () => {
@@ -283,13 +294,16 @@ describe("/api/admin/galleries/*", () => {
     );
     expect(okRes.status).toBe(200);
     expect(okRes.headers.get("Cache-Control")).toBe("private, no-store");
-    expect(mocks.getGallery).toHaveBeenCalledWith("447");
+    expect(mocks.getGallery).toHaveBeenCalledWith("447", {
+      bypassCache: true,
+      timeoutMs: 15_000,
+    });
     expect(mocks.upsertGalleryEnrichmentFromDetail).toHaveBeenCalledWith(
       expect.objectContaining({ id: 447 }),
       db,
       { throwOnDbError: true }
     );
-    expect(mocks.revalidatePath).toHaveBeenCalledWith("/gallery/447");
+    expect(mocks.safeRevalidateCatalogCaches).toHaveBeenCalledWith(447);
     expect(mocks.recordAdminAuditLog).toHaveBeenCalledWith(
       db,
       expect.objectContaining({
@@ -354,17 +368,18 @@ describe("/api/admin/galleries/*", () => {
     );
     expect(hideRes.status).toBe(200);
     await expect(hideRes.json()).resolves.toEqual({ ok: true, hidden: true });
-    expect(mocks.hideGallery).toHaveBeenCalledWith(db, 447);
-    expect(mocks.recordAdminAuditLog).toHaveBeenCalledWith(
-      db,
-      expect.objectContaining({
+    expect(mocks.hideGallery).toHaveBeenCalledWith(db, 447, {
+      audit: expect.objectContaining({
+        actorUserId: 1,
+        actorUsername: "admin",
         action: "gallery.hide",
         targetType: "gallery",
         targetId: "447",
         summary: expect.stringContaining("坏图待修复"),
         metadata: { reason: "坏图待修复" },
-      })
-    );
+      }),
+    });
+    expect(mocks.recordAdminAuditLog).not.toHaveBeenCalled();
 
     const unhideRes = await unhideGalleryHandler(
       makeMutateReq("DELETE", "/api/admin/galleries/447/hide"),
@@ -372,15 +387,16 @@ describe("/api/admin/galleries/*", () => {
     );
     expect(unhideRes.status).toBe(200);
     await expect(unhideRes.json()).resolves.toEqual({ ok: true, hidden: false });
-    expect(mocks.unhideGallery).toHaveBeenCalledWith(db, 447);
-    expect(mocks.recordAdminAuditLog).toHaveBeenCalledWith(
-      db,
-      expect.objectContaining({
+    expect(mocks.unhideGallery).toHaveBeenCalledWith(db, 447, {
+      audit: expect.objectContaining({
+        actorUserId: 1,
+        actorUsername: "admin",
         action: "gallery.unhide",
         targetType: "gallery",
         targetId: "447",
-      })
-    );
+      }),
+    });
+    expect(mocks.recordAdminAuditLog).not.toHaveBeenCalled();
   });
 
   it("recovers full metadata via upsertGalleryEnrichmentFromDetail for a gallery hidden as a placeholder before sync", async () => {

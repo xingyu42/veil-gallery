@@ -40,7 +40,7 @@ import {
 
 beforeEach(() => {
   vi.clearAllMocks();
-  mocks.removeGalleryFromPopular.mockResolvedValue(undefined);
+  mocks.removeGalleryFromPopular.mockResolvedValue({ ok: true });
 });
 
 describe("gallery-hidden", () => {
@@ -194,6 +194,32 @@ describe("gallery-hidden", () => {
       throw new Error("invariant: staticGenerationStore missing");
     });
     await expect(hideGallery(db, 448)).resolves.toBeUndefined();
+
+    // Transactional audit mode embeds admin_audit_logs insert & trim in one CTE and tolerates Redis popular error
+    queries.length = 0;
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+    mocks.removeGalleryFromPopular.mockResolvedValueOnce({
+      ok: false,
+      reason: "redis_error",
+    });
+    await hideGallery(db, 449, {
+      audit: {
+        actorUserId: 1,
+        actorUsername: "admin",
+        action: "gallery.hide",
+        targetType: "gallery",
+        targetId: "449",
+        summary: "屏蔽图集 #449",
+        metadata: {},
+      },
+    });
+    expect(queries).toHaveLength(1);
+    expect(queries[0]!.sql).toMatch(/WITH\s+hidden_gallery\s+AS/i);
+    expect(queries[0]!.sql).toMatch(/pg_advisory_xact_lock\(704200101\)/i);
+    expect(queries[0]!.sql).toMatch(/INSERT\s+INTO\s+admin_audit_logs/i);
+    expect(queries[0]!.sql).toMatch(/DELETE\s+FROM\s+admin_audit_logs/i);
+    expect(warnSpy).toHaveBeenCalled();
+    warnSpy.mockRestore();
   });
 
   it("unhideGallery clears hidden_at, overwrites gallery:vis:{id} to visible, updates gallery:hidden with TTL, and invalidates all catalog caches", async () => {
@@ -231,6 +257,24 @@ describe("gallery-hidden", () => {
     expect(mocks.revalidatePath).toHaveBeenCalledWith(
       "/api/gallery/447/images"
     );
+
+    // Transactional audit mode embeds admin_audit_logs insert & trim in one CTE
+    queries.length = 0;
+    await unhideGallery(db, 447, {
+      audit: {
+        actorUserId: 1,
+        actorUsername: "admin",
+        action: "gallery.unhide",
+        targetType: "gallery",
+        targetId: "447",
+        summary: "恢复展示图集 #447",
+        metadata: {},
+      },
+    });
+    expect(queries).toHaveLength(1);
+    expect(queries[0]!.sql).toMatch(/WITH\s+unhidden_gallery\s+AS/i);
+    expect(queries[0]!.sql).toMatch(/pg_advisory_xact_lock\(704200101\)/i);
+    expect(queries[0]!.sql).toMatch(/INSERT\s+INTO\s+admin_audit_logs/i);
   });
 
   it("getHiddenGalleryIds and filterHiddenGalleryItems prefer DB, fall back to Redis, and fail closed in strict mode when all configured stores fail", async () => {

@@ -1,6 +1,5 @@
 import { NextRequest } from "next/server";
 import { parsePositiveIntId } from "@/lib/account-types";
-import { recordAdminAuditLog } from "@/lib/admin-audit";
 import { createAdminMethodGuard, requireAdminContext } from "@/lib/admin-auth";
 import { requireJsonBody } from "@/lib/auth-csrf";
 import {
@@ -51,15 +50,16 @@ export async function POST(req: NextRequest, context: RouteContext) {
   }
 
   try {
-    await hideGallery(ctx.db, id);
-    await recordAdminAuditLog(ctx.db, {
-      actorUserId: ctx.user.id,
-      actorUsername: ctx.user.username,
-      action: "gallery.hide",
-      targetType: "gallery",
-      targetId: String(id),
-      summary: reason ? `屏蔽图集 #${id}（${reason}）` : `屏蔽图集 #${id}`,
-      metadata: reason ? { reason } : {},
+    await hideGallery(ctx.db, id, {
+      audit: {
+        actorUserId: ctx.user.id,
+        actorUsername: ctx.user.username,
+        action: "gallery.hide",
+        targetType: "gallery",
+        targetId: String(id),
+        summary: reason ? `屏蔽图集 #${id}（${reason}）` : `屏蔽图集 #${id}`,
+        metadata: reason ? { reason } : {},
+      },
     });
     return ctx.json({ ok: true, hidden: true }, 200);
   } catch (error) {
@@ -85,15 +85,16 @@ export async function DELETE(req: NextRequest, context: RouteContext) {
   }
 
   try {
-    await unhideGallery(ctx.db, id);
-    await recordAdminAuditLog(ctx.db, {
-      actorUserId: ctx.user.id,
-      actorUsername: ctx.user.username,
-      action: "gallery.unhide",
-      targetType: "gallery",
-      targetId: String(id),
-      summary: `恢复展示图集 #${id}`,
-      metadata: {},
+    await unhideGallery(ctx.db, id, {
+      audit: {
+        actorUserId: ctx.user.id,
+        actorUsername: ctx.user.username,
+        action: "gallery.unhide",
+        targetType: "gallery",
+        targetId: String(id),
+        summary: `恢复展示图集 #${id}`,
+        metadata: {},
+      },
     });
     return ctx.json({ ok: true, hidden: false }, 200);
   } catch (error) {

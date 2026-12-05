@@ -1,5 +1,9 @@
 import { revalidatePath, revalidateTag } from "next/cache";
 import { parsePositiveIntId } from "./account-types";
+import {
+  buildAdminAuditCteFragment,
+  type RecordAdminAuditLogInput,
+} from "./admin-audit";
 import { getDb, type DbClient } from "./db";
 import { sanitizeDbErrorMessage } from "./db-error";
 import { removeGalleryFromPopular } from "./gallery-views";
@@ -22,7 +26,7 @@ function safeRevalidate(fn: () => void): void {
   }
 }
 
-function safeRevalidateCatalogCaches(galleryId: number): void {
+export function safeRevalidateCatalogCaches(galleryId: number): void {
   safeRevalidate(() => revalidatePath(`/gallery/${galleryId}`));
   safeRevalidate(() => revalidateTag(PUBLIC_CATALOG_CACHE_TAG));
   safeRevalidate(() => revalidatePath("/"));
@@ -375,57 +379,104 @@ export async function isGalleryHidden(
   return false;
 }
 
+export interface GalleryVisibilityMutationOptions {
+  /** Optional admin audit entry committed atomically in the same SQL transaction. */
+  audit?: RecordAdminAuditLogInput;
+}
+
 /**
  * Hide a gallery site-wide without modifying upstream:
- * 1. Idempotently sets `galleries.hidden_at` (inserting a non-displayable placeholder if absent).
+ * 1. Idempotently sets `galleries.hidden_at` (inserting a non-displayable placeholder if absent)
+ *    and optionally commits an admin audit entry in the same atomic PostgreSQL CTE.
  * 2. Overwrites TTL-bounded Redis visibility cache (`gallery:vis:{id} = "hidden"`, EX 300),
  *    syncs `gallery:hidden` with bounded TTL (retrying once on error), and removes from `/popular`.
  * 3. Revalidates detail, image pagination, catalog tag, home, search, and popular caches.
  */
 export async function hideGallery(
   db: DbClient,
-  galleryId: number
+  galleryId: number,
+  options?: GalleryVisibilityMutationOptions
 ): Promise<void> {
   const id = parsePositiveIntId(galleryId);
   if (id === null) {
     throw new RangeError("Invalid galleryId");
   }
 
-  await db.query(
-    `INSERT INTO galleries (id, title, search_title, uploaded_images, cover_image_id, updated_at, hidden_at)
-     VALUES ($1, $2, '', 0, NULL, '1970-01-01T00:00:00.000Z'::timestamptz, NOW())
-     ON CONFLICT (id) DO UPDATE
-     SET hidden_at = COALESCE(galleries.hidden_at, NOW())`,
-    [id, `Gallery #${id}`]
-  );
+  if (options?.audit) {
+    const auditCte = buildAdminAuditCteFragment(options.audit, {
+      paramStart: 3,
+      conditionSql: "EXISTS (SELECT 1 FROM hidden_gallery)",
+    });
+    await db.query(
+      `WITH hidden_gallery AS (
+         INSERT INTO galleries (id, title, search_title, uploaded_images, cover_image_id, updated_at, hidden_at)
+         VALUES ($1, $2, '', 0, NULL, '1970-01-01T00:00:00.000Z'::timestamptz, NOW())
+         ON CONFLICT (id) DO UPDATE
+         SET hidden_at = COALESCE(galleries.hidden_at, NOW())
+         RETURNING id
+       ),
+       ${auditCte.sql}
+       SELECT id FROM hidden_gallery`,
+      [id, `Gallery #${id}`, ...auditCte.params]
+    );
+  } else {
+    await db.query(
+      `INSERT INTO galleries (id, title, search_title, uploaded_images, cover_image_id, updated_at, hidden_at)
+       VALUES ($1, $2, '', 0, NULL, '1970-01-01T00:00:00.000Z'::timestamptz, NOW())
+       ON CONFLICT (id) DO UPDATE
+       SET hidden_at = COALESCE(galleries.hidden_at, NOW())`,
+      [id, `Gallery #${id}`]
+    );
+  }
 
   const redis = getRedis();
   if (redis) {
     await syncRedisVisibilityWithRetry(redis, id, true);
   }
 
-  await removeGalleryFromPopular(id, "all_windows");
+  const popularResult = await removeGalleryFromPopular(id, "all_windows");
+  if (popularResult && !popularResult.ok && popularResult.reason === "redis_error") {
+    console.warn(
+      `[gallery-hidden] Failed to remove hidden gallery #${id} from popular boards`
+    );
+  }
   safeRevalidateCatalogCaches(id);
 }
 
 /**
- * Restore visibility of a previously hidden gallery by clearing `galleries.hidden_at`,
+ * Restore visibility of a previously hidden gallery by clearing `galleries.hidden_at`
+ * (optionally committing an admin audit entry in the same atomic PostgreSQL CTE),
  * overwriting Redis visibility cache to `"visible"` (EX 300) and removing from `gallery:hidden`
  * with bounded TTL, and revalidating public catalog & detail caches.
  */
 export async function unhideGallery(
   db: DbClient,
-  galleryId: number
+  galleryId: number,
+  options?: GalleryVisibilityMutationOptions
 ): Promise<void> {
   const id = parsePositiveIntId(galleryId);
   if (id === null) {
     throw new RangeError("Invalid galleryId");
   }
 
-  await db.query(
-    "UPDATE galleries SET hidden_at = NULL WHERE id = $1 RETURNING id",
-    [id]
-  );
+  if (options?.audit) {
+    const auditCte = buildAdminAuditCteFragment(options.audit, {
+      paramStart: 2,
+    });
+    await db.query(
+      `WITH unhidden_gallery AS (
+         UPDATE galleries SET hidden_at = NULL WHERE id = $1 RETURNING id
+       ),
+       ${auditCte.sql}
+       SELECT id FROM unhidden_gallery`,
+      [id, ...auditCte.params]
+    );
+  } else {
+    await db.query(
+      "UPDATE galleries SET hidden_at = NULL WHERE id = $1 RETURNING id",
+      [id]
+    );
+  }
 
   const redis = getRedis();
   if (redis) {

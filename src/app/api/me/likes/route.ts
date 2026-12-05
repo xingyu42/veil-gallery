@@ -4,7 +4,7 @@ import {
   mapJoinedGalleryRow,
   scheduleMissingGalleriesEnrichment,
 } from "@/lib/account-galleries";
-import { parseMePaging } from "@/lib/account-types";
+import { validateMePaging } from "@/lib/account-types";
 import {
   authJson,
   authUnavailableResponse,
@@ -22,7 +22,11 @@ export async function GET(req: NextRequest) {
   if (!ctx.ok) return ctx.response;
   const { user, db, withRefreshedCookie } = ctx;
 
-  const { limit, offset } = parseMePaging(req.nextUrl.searchParams);
+  const paging = validateMePaging(req.nextUrl.searchParams);
+  if (!paging.ok) {
+    return withRefreshedCookie(authJson({ error: paging.error }, 400));
+  }
+  const { limit, offset } = paging;
 
   try {
     const countRows = await db.query(

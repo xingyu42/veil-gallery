@@ -5,6 +5,7 @@ import {
   AccountDbUnavailableError,
   applySessionCookie,
   getSession,
+  readSessionTokenFromRequest,
 } from "@/lib/auth-session";
 import { isRegistrationPaused } from "@/lib/site-controls";
 
@@ -17,9 +18,13 @@ export async function GET(req: NextRequest) {
   const emailEnabled = isEmailEnabled();
 
   try {
+    const hasSessionCookie = readSessionTokenFromRequest(req) !== null;
     const [session, registrationPaused] = await Promise.all([
       getSession(req),
-      isRegistrationPaused(),
+      isRegistrationPaused(
+        undefined,
+        hasSessionCookie ? undefined : { cacheOnly: true }
+      ),
     ]);
     const payload: AuthMeResponse = {
       authenticated: session.user !== null,

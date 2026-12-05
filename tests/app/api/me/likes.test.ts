@@ -177,7 +177,7 @@ describe("GET /api/me/likes", () => {
       refreshedCookieValue: "renewed-tok",
     });
 
-    const res = await GET(makeListReq("?limit=200&offset=-5"));
+    const res = await GET(makeListReq("?limit=200&offset=0"));
     expect(res.status).toBe(200);
     expect(res.headers.get("Cache-Control")).toBe("private, no-store");
     expect(res.headers.get("set-cookie")).toContain("vg_session=renewed-tok");
@@ -212,6 +212,24 @@ describe("GET /api/me/likes", () => {
       db,
       expect.arrayContaining([expect.objectContaining({ gallery_id: 999, id: null })])
     );
+  });
+
+  it("rejects invalid or oversized paging params with 400 before querying Neon", async () => {
+    const db: DbClient = { query: vi.fn() };
+    mocks.getDb.mockReturnValue(db);
+
+    for (const q of [
+      "?offset=-5",
+      "?offset=100001",
+      "?offset=999999999999999999999",
+      "?limit=0",
+      "?limit=abc",
+    ]) {
+      const bad = await GET(makeListReq(q));
+      expect(bad.status).toBe(400);
+      await expect(bad.json()).resolves.toEqual({ error: "无效的分页参数" });
+    }
+    expect(db.query).not.toHaveBeenCalled();
   });
 });
 
@@ -300,12 +318,17 @@ describe("PUT / DELETE /api/me/likes/[galleryId]", () => {
       liked: true,
       likeCount: 5,
     });
-    expect(mocks.applyGalleryLikeScore).toHaveBeenCalledWith(7, 447, {
-      title: "Authoritative Title",
-      category: "Cat",
-      imageCount: 42,
-      coverId: 7777,
-    });
+    expect(mocks.applyGalleryLikeScore).toHaveBeenCalledWith(
+      7,
+      447,
+      {
+        title: "Authoritative Title",
+        category: "Cat",
+        imageCount: 42,
+        coverId: 7777,
+      },
+      { createdAt: "2026-12-06T01:00:00.000Z" }
+    );
     expect(mocks.scheduleMissingGalleryEnrichment).not.toHaveBeenCalled();
 
     // Duplicate PUT: ON CONFLICT DO NOTHING returns empty -> must NOT add +5 again
@@ -360,7 +383,12 @@ describe("PUT / DELETE /api/me/likes/[galleryId]", () => {
     });
 
     expect(res.status).toBe(200);
-    expect(mocks.applyGalleryLikeScore).toHaveBeenCalledWith(7, 888, undefined);
+    expect(mocks.applyGalleryLikeScore).toHaveBeenCalledWith(
+      7,
+      888,
+      undefined,
+      { createdAt: "2026-12-06T01:00:00.000Z" }
+    );
     expect(mocks.scheduleMissingGalleryEnrichment).toHaveBeenCalledWith(db, 888);
   });
 

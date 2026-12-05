@@ -179,7 +179,7 @@ describe("GET /api/me/history", () => {
       refreshedCookieValue: "renewed-token-21",
     });
 
-    const res = await GET(makeGetHistoryRequest("?limit=99&offset=-5"));
+    const res = await GET(makeGetHistoryRequest("?limit=99&offset=0"));
 
     expect(res.status).toBe(200);
     expect(res.headers.get("Cache-Control")).toBe("private, no-store");
@@ -244,7 +244,7 @@ describe("GET /api/me/history", () => {
     );
   });
 
-  it("defaults limit to 24, clamps limit=0 to 1, and marks has_next=false on last/empty page", async () => {
+  it("defaults limit to 24, rejects invalid or oversized paging params with 400, and marks has_next=false on last/empty page", async () => {
     const queries: Array<{ sql: string; params: unknown[] }> = [];
     const db: DbClient = {
       query: vi.fn(async (sql: string, params: unknown[] = []): Promise<DbRow[]> => {
@@ -274,9 +274,17 @@ describe("GET /api/me/history", () => {
     });
 
     queries.length = 0;
-    const minRes = await GET(makeGetHistoryRequest("?limit=0&offset=10"));
-    expect(minRes.status).toBe(200);
-    expect(queries.find((q) => /LIMIT/i.test(q.sql))!.params).toEqual([21, 1, 10]);
+    for (const badQuery of [
+      "?limit=0&offset=10",
+      "?offset=-5",
+      "?offset=100001",
+      "?offset=999999999999999999999",
+    ]) {
+      const badRes = await GET(makeGetHistoryRequest(badQuery));
+      expect(badRes.status).toBe(400);
+      await expect(badRes.json()).resolves.toEqual({ error: "无效的分页参数" });
+    }
+    expect(queries).toHaveLength(0);
   });
 });
 
@@ -425,6 +433,9 @@ describe("POST /api/me/history/[galleryId]", () => {
     const db: DbClient = {
       query: vi.fn(async (sql: string, params: unknown[] = []): Promise<DbRow[]> => {
         queries.push({ sql, params });
+        if (/INSERT\s+INTO\s+user_view_history/i.test(sql)) {
+          return [{ recorded: true }];
+        }
         return [];
       }),
     };
@@ -448,6 +459,8 @@ describe("POST /api/me/history/[galleryId]", () => {
     expect(res.status).toBe(204);
     expect(res.headers.get("Cache-Control")).toBe("private, no-store");
     expect(queries).toHaveLength(2);
+    expect(queries[0]!.sql).toMatch(/WITH\s+user_state\s+AS/i);
+    expect(queries[0]!.sql).toMatch(/history_paused\s*=\s*FALSE[\s\S]*FOR\s+SHARE/i);
     expect(queries[0]!.sql).toMatch(
       /INSERT\s+INTO\s+user_view_history[\s\S]*ON\s+CONFLICT\s*\(user_id,\s*gallery_id\)\s*DO\s+UPDATE\s+SET\s+last_viewed_at\s*=\s*NOW\(\)/i
     );
@@ -460,6 +473,29 @@ describe("POST /api/me/history/[galleryId]", () => {
     expect(mocks.scheduleMissingGalleryEnrichment).toHaveBeenCalledWith(db, 447);
   });
 
+  it("skips trim and enrichment cleanly with 204 when DB user_state shows history_paused became true concurrently", async () => {
+    const queries: Array<{ sql: string; params: unknown[] }> = [];
+    const db: DbClient = {
+      query: vi.fn(async (sql: string, params: unknown[] = []): Promise<DbRow[]> => {
+        queries.push({ sql, params });
+        return [{ recorded: false }];
+      }),
+    };
+    mocks.getDb.mockReturnValue(db);
+    mocks.getSession.mockResolvedValue({
+      user: makeMember({ historyPaused: false }),
+      tokenHash: "hash-21",
+      refreshedCookieValue: null,
+    });
+
+    const res = await POST_ITEM(makeItemHistoryRequest("POST", "447"), {
+      params: Promise.resolve({ galleryId: "447" }),
+    });
+    expect(res.status).toBe(204);
+    expect(queries).toHaveLength(1);
+    expect(mocks.scheduleMissingGalleryEnrichment).not.toHaveBeenCalled();
+  });
+
   it("caps stored history at 500 entries per Member when inserting more than 500 galleries", async () => {
     let clock = 1_700_000_000_000;
     const store = new Map<number, number>();
@@ -468,7 +504,7 @@ describe("POST /api/me/history/[galleryId]", () => {
         if (/INSERT\s+INTO\s+user_view_history/i.test(sql)) {
           const gid = Number(params[1]);
           store.set(gid, ++clock);
-          return [];
+          return [{ recorded: true }];
         }
         if (/DELETE\s+FROM\s+user_view_history[\s\S]*OFFSET\s+500/i.test(sql)) {
           const sorted = [...store.entries()].sort(

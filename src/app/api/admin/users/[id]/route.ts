@@ -1,5 +1,5 @@
 import { NextRequest } from "next/server";
-import { recordAdminAuditLog } from "@/lib/admin-audit";
+import { buildAdminAuditCteFragment } from "@/lib/admin-audit";
 import { createAdminMethodGuard, requireAdminContext } from "@/lib/admin-auth";
 import {
   extractRollbackLikes,
@@ -38,6 +38,25 @@ export async function DELETE(
     if (!resolved.ok) return resolved.response;
 
     const { target } = resolved;
+    const auditCte = buildAdminAuditCteFragment(
+      {
+        actorUserId: ctx.user.id,
+        actorUsername: ctx.user.username,
+        action: "user.delete",
+        targetType: "user",
+        targetId: String(target.id),
+        summary: `删除成员 ${target.username}`,
+        metadata: {
+          targetUsername: target.username,
+        },
+      },
+      {
+        paramStart: 2,
+        conditionSql: "EXISTS (SELECT 1 FROM deleted_user)",
+        metadataMergeSql:
+          "jsonb_build_object('revokedLikesCount', (SELECT COUNT(*)::int FROM deleted_likes))",
+      }
+    );
 
     const rows = await ctx.db.query(
       `WITH target_check AS (
@@ -61,12 +80,13 @@ export async function DELETE(
          DELETE FROM users
          WHERE id = $1 AND role <> 'admin'
          RETURNING id, username
-       )
+       ),
+       ${auditCte.sql}
        SELECT
          EXISTS (SELECT 1 FROM deleted_user) AS user_deleted,
          (SELECT json_agg(token_hash) FROM deleted_sessions) AS token_hashes,
          (SELECT json_agg(json_build_object('gallery_id', gallery_id, 'created_at', created_at)) FROM deleted_likes) AS likes`,
-      [target.id]
+      [target.id, ...auditCte.params]
     );
 
     const row = rows[0];
@@ -82,19 +102,6 @@ export async function DELETE(
     await evictSessionCaches(tokenHashes, {
       userId: target.id,
       userDisabled: true,
-    });
-
-    await recordAdminAuditLog(ctx.db, {
-      actorUserId: ctx.user.id,
-      actorUsername: ctx.user.username,
-      action: "user.delete",
-      targetType: "user",
-      targetId: String(target.id),
-      summary: `删除成员 ${target.username}`,
-      metadata: {
-        targetUsername: target.username,
-        revokedLikesCount: likeEntries.length,
-      },
     });
 
     return ctx.json({ ok: true }, 200);

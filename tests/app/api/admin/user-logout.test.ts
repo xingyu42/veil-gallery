@@ -7,8 +7,7 @@ import type { DbClient, DbRow } from "@/lib/db";
 const mocks = vi.hoisted(() => ({
   getSession: vi.fn(),
   getDb: vi.fn(),
-  revokeAllUserSessions: vi.fn(),
-  recordAdminAuditLog: vi.fn(),
+  evictSessionCaches: vi.fn(),
 }));
 
 vi.mock("@/lib/auth-session", async (importOriginal) => {
@@ -16,16 +15,12 @@ vi.mock("@/lib/auth-session", async (importOriginal) => {
   return {
     ...original,
     getSession: mocks.getSession,
-    revokeAllUserSessions: mocks.revokeAllUserSessions,
+    evictSessionCaches: mocks.evictSessionCaches,
   };
 });
 
 vi.mock("@/lib/db", () => ({
   getDb: mocks.getDb,
-}));
-
-vi.mock("@/lib/admin-audit", () => ({
-  recordAdminAuditLog: mocks.recordAdminAuditLog,
 }));
 
 import { POST, runtime } from "@/app/api/admin/users/[id]/logout/route";
@@ -67,8 +62,7 @@ function makeReq(
 
 beforeEach(() => {
   vi.clearAllMocks();
-  mocks.revokeAllUserSessions.mockResolvedValue(undefined);
-  mocks.recordAdminAuditLog.mockResolvedValue(undefined);
+  mocks.evictSessionCaches.mockResolvedValue(undefined);
 });
 
 describe("POST /api/admin/users/[id]/logout", () => {
@@ -95,8 +89,7 @@ describe("POST /api/admin/users/[id]/logout", () => {
     const member = await POST(...makeReq("12"));
     expect(member.status).toBe(404);
 
-    expect(mocks.revokeAllUserSessions).not.toHaveBeenCalled();
-    expect(mocks.recordAdminAuditLog).not.toHaveBeenCalled();
+    expect(mocks.evictSessionCaches).not.toHaveBeenCalled();
   });
 
   it("enforces same-origin CSRF, validates id, blocks self force-logout, and returns 404 for nonexistent user", async () => {
@@ -128,14 +121,27 @@ describe("POST /api/admin/users/[id]/logout", () => {
     expect(missing.status).toBe(404);
     await expect(missing.json()).resolves.toEqual({ error: "用户不存在" });
 
-    expect(mocks.revokeAllUserSessions).not.toHaveBeenCalled();
+    expect(mocks.evictSessionCaches).not.toHaveBeenCalled();
   });
 
-  it("revokes all sessions for target member, records audit log, and preserves sliding cookie", async () => {
+  it("revokes all sessions and writes audit log in one atomic CTE, evicts Redis caches, and preserves sliding cookie", async () => {
+    const queries: Array<{ sql: string; params: unknown[] }> = [];
     const db: DbClient = {
-      query: vi.fn(async (): Promise<DbRow[]> => [
-        { id: 12, username: "Target_12", role: "member", disabled_at: null },
-      ]),
+      query: vi.fn(async (sql: string, params: unknown[] = []): Promise<DbRow[]> => {
+        queries.push({ sql, params });
+        if (/SELECT\s+id,\s*username,\s*role/i.test(sql)) {
+          return [
+            { id: 12, username: "Target_12", role: "member", disabled_at: null },
+          ];
+        }
+        return [
+          {
+            user_updated: true,
+            session_version: 5,
+            token_hashes: ["tok-a", "tok-b"],
+          },
+        ];
+      }),
     };
     mocks.getDb.mockReturnValue(db);
     mocks.getSession.mockResolvedValue({
@@ -152,16 +158,28 @@ describe("POST /api/admin/users/[id]/logout", () => {
     );
     await expect(res.json()).resolves.toEqual({ ok: true });
 
-    expect(mocks.revokeAllUserSessions).toHaveBeenCalledWith(db, 12);
-    expect(mocks.recordAdminAuditLog).toHaveBeenCalledWith(
-      db,
-      expect.objectContaining({
-        actorUserId: 1,
-        actorUsername: "admin",
-        action: "user.force_logout",
-        targetType: "user",
-        targetId: "12",
-      })
-    );
+    const cteCall = queries.find((q) => /WITH\s+bumped_user\s+AS/i.test(q.sql));
+    expect(cteCall).toBeDefined();
+    expect(cteCall!.sql).toMatch(/session_version\s*=\s*session_version\s*\+\s*1/i);
+    expect(cteCall!.sql).toMatch(/DELETE\s+FROM\s+user_sessions/i);
+    expect(cteCall!.sql).toMatch(/pg_advisory_xact_lock\(704200101\)/i);
+    expect(cteCall!.sql).toMatch(/WHERE\s+EXISTS\s*\(\s*SELECT\s+1\s+FROM\s+bumped_user\s*\)/i);
+    expect(cteCall!.sql).toMatch(/INSERT\s+INTO\s+admin_audit_logs/i);
+    expect(cteCall!.sql).toMatch(/DELETE\s+FROM\s+admin_audit_logs/i);
+    expect(cteCall!.params).toEqual([
+      12,
+      1,
+      "admin",
+      "user.force_logout",
+      "user",
+      "12",
+      "强制下线成员 Target_12",
+      JSON.stringify({ targetUsername: "Target_12" }),
+      999,
+    ]);
+    expect(mocks.evictSessionCaches).toHaveBeenCalledWith(["tok-a", "tok-b"], {
+      userId: 12,
+      minSessionVersion: 5,
+    });
   });
 });

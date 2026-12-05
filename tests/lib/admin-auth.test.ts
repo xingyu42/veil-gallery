@@ -195,6 +195,7 @@ describe("admin-auth", () => {
     expect(await resolveServerAdmin()).toEqual(ADMIN_USER);
     expect(mocks.resolveSessionByToken).toHaveBeenLastCalledWith("admin-tok", {
       authoritative: true,
+      allowRenew: false,
     });
   });
 

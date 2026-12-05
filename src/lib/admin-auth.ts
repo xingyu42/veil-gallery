@@ -163,6 +163,7 @@ export async function resolveServerAdmin(): Promise<AuthUser | null> {
     }
     const session = await resolveSessionByToken(rawToken, {
       authoritative: true,
+      allowRenew: false,
     });
     if (!session.user || session.user.role !== "admin") {
       return null;

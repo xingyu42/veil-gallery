@@ -48,7 +48,10 @@ export async function DELETE(req: NextRequest, context: RouteContext) {
     return ctx.json({ error: "无效的榜单窗口参数" }, 400);
   }
 
-  await removeGalleryFromPopular(galleryId, targetWindow);
+  const removeResult = await removeGalleryFromPopular(galleryId, targetWindow);
+  if (!removeResult.ok) {
+    return ctx.json({ error: "热门榜单服务暂不可用，请稍后重试" }, 503);
+  }
 
   try {
     await recordAdminAuditLog(ctx.db, {

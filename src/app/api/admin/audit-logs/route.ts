@@ -1,5 +1,5 @@
 import { NextRequest } from "next/server";
-import { parseMePaging } from "@/lib/account-types";
+import { validateMePaging } from "@/lib/account-types";
 import { listAdminAuditLogs } from "@/lib/admin-audit";
 import { createAdminMethodGuard, requireAdminContext } from "@/lib/admin-auth";
 import { authUnavailableResponse } from "@/lib/auth-http";
@@ -15,7 +15,11 @@ export async function GET(req: NextRequest) {
   const ctx = await requireAdminContext(req);
   if (!ctx.ok) return ctx.response;
 
-  const { limit, offset } = parseMePaging(req.nextUrl.searchParams, 24, 48);
+  const paging = validateMePaging(req.nextUrl.searchParams, 24, 48);
+  if (!paging.ok) {
+    return ctx.json({ error: paging.error }, 400);
+  }
+  const { limit, offset } = paging;
 
   try {
     const result = await listAdminAuditLogs(ctx.db, { limit, offset });

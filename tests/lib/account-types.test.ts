@@ -9,6 +9,7 @@ import {
   INTERACTIONS_BROADCAST_CHANNEL,
   INTERACTION_CHANGE_EVENT,
   ME_INTERACTIONS_MAX_IDS,
+  ME_PAGING_MAX_OFFSET,
   ME_TABS,
   UNBOUND_EMAIL_WARNING,
   normalizeAdminGalleryFilter,
@@ -21,6 +22,7 @@ import {
   toIsoString,
   toOptionalIso,
   validateEmail,
+  validateMePaging,
   validatePassword,
   validateUsername,
   validateVerificationCode,
@@ -178,7 +180,8 @@ describe("account-types", () => {
     expect(normalizeAdminTab(null)).toBe("overview");
   });
 
-  it("parses and clamps /me paging query params cleanly", () => {
+  it("parses and clamps /me paging query params cleanly and caps offsets at ME_PAGING_MAX_OFFSET", () => {
+    expect(ME_PAGING_MAX_OFFSET).toBe(100_000);
     expect(parseMePaging(new URLSearchParams())).toEqual({
       limit: 24,
       offset: 0,
@@ -195,6 +198,44 @@ describe("account-types", () => {
       limit: 24,
       offset: 0,
     });
+    expect(
+      parseMePaging(
+        new URLSearchParams("limit=12abc&offset=999999999999999999999999")
+      )
+    ).toEqual({
+      limit: 24,
+      offset: ME_PAGING_MAX_OFFSET,
+    });
+  });
+
+  it("strictly validates paging query params via validateMePaging and rejects invalid/oversized offsets", () => {
+    expect(validateMePaging(new URLSearchParams())).toEqual({
+      ok: true,
+      limit: 24,
+      offset: 0,
+    });
+    expect(validateMePaging(new URLSearchParams("limit=100&offset=100000"))).toEqual({
+      ok: true,
+      limit: 48,
+      offset: 100_000,
+    });
+    for (const invalid of [
+      "limit=0",
+      "limit=-1",
+      "limit=abc",
+      "limit=12abc",
+      "limit=999999999999999999999",
+      "offset=-1",
+      "offset=abc",
+      "offset=1.5",
+      "offset=100001",
+      "offset=999999999999999999999",
+    ]) {
+      expect(validateMePaging(new URLSearchParams(invalid))).toEqual({
+        ok: false,
+        error: "无效的分页参数",
+      });
+    }
   });
 
   it("normalizes admin user filter values safely to all fallback", () => {

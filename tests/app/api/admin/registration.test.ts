@@ -9,7 +9,6 @@ const mocks = vi.hoisted(() => ({
   getDb: vi.fn(),
   isRegistrationPaused: vi.fn(),
   setRegistrationPaused: vi.fn(),
-  recordAdminAuditLog: vi.fn(),
 }));
 
 vi.mock("@/lib/auth-session", async (importOriginal) => {
@@ -27,10 +26,6 @@ vi.mock("@/lib/db", () => ({
 vi.mock("@/lib/site-controls", () => ({
   isRegistrationPaused: mocks.isRegistrationPaused,
   setRegistrationPaused: mocks.setRegistrationPaused,
-}));
-
-vi.mock("@/lib/admin-audit", () => ({
-  recordAdminAuditLog: mocks.recordAdminAuditLog,
 }));
 
 import {
@@ -81,7 +76,6 @@ beforeEach(() => {
   mocks.setRegistrationPaused.mockImplementation(
     async (_db: DbClient, paused: boolean) => ({ registrationPaused: paused })
   );
-  mocks.recordAdminAuditLog.mockResolvedValue(undefined);
 });
 
 describe("/api/admin/settings/registration", () => {
@@ -114,7 +108,6 @@ describe("/api/admin/settings/registration", () => {
     await expect(memberPatch.json()).resolves.toEqual({ error: "Not Found" });
 
     expect(mocks.setRegistrationPaused).not.toHaveBeenCalled();
-    expect(mocks.recordAdminAuditLog).not.toHaveBeenCalled();
   });
 
   it("GET returns current registrationPaused state with sliding cookie for admin", async () => {
@@ -172,18 +165,16 @@ describe("/api/admin/settings/registration", () => {
       ok: true,
       registrationPaused: true,
     });
-    expect(mocks.setRegistrationPaused).toHaveBeenCalledWith(db, true);
-    expect(mocks.recordAdminAuditLog).toHaveBeenCalledWith(
-      db,
-      expect.objectContaining({
+    expect(mocks.setRegistrationPaused).toHaveBeenCalledWith(db, true, {
+      audit: expect.objectContaining({
         actorUserId: 1,
         actorUsername: "admin",
         action: "registration.toggle",
         targetType: "site_controls",
         targetId: "site_controls",
         metadata: { registrationPaused: true },
-      })
-    );
+      }),
+    });
   });
 
   it("returns calm 503 when database write fails", async () => {

@@ -311,6 +311,61 @@ describe("auth-session", () => {
     expect(cachedJson.expiresAt).toBe(renewedExpiry);
   });
 
+  it("skips sliding renewal and renew locks when allowRenew is false (read-only server page checks)", async () => {
+    const token = "raw-session-token-readonly";
+    const tokenHash = hashSessionToken(token);
+    const tenDaysLeft = new Date(Date.now() + 10 * 86_400_000).toISOString();
+    const redis = makeRedis();
+    mocks.getRedis.mockReturnValue(redis);
+
+    // 1. Authoritative DB read path (used by resolveServerAdmin): must NOT UPDATE user_sessions
+    const dbQueries: string[] = [];
+    const db: DbClient = {
+      query: vi.fn(async (sql: string): Promise<DbRow[]> => {
+        dbQueries.push(sql);
+        return [
+          {
+            user_id: 1,
+            username: "admin",
+            role: "admin",
+            must_change_password: false,
+            has_email: false,
+            email: null,
+            history_paused: false,
+            created_at: "2026-10-01T00:00:00.000Z",
+            session_version: 2,
+            expires_at: tenDaysLeft,
+          },
+        ];
+      }),
+    };
+    mocks.getDb.mockReturnValue(db);
+
+    const dbRes = await resolveSessionByToken(token, {
+      authoritative: true,
+      allowRenew: false,
+    });
+    expect(dbRes.user?.role).toBe("admin");
+    expect(dbRes.refreshedCookieValue).toBeNull();
+    expect(dbQueries.some((sql) => /UPDATE\s+user_sessions/i.test(sql))).toBe(false);
+
+    // 2. Redis cache hit path with allowRenew: false: must NOT acquire auth:renew:* lock or hit DB
+    const cachedPayload = String(redis.set.mock.calls[0]?.[1]);
+    redis.set.mockClear();
+    redis.get.mockImplementation(async (key: string) =>
+      key === `auth:sess:${tokenHash}` ? cachedPayload : null
+    );
+    dbQueries.length = 0;
+    const cacheRes = await resolveSessionByToken(token, { allowRenew: false });
+    expect(cacheRes.user?.role).toBe("admin");
+    expect(cacheRes.tokenHash).toBe(tokenHash);
+    expect(cacheRes.refreshedCookieValue).toBeNull();
+    expect(dbQueries).toHaveLength(0);
+    expect(
+      redis.set.mock.calls.some(([key]) => String(key).startsWith("auth:renew:"))
+    ).toBe(false);
+  });
+
   it("creates hashed sessions, seeds Redis, schedules bounded cleanup, and revokes caches on logout/logout-all", async () => {
     const redis = makeRedis();
     mocks.getRedis.mockReturnValue(redis);

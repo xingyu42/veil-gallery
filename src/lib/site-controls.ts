@@ -1,3 +1,7 @@
+import {
+  buildAdminAuditCteFragment,
+  type RecordAdminAuditLogInput,
+} from "./admin-audit";
 import { getDb, type DbClient } from "./db";
 import { sanitizeDbErrorMessage } from "./db-error";
 import { getRedis } from "./redis";
@@ -5,9 +9,20 @@ import { getRedis } from "./redis";
 export const SITE_CONTROLS_DB_KEY = "site_controls";
 export const SITE_CONTROLS_CACHE_KEY = "site:controls";
 export const SITE_CONTROLS_CACHE_TTL_S = 60;
+export const SITE_CONTROLS_LOCK_ID = 704200201;
 
 export interface SiteControls {
   registrationPaused: boolean;
+}
+
+export interface GetSiteControlsOptions {
+  /** When `true`, read Redis cache only and never query Postgres on miss/error. */
+  cacheOnly?: boolean;
+}
+
+export interface SetRegistrationPausedOptions {
+  /** Optional admin audit entry committed atomically in the same SQL transaction. */
+  audit?: RecordAdminAuditLogInput;
 }
 
 const DEFAULT_SITE_CONTROLS: SiteControls = {
@@ -38,7 +53,8 @@ export function parseSiteControlsValue(raw: unknown): SiteControls | null {
  * falling back to Postgres `sync_state` (`key = 'site_controls'`) on cache miss and failing open to `false`.
  */
 export async function getSiteControls(
-  db?: DbClient | null
+  db?: DbClient | null,
+  options?: GetSiteControlsOptions
 ): Promise<SiteControls> {
   const redis = getRedis();
   if (redis) {
@@ -56,6 +72,10 @@ export async function getSiteControls(
         sanitizeDbErrorMessage(error)
       );
     }
+  }
+
+  if (options?.cacheOnly) {
+    return { ...DEFAULT_SITE_CONTROLS };
   }
 
   const targetDb = db === undefined ? getDb() : db;
@@ -84,6 +104,7 @@ export async function getSiteControls(
     try {
       await redis.set(SITE_CONTROLS_CACHE_KEY, JSON.stringify(controls), {
         ex: SITE_CONTROLS_CACHE_TTL_S,
+        nx: true,
       });
     } catch (error) {
       console.warn(
@@ -100,30 +121,62 @@ export async function getSiteControls(
  * Convenience helper returning `true` when open registration is currently paused.
  */
 export async function isRegistrationPaused(
-  db?: DbClient | null
+  db?: DbClient | null,
+  options?: GetSiteControlsOptions
 ): Promise<boolean> {
-  const controls = await getSiteControls(db);
+  const controls = await getSiteControls(db, options);
   return controls.registrationPaused;
 }
 
 /**
  * Persist `registrationPaused` into `sync_state` (`key = 'site_controls'`)
- * and immediately refresh (or evict) the Redis `site:controls` cache.
+ * serialized under `pg_advisory_xact_lock(704200201)` (and optionally atomically
+ * appending an admin audit log in the same transaction), then immediately refresh
+ * (or evict) the Redis `site:controls` cache.
  */
 export async function setRegistrationPaused(
   db: DbClient,
-  paused: boolean
+  paused: boolean,
+  options?: SetRegistrationPausedOptions
 ): Promise<SiteControls> {
   const controls: SiteControls = { registrationPaused: Boolean(paused) };
 
-  await db.query(
-    `INSERT INTO sync_state (key, value, updated_at)
-     VALUES ($1, $2::jsonb, NOW())
-     ON CONFLICT (key) DO UPDATE SET
-       value = EXCLUDED.value,
-       updated_at = NOW()`,
-    [SITE_CONTROLS_DB_KEY, JSON.stringify(controls)]
-  );
+  if (options?.audit) {
+    const auditCte = buildAdminAuditCteFragment(options.audit, {
+      paramStart: 3,
+      conditionSql: "EXISTS (SELECT 1 FROM updated_controls)",
+    });
+    await db.query(
+      `WITH lock_guard AS (
+         SELECT pg_advisory_xact_lock(${SITE_CONTROLS_LOCK_ID}) AS locked
+       ),
+       updated_controls AS (
+         INSERT INTO sync_state (key, value, updated_at)
+         SELECT $1, $2::jsonb, NOW()
+         FROM lock_guard
+         ON CONFLICT (key) DO UPDATE SET
+           value = EXCLUDED.value,
+           updated_at = NOW()
+         RETURNING key
+       ),
+       ${auditCte.sql}
+       SELECT key FROM updated_controls`,
+      [SITE_CONTROLS_DB_KEY, JSON.stringify(controls), ...auditCte.params]
+    );
+  } else {
+    await db.query(
+      `WITH lock_guard AS (
+         SELECT pg_advisory_xact_lock(${SITE_CONTROLS_LOCK_ID}) AS locked
+       )
+       INSERT INTO sync_state (key, value, updated_at)
+       SELECT $1, $2::jsonb, NOW()
+       FROM lock_guard
+       ON CONFLICT (key) DO UPDATE SET
+         value = EXCLUDED.value,
+         updated_at = NOW()`,
+      [SITE_CONTROLS_DB_KEY, JSON.stringify(controls)]
+    );
+  }
 
   const redis = getRedis();
   if (redis) {

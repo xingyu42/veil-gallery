@@ -66,6 +66,8 @@ export interface SessionResolution {
 
 export interface ResolveSessionOptions {
   authoritative?: boolean;
+  /** When `false`, performs a read-only check without sliding session renewal or renew lock writes. */
+  allowRenew?: boolean;
 }
 
 export interface CreateSessionOptions {
@@ -507,6 +509,7 @@ export async function resolveSessionByToken(
   const redis = getRedis();
   const skipReadCache =
     options?.authoritative === true || Date.now() < bypassSessionReadCacheUntil;
+  const allowRenew = options?.allowRenew !== false;
 
   if (redis && !skipReadCache) {
     try {
@@ -552,7 +555,7 @@ export async function resolveSessionByToken(
 
         let refreshedCookieValue: string | null = null;
         const remainingSeconds = Math.floor((expiresAtMs - Date.now()) / 1000);
-        if (remainingSeconds < SESSION_RENEW_THRESHOLD_SECONDS) {
+        if (allowRenew && remainingSeconds < SESSION_RENEW_THRESHOLD_SECONDS) {
           try {
             const lockAcquired = await redis.set(
               `${SESSION_RENEW_LOCK_PREFIX}${tokenHash}`,
@@ -629,7 +632,7 @@ export async function resolveSessionByToken(
 
   let refreshedCookieValue: string | null = null;
   const remainingSeconds = Math.floor((expiresAtMs - Date.now()) / 1000);
-  if (remainingSeconds < SESSION_RENEW_THRESHOLD_SECONDS) {
+  if (allowRenew && remainingSeconds < SESSION_RENEW_THRESHOLD_SECONDS) {
     try {
       const renewedExpiry = await renewSessionInDb(db, tokenHash);
       if (renewedExpiry) {

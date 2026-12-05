@@ -1,5 +1,4 @@
 import { NextRequest } from "next/server";
-import { recordAdminAuditLog } from "@/lib/admin-audit";
 import { createAdminMethodGuard, requireAdminContext } from "@/lib/admin-auth";
 import {
   authUnavailableResponse,
@@ -44,17 +43,17 @@ export async function PATCH(req: NextRequest) {
   }
 
   try {
-    const controls = await setRegistrationPaused(ctx.db, body.paused);
-    await recordAdminAuditLog(ctx.db, {
-      actorUserId: ctx.user.id,
-      actorUsername: ctx.user.username,
-      action: "registration.toggle",
-      targetType: "site_controls",
-      targetId: "site_controls",
-      summary: controls.registrationPaused
-        ? "暂停新用户注册"
-        : "恢复开放新用户注册",
-      metadata: { registrationPaused: controls.registrationPaused },
+    const paused = body.paused;
+    const controls = await setRegistrationPaused(ctx.db, paused, {
+      audit: {
+        actorUserId: ctx.user.id,
+        actorUsername: ctx.user.username,
+        action: "registration.toggle",
+        targetType: "site_controls",
+        targetId: "site_controls",
+        summary: paused ? "暂停新用户注册" : "恢复开放新用户注册",
+        metadata: { registrationPaused: paused },
+      },
     });
     return ctx.json(
       { ok: true, registrationPaused: controls.registrationPaused },
