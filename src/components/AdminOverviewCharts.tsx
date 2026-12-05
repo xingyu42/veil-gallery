@@ -88,7 +88,10 @@ function buildAreaPath(values: number[], axisMax: number): string {
   const first = coords[0]!;
   const last = coords[coords.length - 1]!;
   const linePart = coords
-    .map((pt, idx) => `${idx === 0 ? "M" : "L"} ${pt.x.toFixed(1)} ${pt.y.toFixed(1)}`)
+    .map(
+      (pt, idx) =>
+        `${idx === 0 ? "M" : "L"} ${pt.x.toFixed(1)} ${pt.y.toFixed(1)}`
+    )
     .join(" ");
   return `${linePart} L ${last.x.toFixed(1)} ${baseline.toFixed(1)} L ${first.x.toFixed(1)} ${baseline.toFixed(1)} Z`;
 }
@@ -132,6 +135,17 @@ export function AdminActivityTrendChart({
 
   const hasAnyData = selectedTotal > 0;
 
+  let peakEntry: { date: string; value: number } | null = null;
+  for (const pt of series) {
+    const val =
+      mode === "all"
+        ? pt.users + pt.bookmarks + pt.likes + pt.views
+        : pt[mode];
+    if (!peakEntry || val >= peakEntry.value) {
+      peakEntry = { date: pt.date, value: val };
+    }
+  }
+
   const rawMax =
     count === 0
       ? 0
@@ -156,14 +170,20 @@ export function AdminActivityTrendChart({
       : count <= 5
         ? series.map((_, idx) => idx)
         : Array.from(
-            new Set([0, Math.floor((count - 1) / 3), Math.floor(((count - 1) * 2) / 3), count - 1])
+            new Set([
+              0,
+              Math.floor((count - 1) / 3),
+              Math.floor(((count - 1) * 2) / 3),
+              count - 1,
+            ])
           );
 
   const likesValues = series.map((pt) => pt.likes);
   const bookmarksValues = series.map((pt) => pt.bookmarks);
   const usersValues = series.map((pt) => pt.users);
   const viewsValues = series.map((pt) => pt.views);
-  const barWidth = count > 0 ? Math.max(6, Math.min(20, (PLOT_W / Math.max(1, count)) * 0.42)) : 12;
+  const barWidth =
+    count > 0 ? Math.max(6, Math.min(20, (PLOT_W / Math.max(1, count)) * 0.42)) : 12;
 
   const singleValues =
     mode === "likes"
@@ -175,31 +195,43 @@ export function AdminActivityTrendChart({
           : usersValues;
 
   const singleColor = mode === "likes" ? "var(--saved)" : "var(--foreground)";
-  const singleGrad = mode === "likes" ? `url(#${likesGradId})` : `url(#${monoGradId})`;
+  const singleGrad =
+    mode === "likes" ? `url(#${likesGradId})` : `url(#${monoGradId})`;
 
   return (
-    <section className="flex h-full flex-col rounded-xl border border-border bg-surface p-5">
+    <section className="flex h-full flex-col p-5 sm:p-6">
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
           <div className="flex items-center gap-2">
             <h3 className="text-sm font-medium text-foreground">
               近 14 天活跃趋势
             </h3>
-            <span className="rounded border border-border bg-background/60 px-1.5 py-0.5 font-mono text-[10px] text-subtle">
+            <span className="rounded border border-border bg-surface px-1.5 py-0.5 font-mono text-[11px] leading-none text-subtle">
               UTC+8
             </span>
           </div>
-          <p className="mt-1 text-xs tabular-nums text-muted">
-            区间累计{" "}
-            <strong className="font-medium text-foreground">
-              {selectedTotal.toLocaleString()}
-            </strong>{" "}
-            次事件
-          </p>
+          <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs tabular-nums text-muted">
+            <span>
+              区间累计{" "}
+              <strong className="font-medium text-foreground">
+                {selectedTotal.toLocaleString()}
+              </strong>{" "}
+              次事件
+            </span>
+            {hasAnyData && peakEntry && (
+              <span className="font-mono text-[11px] text-subtle">
+                单日峰值 {formatShortDate(peakEntry.date)}（
+                <span className="text-foreground">
+                  {peakEntry.value.toLocaleString()}
+                </span>
+                ）
+              </span>
+            )}
+          </div>
         </div>
 
         <div
-          className="inline-flex flex-wrap items-center gap-0.5 rounded-full border border-border bg-background/70 p-0.5"
+          className="inline-flex flex-wrap items-center gap-0.5 rounded-md border border-border bg-surface/60 p-0.5"
           role="group"
           aria-label="活跃趋势指标切换"
         >
@@ -211,7 +243,7 @@ export function AdminActivityTrendChart({
                 type="button"
                 aria-pressed={active}
                 onClick={() => setMode(opt.key)}
-                className={`rounded-full px-2.5 py-1 text-[11px] font-medium transition-colors duration-150 ease-[var(--ease-out)] ${
+                className={`rounded-[4px] px-2.5 py-1 text-xs font-medium transition-colors duration-150 ease-[var(--ease-out)] ${
                   active
                     ? "bg-foreground text-background"
                     : "text-muted hover:text-foreground"
@@ -224,8 +256,8 @@ export function AdminActivityTrendChart({
         </div>
       </div>
 
-      {/* Inline active-day readout bar */}
-      <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border/70 bg-background/50 px-3 py-2 text-xs">
+      {/* Flush active-day readout hairline strip */}
+      <div className="mt-3.5 flex flex-wrap items-center justify-between gap-2 border-y border-border py-2 text-xs">
         <span className="font-mono text-[11px] tabular-nums text-muted">
           {activePoint ? activePoint.date : "近 14 天"}
         </span>
@@ -288,8 +320,16 @@ export function AdminActivityTrendChart({
               <stop offset="100%" stopColor="var(--saved)" stopOpacity="0" />
             </linearGradient>
             <linearGradient id={monoGradId} x1="0" y1="0" x2="0" y2="1">
-              <stop offset="0%" stopColor="var(--foreground)" stopOpacity="0.16" />
-              <stop offset="100%" stopColor="var(--foreground)" stopOpacity="0" />
+              <stop
+                offset="0%"
+                stopColor="var(--foreground)"
+                stopOpacity="0.16"
+              />
+              <stop
+                offset="100%"
+                stopColor="var(--foreground)"
+                stopOpacity="0"
+              />
             </linearGradient>
           </defs>
 
@@ -341,7 +381,10 @@ export function AdminActivityTrendChart({
               })}
 
               {/* Likes crimson area + line */}
-              <path d={buildAreaPath(likesValues, axisMax)} fill={`url(#${likesGradId})`} />
+              <path
+                d={buildAreaPath(likesValues, axisMax)}
+                fill={`url(#${likesGradId})`}
+              />
               <polyline
                 fill="none"
                 stroke="var(--saved)"
@@ -393,7 +436,7 @@ export function AdminActivityTrendChart({
                   cx={xForIndex(idx, count)}
                   cy={yForValue(singleValues[idx]!, axisMax)}
                   r={activeIdx === idx ? 4 : 2.5}
-                  fill="var(--surface)"
+                  fill="var(--background)"
                   stroke={singleColor}
                   strokeWidth="1.75"
                 />
@@ -420,7 +463,7 @@ export function AdminActivityTrendChart({
                     cy={yForValue(activePoint.likes, axisMax)}
                     r="3.5"
                     fill="var(--saved)"
-                    stroke="var(--surface)"
+                    stroke="var(--background)"
                     strokeWidth="1.5"
                   />
                   <circle
@@ -428,7 +471,7 @@ export function AdminActivityTrendChart({
                     cy={yForValue(activePoint.bookmarks, axisMax)}
                     r="3"
                     fill="var(--foreground)"
-                    stroke="var(--surface)"
+                    stroke="var(--background)"
                     strokeWidth="1.5"
                   />
                 </>
@@ -482,7 +525,7 @@ export function AdminActivityTrendChart({
 
         {!hasAnyData && (
           <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
-            <span className="rounded-full border border-border bg-surface/95 px-3 py-1 text-xs text-muted">
+            <span className="rounded-md border border-border bg-surface px-3 py-1.5 text-xs text-muted">
               近 14 天暂无成员与互动记录
             </span>
           </div>
@@ -493,7 +536,7 @@ export function AdminActivityTrendChart({
 }
 
 /**
- * Catalog enrichment & visibility proportion card with segmented bar and tag summary.
+ * Catalog enrichment & visibility proportion view with segmented bar and tag summary.
  */
 export function AdminCatalogCoverageCard({
   metrics,
@@ -543,7 +586,7 @@ export function AdminCatalogCoverageCard({
   ];
 
   return (
-    <section className="flex h-full flex-col justify-between rounded-xl border border-border bg-surface p-5">
+    <section className="flex h-full flex-col justify-between p-5 sm:p-6">
       <div>
         <div className="flex items-center justify-between gap-2">
           <h3 className="text-sm font-medium text-foreground">
@@ -563,7 +606,7 @@ export function AdminCatalogCoverageCard({
 
         {/* Precision segmented bar */}
         <div
-          className="mt-4 flex h-2.5 w-full gap-0.5 overflow-hidden rounded-full border border-border bg-background/80 p-0.5"
+          className="mt-4 flex h-2 w-full gap-0.5 overflow-hidden rounded-sm bg-surface"
           role="img"
           aria-label={`图集状态分布：已富化 ${enriched}，待富化 ${unenriched}，已屏蔽 ${hidden}`}
         >
@@ -572,7 +615,7 @@ export function AdminCatalogCoverageCard({
               <div
                 key={seg.key}
                 style={{ width: `${seg.widthPct}%` }}
-                className={`h-full rounded-full ${seg.barClass}`}
+                className={`h-full ${seg.barClass}`}
               />
             ) : null
           )}
@@ -605,7 +648,7 @@ export function AdminCatalogCoverageCard({
         </div>
       </div>
 
-      <div className="mt-3 flex items-center justify-between border-t border-border pt-3 text-xs">
+      <div className="mt-4 flex items-center justify-between border-t border-border pt-3 text-xs">
         <span className="text-muted">全量标签</span>
         <span className="font-mono font-medium tabular-nums text-foreground">
           {metrics.tagsTotal.toLocaleString()}
@@ -629,7 +672,7 @@ export function AdminCategoryBreakdownChart({
     categories.length > 0 ? Math.max(...categories.map((c) => c.count), 1) : 1;
 
   return (
-    <section className="flex h-full flex-col rounded-xl border border-border bg-surface p-5">
+    <section className="flex h-full flex-col p-5 sm:p-6">
       <div className="flex items-center justify-between gap-2">
         <h3 className="text-sm font-medium text-foreground">热门分类分布</h3>
         <span className="font-mono text-[11px] text-subtle">Top 8</span>
@@ -664,10 +707,10 @@ export function AdminCategoryBreakdownChart({
                     </span>
                   </div>
                 </div>
-                <div className="h-1.5 w-full overflow-hidden rounded-full bg-background/80">
+                <div className="h-1.5 w-full overflow-hidden rounded-sm bg-surface">
                   <div
                     style={{ width: `${barPct}%` }}
-                    className={`h-full rounded-full transition-colors duration-150 ease-[var(--ease-out)] ${
+                    className={`h-full transition-colors duration-150 ease-[var(--ease-out)] ${
                       idx === 0
                         ? "bg-foreground"
                         : "bg-foreground/55 group-hover:bg-foreground/85"
@@ -684,7 +727,7 @@ export function AdminCategoryBreakdownChart({
 }
 
 /**
- * Member account health & site interaction composition card.
+ * Member account health & site interaction composition view.
  */
 export function AdminMemberHealthCard({
   metrics,
@@ -696,7 +739,9 @@ export function AdminMemberHealthCard({
   const verifiedPct = formatPercent(metrics.usersVerifiedEmail, usersTotal);
   const activePct = formatPercent(activeUsers, usersTotal);
   const verifiedWidth =
-    usersTotal > 0 ? Math.min(100, (metrics.usersVerifiedEmail / usersTotal) * 100) : 0;
+    usersTotal > 0
+      ? Math.min(100, (metrics.usersVerifiedEmail / usersTotal) * 100)
+      : 0;
   const activeWidth =
     usersTotal > 0 ? Math.min(100, (activeUsers / usersTotal) * 100) : 0;
 
@@ -709,7 +754,9 @@ export function AdminMemberHealthCard({
       count: metrics.likesTotal,
       share: formatPercent(metrics.likesTotal, interactionsTotal),
       widthPct:
-        interactionsTotal > 0 ? (metrics.likesTotal / interactionsTotal) * 100 : 0,
+        interactionsTotal > 0
+          ? (metrics.likesTotal / interactionsTotal) * 100
+          : 0,
       barClass: "bg-saved",
       dotClass: "bg-saved",
     },
@@ -740,7 +787,7 @@ export function AdminMemberHealthCard({
   ];
 
   return (
-    <section className="flex h-full flex-col justify-between rounded-xl border border-border bg-surface p-5">
+    <section className="flex h-full flex-col justify-between p-5 sm:p-6">
       <div>
         <h3 className="text-sm font-medium text-foreground">
           成员质量与互动构成
@@ -761,10 +808,10 @@ export function AdminMemberHealthCard({
                 </strong>
               </span>
             </div>
-            <div className="h-1.5 w-full overflow-hidden rounded-full bg-background/80">
+            <div className="h-1.5 w-full overflow-hidden rounded-sm bg-surface">
               <div
                 style={{ width: `${verifiedWidth}%` }}
-                className="h-full rounded-full bg-foreground"
+                className="h-full bg-foreground"
               />
             </div>
           </div>
@@ -783,10 +830,10 @@ export function AdminMemberHealthCard({
                 </strong>
               </span>
             </div>
-            <div className="h-1.5 w-full overflow-hidden rounded-full bg-background/80">
+            <div className="h-1.5 w-full overflow-hidden rounded-sm bg-surface">
               <div
                 style={{ width: `${activeWidth}%` }}
-                className="h-full rounded-full bg-foreground/75"
+                className="h-full bg-foreground/75"
               />
             </div>
           </div>
@@ -803,7 +850,7 @@ export function AdminMemberHealthCard({
         </div>
 
         <div
-          className="mt-3 flex h-2.5 w-full gap-0.5 overflow-hidden rounded-full border border-border bg-background/80 p-0.5"
+          className="mt-3 flex h-2 w-full gap-0.5 overflow-hidden rounded-sm bg-surface"
           role="img"
           aria-label={`互动构成：点赞 ${metrics.likesTotal}，收藏 ${metrics.bookmarksTotal}，观看历史 ${metrics.viewHistoryTotal}`}
         >
@@ -812,29 +859,35 @@ export function AdminMemberHealthCard({
               <div
                 key={part.key}
                 style={{ width: `${part.widthPct}%` }}
-                className={`h-full rounded-full ${part.barClass}`}
+                className={`h-full ${part.barClass}`}
               />
             ) : null
           )}
         </div>
 
-        <div className="mt-3 grid grid-cols-3 gap-2">
-          {interactionParts.map((part) => (
+        <div className="mt-3 grid grid-cols-3 divide-x divide-border border-t border-border pt-3">
+          {interactionParts.map((part, idx) => (
             <div
               key={part.key}
-              className="rounded-lg border border-border/60 bg-background/40 px-2.5 py-2"
+              className={
+                idx === 0
+                  ? "pr-2.5"
+                  : idx === 1
+                    ? "px-2.5"
+                    : "pl-2.5"
+              }
             >
               <div className="flex items-center gap-1.5 text-[11px] text-muted">
                 <span
-                  className={`h-1.5 w-1.5 rounded-full ${part.dotClass}`}
+                  className={`h-1.5 w-1.5 shrink-0 rounded-full ${part.dotClass}`}
                   aria-hidden="true"
                 />
-                <span>{part.label}</span>
+                <span className="truncate">{part.label}</span>
               </div>
               <div className="mt-1 text-sm font-semibold tabular-nums text-foreground">
                 {part.count.toLocaleString()}
               </div>
-              <div className="font-mono text-[10px] tabular-nums text-subtle">
+              <div className="font-mono text-[11px] tabular-nums text-subtle">
                 {part.share}
               </div>
             </div>

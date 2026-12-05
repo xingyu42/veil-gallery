@@ -46,6 +46,38 @@ vi.mock("@/lib/admin-auth", async () => {
   };
 });
 
+vi.mock("@radix-ui/react-dialog", () => ({
+  Root: ({ open, children }: { open?: boolean; children?: ReactNode }) =>
+    open ? createElement("div", { "data-dialog-root": "open" }, children) : null,
+  Portal: ({ children }: { children?: ReactNode }) =>
+    createElement("div", { "data-dialog-portal": "true" }, children),
+  Overlay: ({ ...rest }: Record<string, unknown>) =>
+    createElement("div", { "data-dialog-overlay": "true", ...rest }),
+  Content: ({
+    children,
+    ...rest
+  }: {
+    children?: ReactNode;
+    [key: string]: unknown;
+  }) => createElement("div", { role: "dialog", ...rest }, children),
+  Title: ({
+    children,
+    ...rest
+  }: {
+    children?: ReactNode;
+    [key: string]: unknown;
+  }) => createElement("h2", rest, children),
+  Description: ({
+    children,
+    ...rest
+  }: {
+    children?: ReactNode;
+    [key: string]: unknown;
+  }) => createElement("p", rest, children),
+  Close: ({ children }: { children?: ReactNode }) =>
+    createElement("span", { "data-dialog-close": "true" }, children),
+}));
+
 vi.mock("@radix-ui/react-dropdown-menu", () => ({
   Root: ({ children }: { children?: ReactNode }) =>
     createElement("div", { "data-dropdown-root": "true" }, children),
@@ -89,6 +121,7 @@ vi.mock("@radix-ui/react-dropdown-menu", () => ({
 import AdminPage, { metadata } from "@/app/admin/page";
 import AdminConsole, {
   AdminAuditSection,
+  AdminInitialPasswordDialog,
   AdminOverviewSection,
 } from "@/components/AdminConsole";
 import { AuthContext, type AuthContextValue } from "@/components/AuthProvider";
@@ -147,7 +180,7 @@ beforeEach(() => {
 });
 
 describe("AdminPage (/admin), AdminConsole & Header stealth link", () => {
-  it("calls notFound() on /admin when Visitor or non-admin Member visits, and renders AdminConsole for admin with normalized tab", async () => {
+  it("calls notFound() on /admin when Visitor or non-admin Member visits, and renders stealth full-viewport shell for admin", async () => {
     expect(metadata.title).toBe("管理后台");
     expect(metadata.robots).toEqual({ index: false, follow: false });
 
@@ -157,22 +190,40 @@ describe("AdminPage (/admin), AdminConsole & Header stealth link", () => {
     ).rejects.toThrow("NEXT_NOT_FOUND");
     expect(resolvedMocks.notFound).toHaveBeenCalledTimes(1);
 
+    resolvedMocks.resolveServerAdmin.mockResolvedValueOnce(MEMBER_USER);
+    await expect(
+      AdminPage({ searchParams: Promise.resolve({}) })
+    ).rejects.toThrow("NEXT_NOT_FOUND");
+    expect(resolvedMocks.notFound).toHaveBeenCalledTimes(2);
+
     resolvedMocks.resolveServerAdmin.mockResolvedValueOnce(ADMIN_USER);
     const el = await AdminPage({
       searchParams: Promise.resolve({ tab: ["audit", "overview"] }),
     });
     const html = renderToStaticMarkup(el);
+    expect(html).toContain('data-admin-shell="true"');
     expect(html).toContain("管理后台");
+    expect(html).toContain("管理台");
+    expect(html).toContain("返回前台");
     expect(html).toContain('role="tablist"');
     expect(html).toContain("概览");
     expect(html).toContain("成员与风控");
     expect(html).toContain("内容与榜单");
     expect(html).toContain("操作日志");
-    expect(html).toMatch(/aria-selected="true"[^>]*>操作日志/);
+    expect(html).toMatch(
+      /aria-selected="true"[\s\S]*?<span>操作日志<\/span><\/button>/
+    );
+
+    const globalsCss = readFileSync(
+      resolve(process.cwd(), "src/app/globals.css"),
+      "utf8"
+    );
+    expect(globalsCss).toContain("body:has([data-admin-shell]) > header");
+    expect(globalsCss).toContain("body:has([data-admin-shell]) > footer");
   });
 
-  it("renders AdminConsole safely outside AuthProvider and toggles mustChangePassword banner reactively", () => {
-    // Outside AuthProvider -> falls back to initialUser
+  it("renders AdminConsole safely outside AuthProvider/ThemeProvider and manages slim mustChangePassword bar + Radix Dialog", () => {
+    // Outside AuthProvider & ThemeProvider -> falls back safely, shows slim banner, dialog closed until triggered
     const outsideHtml = renderToStaticMarkup(
       createElement(AdminConsole, {
         initialUser: ADMIN_USER,
@@ -180,13 +231,44 @@ describe("AdminPage (/admin), AdminConsole & Header stealth link", () => {
       })
     );
     expect(outsideHtml).toContain("请立即修改初始管理员密码");
-    expect(outsideHtml).toContain('name="currentPassword"');
-    expect(outsideHtml).toContain('name="newPassword"');
+    expect(outsideHtml).toContain("立即修改");
+    expect(outsideHtml).toContain("切换明暗主题");
     expect(outsideHtml).toContain("刷新数据");
     expect(outsideHtml).toContain("概览");
     expect(outsideHtml).toContain('role="tabpanel"');
+    expect(outsideHtml).not.toContain('role="dialog"');
 
-    // Inside AuthProvider after password change -> authUser.mustChangePassword=false hides banner
+    // Dialog open state renders PasswordInput fields, submit CTA, and error alert
+    const openDialogHtml = renderToStaticMarkup(
+      createElement(AdminConsole, {
+        initialUser: ADMIN_USER,
+        initialTab: "overview",
+        defaultPasswordDialogOpen: true,
+      })
+    );
+    expect(openDialogHtml).toContain('role="dialog"');
+    expect(openDialogHtml).toContain("修改初始管理员密码");
+    expect(openDialogHtml).toContain('name="currentPassword"');
+    expect(openDialogHtml).toContain('name="newPassword"');
+    expect(openDialogHtml).toContain("立即更新密码");
+
+    const standaloneDialogErrorHtml = renderToStaticMarkup(
+      createElement(AdminInitialPasswordDialog, {
+        open: true,
+        currentPassword: "",
+        newPassword: "",
+        submitting: false,
+        error: "密码长度需在 8 到 128 位之间",
+        onCurrentPasswordChange: () => {},
+        onNewPasswordChange: () => {},
+        onClose: () => {},
+        onSubmit: () => {},
+      })
+    );
+    expect(standaloneDialogErrorHtml).toContain('role="alert"');
+    expect(standaloneDialogErrorHtml).toContain("密码长度需在 8 到 128 位之间");
+
+    // Inside AuthProvider after password change -> authUser.mustChangePassword=false hides banner & dialog
     const afterChangeHtml = renderToStaticMarkup(
       createElement(
         AuthContext.Provider,
@@ -200,12 +282,14 @@ describe("AdminPage (/admin), AdminConsole & Header stealth link", () => {
         createElement(AdminConsole, {
           initialUser: ADMIN_USER,
           initialTab: "overview",
+          defaultPasswordDialogOpen: true,
           membersSlot: createElement("div", null, "CUSTOM_MEMBERS_SLOT"),
           catalogSlot: createElement("div", null, "CUSTOM_CATALOG_SLOT"),
         })
       )
     );
     expect(afterChangeHtml).not.toContain("请立即修改初始管理员密码");
+    expect(afterChangeHtml).not.toContain('role="dialog"');
 
     // Slot mounting for Ticket 02 & 03
     const membersHtml = renderToStaticMarkup(
@@ -287,7 +371,7 @@ describe("AdminPage (/admin), AdminConsole & Header stealth link", () => {
     expect(adminUpdatedHtml).not.toContain("需修改初始密码");
   });
 
-  it("renders AdminOverviewSection and AdminAuditSection with health badges, tabular metrics, sync_state, and paginated audit logs", () => {
+  it("renders flush zero-box AdminOverviewSection and AdminAuditSection with health badges, tabular metrics, sync_state, and colgroup audit logs", () => {
     const overviewHtml = renderToStaticMarkup(
       createElement(AdminOverviewSection, {
         overview: {
@@ -358,6 +442,8 @@ describe("AdminPage (/admin), AdminConsole & Header stealth link", () => {
     expect(overviewHtml).toContain("热门分类分布");
     expect(overviewHtml).toContain("XingYan");
     expect(overviewHtml).toContain("成员质量与互动构成");
+    expect(overviewHtml).toContain("<colgroup>");
+    expect(overviewHtml).not.toContain("rounded-xl");
     expect(overviewHtml).not.toContain(" · ");
 
     const auditHtml = renderToStaticMarkup(
@@ -393,16 +479,20 @@ describe("AdminPage (/admin), AdminConsole & Header stealth link", () => {
     expect(auditHtml).toContain("屏蔽图集 #447");
     expect(auditHtml).toContain("上一页");
     expect(auditHtml).toContain("下一页");
+    expect(auditHtml).toContain("<colgroup>");
+    expect(auditHtml).not.toContain("rounded-xl");
   });
 
-  it("uses manual refresh only (zero setInterval polling) and Radix Tabs in AdminConsole", () => {
+  it("uses manual refresh only (zero setInterval polling), Radix Tabs + Dialog, and zero rounded-xl card soup in AdminConsole", () => {
     const consoleSrc = readFileSync(
       resolve(process.cwd(), "src/components/AdminConsole.tsx"),
       "utf8"
     );
     expect(consoleSrc).toContain("@radix-ui/react-tabs");
+    expect(consoleSrc).toContain("@radix-ui/react-dialog");
     expect(consoleSrc).toContain("PasswordInput");
     expect(consoleSrc).toContain("AdminStatusPill");
+    expect(consoleSrc).toContain("useTheme");
     expect(consoleSrc).toContain("@/lib/admin-client");
     expect(consoleSrc).not.toMatch(/\bfunction\s+StatusPill\b/);
     expect(consoleSrc).not.toMatch(/\bfunction\s+fetchAdminJson\b/);
@@ -411,5 +501,8 @@ describe("AdminPage (/admin), AdminConsole & Header stealth link", () => {
     expect(consoleSrc).toContain("/api/admin/audit-logs");
     expect(consoleSrc).toContain("changeMePassword");
     expect(consoleSrc).not.toMatch(/\bsetInterval\b/);
+    expect(consoleSrc).not.toMatch(/\bfocus:outline-none\b/);
+    expect(consoleSrc).not.toContain("rounded-xl");
+    expect(consoleSrc).not.toContain(" · ");
   });
 });

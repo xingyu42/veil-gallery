@@ -25,7 +25,7 @@ export default async function AdminPage({ searchParams }: Props) {
   const initialTab = normalizeAdminTab(params.tab);
 
   return (
-    <div className="mx-auto max-w-[1320px] px-4 pb-16 pt-6 sm:px-6 lg:px-8">
+    <div data-admin-shell="true" className="min-h-screen bg-background">
       <AdminConsole initialUser={admin} initialTab={initialTab} />
     </div>
   );

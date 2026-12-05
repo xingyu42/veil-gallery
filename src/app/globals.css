@@ -166,6 +166,12 @@ html.light .theme-icon-light {
   color: #fff !important;
 }
 
+/* Stealth full-viewport admin shell: hide public Header & Footer only when [data-admin-shell] is mounted */
+body:has([data-admin-shell]) > header,
+body:has([data-admin-shell]) > footer {
+  display: none;
+}
+
 @media (prefers-reduced-motion: reduce) {
   html {
     scroll-behavior: auto;
