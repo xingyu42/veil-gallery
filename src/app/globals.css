@@ -177,6 +177,85 @@ body:has([data-admin-shell]) > footer {
   display: none;
 }
 
+.admin-sticky-table-wrap {
+  --admin-table-base: var(--background);
+  --admin-table-head-bg: color-mix(
+    in srgb,
+    var(--surface) 35%,
+    var(--admin-table-base)
+  );
+  --admin-table-row-hover-bg: color-mix(
+    in srgb,
+    var(--surface) 60%,
+    var(--admin-table-base)
+  );
+}
+
+.admin-sticky-table-wrap[data-surface="surface"] {
+  --admin-table-base: var(--surface);
+  --admin-table-head-bg: color-mix(
+    in srgb,
+    var(--surface-hover) 45%,
+    var(--surface)
+  );
+  --admin-table-row-hover-bg: color-mix(
+    in srgb,
+    var(--surface-hover) 60%,
+    var(--surface)
+  );
+}
+
+.admin-sticky-head-row {
+  --admin-row-bg: var(--admin-table-head-bg);
+}
+
+.admin-sticky-head-row > th {
+  background-color: var(--admin-row-bg);
+}
+
+.admin-sticky-row {
+  --admin-row-bg: var(--admin-table-base);
+}
+
+.admin-sticky-row > td {
+  background-color: var(--admin-row-bg);
+  transition: background-color 150ms var(--ease-out);
+}
+
+.admin-sticky-row:hover {
+  --admin-row-bg: var(--admin-table-row-hover-bg);
+}
+
+.admin-sticky-action-cell {
+  position: sticky;
+  right: 0;
+  z-index: 10;
+  background-color: var(--admin-row-bg, var(--background));
+  transition: background-color 150ms var(--ease-out);
+}
+
+.admin-sticky-action-cell::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: -28px;
+  width: 28px;
+  pointer-events: none;
+  opacity: 0;
+  background: linear-gradient(
+    to right,
+    transparent,
+    var(--admin-row-bg, var(--background))
+  );
+  transition: opacity 150ms var(--ease-out);
+}
+
+.admin-sticky-table-wrap[data-scroll-right="true"]
+  .admin-sticky-action-cell::before {
+  opacity: 1;
+}
+
 @keyframes veil-dropdown-in {
   from {
     opacity: 0;
@@ -301,5 +380,10 @@ body:has([data-admin-shell]) > footer {
   .veil-dialog-overlay[data-state="closed"],
   .veil-dialog-content[data-state="closed"] {
     animation: veil-fade-out 100ms ease both;
+  }
+  .admin-sticky-row > td,
+  .admin-sticky-action-cell,
+  .admin-sticky-action-cell::before {
+    transition: none;
   }
 }

@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { createElement, type ReactNode } from "react";
+import { createElement, isValidElement, type ReactElement, type ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { AuthUser } from "@/lib/account-types";
@@ -126,6 +126,8 @@ import AdminConsole, {
   AdminAuditSection,
   AdminInitialPasswordDialog,
   AdminOverviewSection,
+  type AdminDrillDownTarget,
+  buildAdminTabUrl,
 } from "@/components/AdminConsole";
 import { AuthContext, type AuthContextValue } from "@/components/AuthProvider";
 import Header from "@/components/Header";
@@ -496,5 +498,183 @@ describe("AdminPage (/admin), AdminConsole & Header stealth link", () => {
       "utf8"
     );
     expect(headerSrc).toContain("saveAdminReturnPath");
+  });
+
+  it("renders drillable Overview KPI entries as native non-nested buttons and invokes onDrillDown with target tab and filter", () => {
+    const drillCalls: AdminDrillDownTarget[] = [];
+    const sampleOverview = {
+      checkedAt: "2026-12-06T02:30:00.000Z",
+      services: {
+        db: { ok: true, configured: true, latencyMs: 12 },
+        redis: { ok: true, configured: true, latencyMs: 8 },
+        emailEnabled: true,
+        registrationPaused: false,
+      },
+      metrics: {
+        usersTotal: 120,
+        usersToday: 5,
+        usersDisabled: 2,
+        usersVerifiedEmail: 40,
+        activeSessions: 18,
+        bookmarksTotal: 350,
+        likesTotal: 210,
+        viewHistoryTotal: 890,
+        galleriesDisplayable: 1200,
+        galleriesEnriched: 950,
+        galleriesHidden: 3,
+        tagsTotal: 500,
+      },
+      syncStates: [],
+      charts: {
+        activitySeries: [],
+        topCategories: [],
+        catalogBreakdown: {
+          displayableEnriched: 950,
+          displayableUnenriched: 250,
+          hidden: 3,
+        },
+      },
+    };
+
+    const tree = AdminOverviewSection({
+      overview: sampleOverview,
+      loading: false,
+      error: null,
+      onRetry: () => {},
+      onDrillDown: (target) => drillCalls.push(target),
+    });
+
+    const buttons: Array<{ text: string; onClick?: () => void; type?: string }> = [];
+    let hasNestedButton = false;
+
+    const collectText = (node: ReactNode): string => {
+      if (node === null || node === undefined || typeof node === "boolean") {
+        return "";
+      }
+      if (typeof node === "string" || typeof node === "number") {
+        return String(node);
+      }
+      if (Array.isArray(node)) {
+        return node.map(collectText).join("");
+      }
+      if (isValidElement(node)) {
+        const props = node.props as { children?: ReactNode };
+        return collectText(props.children);
+      }
+      return "";
+    };
+
+    const walk = (node: ReactNode, insideButton: boolean) => {
+      if (node === null || node === undefined || typeof node === "boolean") {
+        return;
+      }
+      if (Array.isArray(node)) {
+        for (const child of node) walk(child, insideButton);
+        return;
+      }
+      if (!isValidElement(node)) return;
+      const el = node as ReactElement<{
+        children?: ReactNode;
+        onClick?: () => void;
+        type?: string;
+      }>;
+      const isButton = el.type === "button";
+      if (isButton) {
+        if (insideButton) hasNestedButton = true;
+        buttons.push({
+          text: collectText(el.props.children),
+          onClick: el.props.onClick,
+          type: el.props.type,
+        });
+      }
+      walk(el.props.children, insideButton || isButton);
+    };
+
+    walk(tree, false);
+
+    expect(hasNestedButton).toBe(false);
+
+    const findButton = (keyword: string) =>
+      buttons.find((b) => b.text.includes(keyword));
+
+    const membersTotalBtn = findButton("成员总数");
+    const verifiedBtn = findButton("已验邮箱");
+    const disabledBtn = findButton("已停用");
+    const displayableBtn = findButton("可展示图集");
+    const unenrichedBtn = findButton("待富化");
+    const hiddenBtn = findButton("已屏蔽");
+
+    expect(membersTotalBtn?.type).toBe("button");
+    expect(verifiedBtn?.type).toBe("button");
+    expect(disabledBtn?.type).toBe("button");
+    expect(displayableBtn?.type).toBe("button");
+    expect(unenrichedBtn?.type).toBe("button");
+    expect(hiddenBtn?.type).toBe("button");
+
+    // Non-drillable KPI metrics stay plain display cards (not buttons)
+    expect(findButton("收藏总数")).toBeUndefined();
+    expect(findButton("有效会话")).toBeUndefined();
+
+    membersTotalBtn?.onClick?.();
+    verifiedBtn?.onClick?.();
+    disabledBtn?.onClick?.();
+    displayableBtn?.onClick?.();
+    unenrichedBtn?.onClick?.();
+    hiddenBtn?.onClick?.();
+
+    expect(drillCalls).toEqual([
+      { tab: "members", filter: "all" },
+      { tab: "members", filter: "verified" },
+      { tab: "members", filter: "disabled" },
+      { tab: "catalog", filter: "all" },
+      { tab: "catalog", filter: "unenriched" },
+      { tab: "catalog", filter: "hidden" },
+    ]);
+  });
+
+  it("builds clean /admin URLs with optional filter params and hydrates initial tab/filter from AdminPage searchParams", async () => {
+    expect(buildAdminTabUrl("overview")).toBe("/admin");
+    expect(buildAdminTabUrl("audit")).toBe("/admin?tab=audit");
+    expect(buildAdminTabUrl("members", "all")).toBe("/admin?tab=members");
+    expect(buildAdminTabUrl("members", "disabled")).toBe(
+      "/admin?tab=members&filter=disabled"
+    );
+    expect(buildAdminTabUrl("catalog", "all")).toBe("/admin?tab=catalog");
+    expect(buildAdminTabUrl("catalog", "hidden")).toBe(
+      "/admin?tab=catalog&filter=hidden"
+    );
+    expect(buildAdminTabUrl("catalog", "unenriched")).toBe(
+      "/admin?tab=catalog&filter=unenriched"
+    );
+
+    resolvedMocks.resolveServerAdmin.mockResolvedValueOnce({
+      ...ADMIN_USER,
+      mustChangePassword: false,
+    });
+    const membersFilteredEl = await AdminPage({
+      searchParams: Promise.resolve({ tab: "members", filter: "disabled" }),
+    });
+    const membersFilteredHtml = renderToStaticMarkup(membersFilteredEl);
+    expect(membersFilteredHtml).toMatch(
+      /<button[^>]*aria-pressed="true"[^>]*>已停用<\/button>/
+    );
+    expect(membersFilteredHtml).toMatch(
+      /<button[^>]*aria-pressed="false"[^>]*>全部<\/button>/
+    );
+
+    resolvedMocks.resolveServerAdmin.mockResolvedValueOnce({
+      ...ADMIN_USER,
+      mustChangePassword: false,
+    });
+    const catalogFilteredEl = await AdminPage({
+      searchParams: Promise.resolve({ tab: "catalog", filter: "hidden" }),
+    });
+    const catalogFilteredHtml = renderToStaticMarkup(catalogFilteredEl);
+    expect(catalogFilteredHtml).toMatch(
+      /<button[^>]*aria-pressed="true"[^>]*>已屏蔽<\/button>/
+    );
+    expect(catalogFilteredHtml).toMatch(
+      /<button[^>]*aria-pressed="false"[^>]*>全部<\/button>/
+    );
   });
 });

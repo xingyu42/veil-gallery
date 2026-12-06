@@ -123,6 +123,7 @@ describe("Account & Personal Library architectural boundaries", () => {
       "src/components/AdminCatalogTab.tsx",
       "src/components/AdminOverviewCharts.tsx",
       "src/components/AdminStatusPill.tsx",
+      "src/components/AdminStickyTableWrap.tsx",
       "src/lib/account-types.ts",
       "src/lib/admin-client.ts",
       "src/lib/me-client.ts",

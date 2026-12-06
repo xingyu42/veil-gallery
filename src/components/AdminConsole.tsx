@@ -5,6 +5,7 @@ import {
   Activity,
   AlertTriangle,
   CheckCircle2,
+  ChevronRight,
   Database,
   FileText,
   Layers,
@@ -31,10 +32,14 @@ import {
 import {
   ADMIN_TABS,
   type AdminAuditLogsResponse,
+  type AdminGalleryFilter,
   type AdminOverviewResponse,
   type AdminTab,
+  type AdminUserFilter,
   type AuthUser,
+  normalizeAdminGalleryFilter,
   normalizeAdminTab,
+  normalizeAdminUserFilter,
   validatePassword,
 } from "@/lib/account-types";
 import {
@@ -60,6 +65,31 @@ import { useTheme } from "./ThemeProvider";
 export interface AdminConsoleProps {
   initialUser: AuthUser;
   initialTab?: AdminTab;
+  initialUserFilter?: AdminUserFilter;
+  initialGalleryFilter?: AdminGalleryFilter;
+}
+
+export type AdminDrillDownTarget =
+  | { tab: "members"; filter: AdminUserFilter }
+  | { tab: "catalog"; filter: AdminGalleryFilter };
+
+/**
+ * Build a clean `/admin` URL for a given tab and optional non-default list filter.
+ */
+export function buildAdminTabUrl(
+  tab: AdminTab,
+  filter?: AdminUserFilter | AdminGalleryFilter
+): string {
+  if (tab === "overview") return "/admin";
+  const params = new URLSearchParams({ tab });
+  if (
+    (tab === "members" || tab === "catalog") &&
+    filter &&
+    filter !== "all"
+  ) {
+    params.set("filter", filter);
+  }
+  return `/admin?${params.toString()}`;
 }
 
 const AUDIT_PAGE_SIZE = 24;
@@ -219,12 +249,22 @@ export function AdminOverviewSection({
   loading,
   error,
   onRetry,
+  onDrillDown,
 }: {
   overview: AdminOverviewResponse | null;
   loading: boolean;
   error: string | null;
   onRetry: () => void;
+  onDrillDown?: (target: AdminDrillDownTarget) => void;
 }) {
+  const unenrichedCount = overview
+    ? (overview.charts?.catalogBreakdown?.displayableUnenriched ??
+      Math.max(
+        0,
+        overview.metrics.galleriesDisplayable -
+          overview.metrics.galleriesEnriched
+      ))
+    : 0;
   return (
     <div>
       {error && (
@@ -414,59 +454,127 @@ export function AdminOverviewSection({
             aria-label="核心站点指标"
             className="grid grid-cols-2 border-b border-border lg:grid-cols-4 lg:divide-x lg:divide-border"
           >
-            <div className="border-b border-border p-4 sm:px-6 sm:py-5 lg:border-b-0">
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-xs text-muted">成员总数</span>
-                {overview.metrics.usersToday > 0 && (
-                  <span className="rounded-md border border-border bg-surface px-1.5 py-0.5 font-mono text-[11px] font-medium tabular-nums text-foreground">
-                    今日 +{overview.metrics.usersToday.toLocaleString()}
+            <div className="flex flex-col justify-between border-b border-border lg:border-b-0">
+              <button
+                type="button"
+                onClick={() => onDrillDown?.({ tab: "members", filter: "all" })}
+                className="group block w-full flex-1 p-4 pb-2.5 text-left transition-colors duration-150 ease-[var(--ease-out)] hover:bg-surface/40 focus-visible:-outline-offset-2 sm:px-6 sm:pt-5 sm:pb-2.5"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs text-muted transition-colors duration-150 ease-[var(--ease-out)] group-hover:text-foreground">
+                    成员总数
                   </span>
-                )}
-              </div>
-              <div className="mt-2 text-2xl font-semibold tracking-tight tabular-nums text-foreground sm:text-3xl">
-                {overview.metrics.usersTotal.toLocaleString()}
-              </div>
-              <div className="mt-2.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] tabular-nums text-subtle">
-                <span>
-                  已验邮箱{" "}
+                  <span className="flex items-center gap-1.5">
+                    {overview.metrics.usersToday > 0 && (
+                      <span className="rounded-md border border-border bg-surface px-1.5 py-0.5 font-mono text-[11px] font-medium tabular-nums text-foreground">
+                        今日 +{overview.metrics.usersToday.toLocaleString()}
+                      </span>
+                    )}
+                    <ChevronRight
+                      className="h-3.5 w-3.5 text-subtle opacity-60 transition-transform duration-150 ease-[var(--ease-out)] group-hover:translate-x-0.5 group-hover:text-foreground group-hover:opacity-100"
+                      strokeWidth={1.75}
+                      aria-hidden="true"
+                    />
+                  </span>
+                </div>
+                <div className="mt-2 text-2xl font-semibold tracking-tight tabular-nums text-foreground sm:text-3xl">
+                  {overview.metrics.usersTotal.toLocaleString()}
+                </div>
+                <span className="sr-only">，查看全部成员</span>
+              </button>
+              <div className="flex flex-wrap items-center gap-x-2 gap-y-1 px-4 pb-4 pt-1 text-[11px] tabular-nums text-subtle sm:px-6 sm:pb-5">
+                <button
+                  type="button"
+                  onClick={() =>
+                    onDrillDown?.({ tab: "members", filter: "verified" })
+                  }
+                  className="-mx-1.5 inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-left transition-colors duration-150 ease-[var(--ease-out)] hover:bg-surface hover:text-foreground focus-visible:-outline-offset-2"
+                >
+                  <span>已验邮箱</span>
                   <strong className="font-medium text-muted">
                     {overview.metrics.usersVerifiedEmail.toLocaleString()}
                   </strong>
-                </span>
-                <span>
-                  已停用{" "}
+                  <span className="sr-only">，筛选已绑邮箱成员</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    onDrillDown?.({ tab: "members", filter: "disabled" })
+                  }
+                  className="-mx-1.5 inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-left transition-colors duration-150 ease-[var(--ease-out)] hover:bg-surface hover:text-foreground focus-visible:-outline-offset-2"
+                >
+                  <span>已停用</span>
                   <strong className="font-medium text-muted">
                     {overview.metrics.usersDisabled.toLocaleString()}
                   </strong>
-                </span>
+                  <span className="sr-only">，筛选已停用成员</span>
+                </button>
               </div>
             </div>
 
-            <div className="border-b border-l border-border p-4 sm:px-6 sm:py-5 lg:border-b-0 lg:border-l-0">
-              <div className="text-xs text-muted">可展示图集</div>
-              <div className="mt-2 text-2xl font-semibold tracking-tight tabular-nums text-foreground sm:text-3xl">
-                {overview.metrics.galleriesDisplayable.toLocaleString()}
-              </div>
-              <div className="mt-2.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] tabular-nums text-subtle">
-                <span>
-                  已富化{" "}
+            <div className="flex flex-col justify-between border-b border-l border-border lg:border-b-0 lg:border-l-0">
+              <button
+                type="button"
+                onClick={() => onDrillDown?.({ tab: "catalog", filter: "all" })}
+                className="group block w-full flex-1 p-4 pb-2.5 text-left transition-colors duration-150 ease-[var(--ease-out)] hover:bg-surface/40 focus-visible:-outline-offset-2 sm:px-6 sm:pt-5 sm:pb-2.5"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs text-muted transition-colors duration-150 ease-[var(--ease-out)] group-hover:text-foreground">
+                    可展示图集
+                  </span>
+                  <ChevronRight
+                    className="h-3.5 w-3.5 text-subtle opacity-60 transition-transform duration-150 ease-[var(--ease-out)] group-hover:translate-x-0.5 group-hover:text-foreground group-hover:opacity-100"
+                    strokeWidth={1.75}
+                    aria-hidden="true"
+                  />
+                </div>
+                <div className="mt-2 text-2xl font-semibold tracking-tight tabular-nums text-foreground sm:text-3xl">
+                  {overview.metrics.galleriesDisplayable.toLocaleString()}
+                </div>
+                <span className="sr-only">，查看图集管理</span>
+              </button>
+              <div className="flex flex-wrap items-center gap-x-2 gap-y-1 px-4 pb-4 pt-1 text-[11px] tabular-nums text-subtle sm:px-6 sm:pb-5">
+                <span className="inline-flex items-center gap-1 py-0.5">
+                  <span>已富化</span>
                   <strong className="font-medium text-muted">
                     {overview.metrics.galleriesEnriched.toLocaleString()}
                   </strong>
                 </span>
-                <span>
-                  已屏蔽{" "}
+                <button
+                  type="button"
+                  onClick={() =>
+                    onDrillDown?.({ tab: "catalog", filter: "unenriched" })
+                  }
+                  className="-mx-1.5 inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-left transition-colors duration-150 ease-[var(--ease-out)] hover:bg-surface hover:text-foreground focus-visible:-outline-offset-2"
+                >
+                  <span>待富化</span>
+                  <strong className="font-medium text-muted">
+                    {unenrichedCount.toLocaleString()}
+                  </strong>
+                  <span className="sr-only">，筛选未富化图集</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    onDrillDown?.({ tab: "catalog", filter: "hidden" })
+                  }
+                  className="-mx-1.5 inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-left transition-colors duration-150 ease-[var(--ease-out)] hover:bg-surface hover:text-foreground focus-visible:-outline-offset-2"
+                >
+                  <span>已屏蔽</span>
                   <strong className="font-medium text-muted">
                     {overview.metrics.galleriesHidden.toLocaleString()}
                   </strong>
-                </span>
+                  <span className="sr-only">，筛选已屏蔽图集</span>
+                </button>
               </div>
             </div>
 
-            <div className="p-4 sm:px-6 sm:py-5">
-              <div className="text-xs text-muted">收藏总数</div>
-              <div className="mt-2 text-2xl font-semibold tracking-tight tabular-nums text-foreground sm:text-3xl">
-                {overview.metrics.bookmarksTotal.toLocaleString()}
+            <div className="flex flex-col justify-between p-4 sm:px-6 sm:py-5">
+              <div>
+                <div className="text-xs text-muted">收藏总数</div>
+                <div className="mt-2 text-2xl font-semibold tracking-tight tabular-nums text-foreground sm:text-3xl">
+                  {overview.metrics.bookmarksTotal.toLocaleString()}
+                </div>
               </div>
               <div className="mt-2.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] tabular-nums text-subtle">
                 <span>
@@ -484,10 +592,12 @@ export function AdminOverviewSection({
               </div>
             </div>
 
-            <div className="border-l border-border p-4 sm:px-6 sm:py-5 lg:border-l-0">
-              <div className="text-xs text-muted">有效会话</div>
-              <div className="mt-2 text-2xl font-semibold tracking-tight tabular-nums text-foreground sm:text-3xl">
-                {overview.metrics.activeSessions.toLocaleString()}
+            <div className="flex flex-col justify-between border-l border-border p-4 sm:px-6 sm:py-5 lg:border-l-0">
+              <div>
+                <div className="text-xs text-muted">有效会话</div>
+                <div className="mt-2 text-2xl font-semibold tracking-tight tabular-nums text-foreground sm:text-3xl">
+                  {overview.metrics.activeSessions.toLocaleString()}
+                </div>
               </div>
               <div className="mt-2.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] tabular-nums text-subtle">
                 <span>
@@ -516,6 +626,11 @@ export function AdminOverviewSection({
               <AdminCatalogCoverageCard
                 metrics={overview.metrics}
                 breakdown={overview.charts?.catalogBreakdown}
+                onSelectGalleryFilter={
+                  onDrillDown
+                    ? (filter) => onDrillDown({ tab: "catalog", filter })
+                    : undefined
+                }
               />
             </div>
           </div>
@@ -768,12 +883,18 @@ export function AdminAuditSection({
 export default function AdminConsole({
   initialUser,
   initialTab = "overview",
+  initialUserFilter = "all",
+  initialGalleryFilter = "all",
 }: AdminConsoleProps) {
   const { user: authUser, refreshSession } = useAuth();
   const { toggle: toggleTheme } = useTheme();
   const activeUser = authUser ?? initialUser;
 
   const [activeTab, setActiveTab] = useState<AdminTab>(initialTab);
+  const [membersFilter, setMembersFilter] =
+    useState<AdminUserFilter>(initialUserFilter);
+  const [catalogFilter, setCatalogFilter] =
+    useState<AdminGalleryFilter>(initialGalleryFilter);
 
   const [pwDialogOpen, setPwDialogOpen] = useState(false);
   const [currentPassword, setCurrentPassword] = useState("");
@@ -807,11 +928,26 @@ export default function AdminConsole({
   }, [initialTab]);
 
   useEffect(() => {
+    setMembersFilter(initialUserFilter);
+  }, [initialUserFilter]);
+
+  useEffect(() => {
+    setCatalogFilter(initialGalleryFilter);
+  }, [initialGalleryFilter]);
+
+  useEffect(() => {
     if (typeof window === "undefined") return;
     const onPopState = () => {
       if (window.location.pathname !== "/admin") return;
-      const tabParam = new URLSearchParams(window.location.search).get("tab");
-      setActiveTab(normalizeAdminTab(tabParam));
+      const params = new URLSearchParams(window.location.search);
+      const nextTab = normalizeAdminTab(params.get("tab"));
+      const filterParam = params.get("filter");
+      setActiveTab(nextTab);
+      if (nextTab === "members") {
+        setMembersFilter(normalizeAdminUserFilter(filterParam));
+      } else if (nextTab === "catalog") {
+        setCatalogFilter(normalizeAdminGalleryFilter(filterParam));
+      }
     };
     window.addEventListener("popstate", onPopState);
     return () => window.removeEventListener("popstate", onPopState);
@@ -877,17 +1013,74 @@ export default function AdminConsole({
     };
   }, []);
 
-  const handleTabChange = useCallback((value: string) => {
-    const nextTab = normalizeAdminTab(value);
-    if (typeof window !== "undefined" && window.location.pathname === "/admin") {
-      const target =
-        nextTab === "overview" ? "/admin" : `/admin?tab=${nextTab}`;
-      if (window.location.pathname + window.location.search !== target) {
-        window.history.pushState(null, "", target);
+  const syncAdminUrl = useCallback(
+    (
+      nextTab: AdminTab,
+      mode: "push" | "replace",
+      filter?: AdminUserFilter | AdminGalleryFilter
+    ) => {
+      if (
+        typeof window === "undefined" ||
+        window.location.pathname !== "/admin"
+      ) {
+        return;
       }
-    }
-    setActiveTab(nextTab);
-  }, []);
+      const target = buildAdminTabUrl(nextTab, filter);
+      if (window.location.pathname + window.location.search !== target) {
+        if (mode === "push") {
+          window.history.pushState(null, "", target);
+        } else {
+          window.history.replaceState(null, "", target);
+        }
+      }
+    },
+    []
+  );
+
+  const handleTabChange = useCallback(
+    (value: string) => {
+      const nextTab = normalizeAdminTab(value);
+      if (nextTab === "members") {
+        setMembersFilter("all");
+      } else if (nextTab === "catalog") {
+        setCatalogFilter("all");
+      }
+      syncAdminUrl(nextTab, "push");
+      setActiveTab(nextTab);
+    },
+    [syncAdminUrl]
+  );
+
+  const handleDrillDown = useCallback(
+    (target: AdminDrillDownTarget) => {
+      if (target.tab === "members") {
+        setMembersFilter(target.filter);
+        syncAdminUrl("members", "push", target.filter);
+        setActiveTab("members");
+      } else {
+        setCatalogFilter(target.filter);
+        syncAdminUrl("catalog", "push", target.filter);
+        setActiveTab("catalog");
+      }
+    },
+    [syncAdminUrl]
+  );
+
+  const handleMembersFilterChange = useCallback(
+    (nextFilter: AdminUserFilter) => {
+      setMembersFilter(nextFilter);
+      syncAdminUrl("members", "replace", nextFilter);
+    },
+    [syncAdminUrl]
+  );
+
+  const handleCatalogFilterChange = useCallback(
+    (nextFilter: AdminGalleryFilter) => {
+      setCatalogFilter(nextFilter);
+      syncAdminUrl("catalog", "replace", nextFilter);
+    },
+    [syncAdminUrl]
+  );
 
   const handleManualRefresh = useCallback(() => {
     if (activeTab === "audit") {
@@ -1232,6 +1425,7 @@ export default function AdminConsole({
               loading={overviewLoading}
               error={overviewError}
               onRetry={() => void loadOverview()}
+              onDrillDown={handleDrillDown}
             />
           )}
         </Tabs.Content>
@@ -1241,13 +1435,19 @@ export default function AdminConsole({
             <AdminMembersTab
               currentAdminId={activeUser.id}
               refreshSignal={membersRefreshKey}
+              initialFilter={membersFilter}
+              onFilterChange={handleMembersFilterChange}
             />
           )}
         </Tabs.Content>
 
         <Tabs.Content value="catalog" className="outline-none">
           {activeTab === "catalog" && (
-            <AdminCatalogTab refreshSignal={catalogRefreshKey} />
+            <AdminCatalogTab
+              refreshSignal={catalogRefreshKey}
+              initialFilter={catalogFilter}
+              onFilterChange={handleCatalogFilterChange}
+            />
           )}
         </Tabs.Content>
 

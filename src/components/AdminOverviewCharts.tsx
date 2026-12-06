@@ -1,10 +1,12 @@
 "use client";
 
+import { ChevronRight } from "lucide-react";
 import { useId, useState } from "react";
 import type {
   AdminActivityPoint,
   AdminCatalogBreakdown,
   AdminCategoryShare,
+  AdminGalleryFilter,
   AdminOverviewResponse,
 } from "@/lib/account-types";
 
@@ -530,9 +532,11 @@ export function AdminActivityTrendChart({
 export function AdminCatalogCoverageCard({
   metrics,
   breakdown,
+  onSelectGalleryFilter,
 }: {
   metrics: AdminOverviewResponse["metrics"];
   breakdown?: AdminCatalogBreakdown;
+  onSelectGalleryFilter?: (filter: AdminGalleryFilter) => void;
 }) {
   const enriched =
     breakdown?.displayableEnriched ??
@@ -544,7 +548,16 @@ export function AdminCatalogCoverageCard({
   const totalCatalog = enriched + unenriched + hidden;
   const enrichmentPct = formatPercent(enriched, metrics.galleriesDisplayable);
 
-  const segments = [
+  const segments: ReadonlyArray<{
+    key: "enriched" | "unenriched" | "hidden";
+    label: string;
+    count: number;
+    share: string;
+    widthPct: number;
+    barClass: string;
+    dotClass: string;
+    drillFilter?: AdminGalleryFilter;
+  }> = [
     {
       key: "enriched",
       label: "已富化可展示",
@@ -562,6 +575,7 @@ export function AdminCatalogCoverageCard({
       widthPct: totalCatalog > 0 ? (unenriched / totalCatalog) * 100 : 0,
       barClass: "bg-status-warning/80",
       dotClass: "bg-status-warning",
+      drillFilter: "unenriched",
     },
     {
       key: "hidden",
@@ -571,6 +585,7 @@ export function AdminCatalogCoverageCard({
       widthPct: totalCatalog > 0 ? (hidden / totalCatalog) * 100 : 0,
       barClass: "bg-status-danger/80",
       dotClass: "bg-status-danger",
+      drillFilter: "hidden",
     },
   ];
 
@@ -610,28 +625,58 @@ export function AdminCatalogCoverageCard({
         </div>
 
         <div className="mt-4 divide-y divide-border/60">
-          {segments.map((seg) => (
-            <div
-              key={seg.key}
-              className="flex items-center justify-between gap-3 py-2 text-xs"
-            >
-              <span className="flex items-center gap-2 text-muted">
-                <span
-                  className={`h-2 w-2 rounded-full ${seg.dotClass}`}
-                  aria-hidden="true"
-                />
-                <span>{seg.label}</span>
-              </span>
-              <span className="flex items-center gap-3 tabular-nums">
-                <strong className="font-medium text-foreground">
-                  {seg.count.toLocaleString()}
-                </strong>
-                <span className="w-11 text-right font-mono text-[11px] text-subtle">
-                  {seg.share}
+          {segments.map((seg) => {
+            const inner = (
+              <>
+                <span className="flex items-center gap-2 text-muted transition-colors duration-150 ease-[var(--ease-out)] group-hover:text-foreground">
+                  <span
+                    className={`h-2 w-2 rounded-full ${seg.dotClass}`}
+                    aria-hidden="true"
+                  />
+                  <span>{seg.label}</span>
                 </span>
-              </span>
-            </div>
-          ))}
+                <span className="flex items-center gap-2 tabular-nums">
+                  <strong className="font-medium text-foreground">
+                    {seg.count.toLocaleString()}
+                  </strong>
+                  <span className="w-11 text-right font-mono text-[11px] text-subtle">
+                    {seg.share}
+                  </span>
+                  {onSelectGalleryFilter && seg.drillFilter && (
+                    <ChevronRight
+                      className="h-3.5 w-3.5 text-subtle opacity-60 transition-transform duration-150 ease-[var(--ease-out)] group-hover:translate-x-0.5 group-hover:text-foreground group-hover:opacity-100"
+                      strokeWidth={1.75}
+                      aria-hidden="true"
+                    />
+                  )}
+                </span>
+              </>
+            );
+
+            if (onSelectGalleryFilter && seg.drillFilter) {
+              const targetFilter = seg.drillFilter;
+              return (
+                <div key={seg.key}>
+                  <button
+                    type="button"
+                    onClick={() => onSelectGalleryFilter(targetFilter)}
+                    className="group -mx-2 flex w-[calc(100%+16px)] items-center justify-between gap-3 rounded px-2 py-2 text-left text-xs transition-colors duration-150 ease-[var(--ease-out)] hover:bg-surface/60 focus-visible:-outline-offset-2"
+                  >
+                    {inner}
+                  </button>
+                </div>
+              );
+            }
+
+            return (
+              <div
+                key={seg.key}
+                className="flex items-center justify-between gap-3 py-2 text-xs"
+              >
+                {inner}
+              </div>
+            );
+          })}
         </div>
       </div>
 

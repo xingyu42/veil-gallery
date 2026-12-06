@@ -178,6 +178,12 @@ describe("AdminCatalogTab", () => {
     expect(html).toContain("共 30 条");
     expect(html).toContain("已刷新图集 #447 元数据");
     expect(html).toContain("grid-cols-[1fr_72px]");
+    expect(html).toContain("min-w-[860px]");
+    expect(html).toContain("admin-sticky-table-wrap");
+    expect(html).toContain("admin-sticky-head-row");
+    expect(html).toContain("admin-sticky-row");
+    expect(html).toContain("sticky right-0");
+    expect(html).toContain("admin-sticky-action-cell");
   });
 
   it("renders AdminPopularSection rows with rank, colgroup alignment, score, likeCount, and segmented actions", () => {
@@ -235,6 +241,28 @@ describe("AdminCatalogTab", () => {
     expect(html).toContain("校准赞数");
     expect(html).toContain("tabular-nums");
     expect(html).toContain("grid-cols-2");
+    expect(html).toContain("admin-sticky-table-wrap");
+    expect(html).toContain("sticky right-0");
+    expect(html).toContain("admin-sticky-action-cell");
+  });
+
+  it("applies initialFilter immediately when drilled down from Overview KPI", () => {
+    const hiddenHtml = renderToStaticMarkup(
+      createElement(AdminCatalogTab, { initialFilter: "hidden" })
+    );
+    expect(hiddenHtml).toMatch(
+      /<button[^>]*aria-pressed="true"[^>]*>已屏蔽<\/button>/
+    );
+    expect(hiddenHtml).toMatch(
+      /<button[^>]*aria-pressed="false"[^>]*>全部<\/button>/
+    );
+
+    const unenrichedHtml = renderToStaticMarkup(
+      createElement(AdminCatalogTab, { initialFilter: "unenriched" })
+    );
+    expect(unenrichedHtml).toMatch(
+      /<button[^>]*aria-pressed="true"[^>]*>未富化<\/button>/
+    );
   });
 
   it("renders Radix dialogs for hiding a gallery with optional reason and removing from popular boards", () => {

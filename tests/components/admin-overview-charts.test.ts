@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import * as React from "react";
-import { createElement } from "react";
+import { createElement, isValidElement, type ReactElement, type ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import {
@@ -123,5 +123,40 @@ describe("AdminOverviewCharts", () => {
     expect(src).not.toMatch(/\bfocus:outline-none\b/);
     expect(src).not.toContain("rounded-xl");
     expect(src).not.toContain(" · ");
+  });
+
+  it("renders native drill-down buttons for unenriched and hidden segments and forwards selected filters", () => {
+    const selected: string[] = [];
+    const props = {
+      metrics: SAMPLE_METRICS,
+      breakdown: {
+        displayableEnriched: 960,
+        displayableUnenriched: 240,
+        hidden: 6,
+      },
+      onSelectGalleryFilter: (filter: string) => {
+        selected.push(filter);
+      },
+    };
+    const html = renderToStaticMarkup(createElement(AdminCatalogCoverageCard, props));
+    expect(html).toMatch(/<button[^>]*type="button"[^>]*>[\s\S]*?待富化可展示[\s\S]*?<\/button>/);
+    expect(html).toMatch(/<button[^>]*type="button"[^>]*>[\s\S]*?已屏蔽图集[\s\S]*?<\/button>/);
+
+    const tree = AdminCatalogCoverageCard(props);
+    const clickButtons = (node: ReactNode) => {
+      if (node === null || node === undefined || typeof node === "boolean") return;
+      if (Array.isArray(node)) {
+        for (const child of node) clickButtons(child);
+        return;
+      }
+      if (!isValidElement(node)) return;
+      const el = node as ReactElement<{ children?: ReactNode; onClick?: () => void }>;
+      if (el.type === "button") {
+        el.props.onClick?.();
+      }
+      clickButtons(el.props.children);
+    };
+    clickButtons(tree);
+    expect(selected).toEqual(["unenriched", "hidden"]);
   });
 });
