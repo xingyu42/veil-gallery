@@ -67,6 +67,7 @@ describe("Account & Personal Library architectural boundaries", () => {
       resolve(ROOT, "src/lib/account-types.ts"),
       resolve(ROOT, "src/lib/admin-client.ts"),
       resolve(ROOT, "src/lib/cover-ratio.ts"),
+      resolve(ROOT, "src/lib/gallery-reading-mode.ts"),
       resolve(ROOT, "src/lib/interactions-client.ts"),
       resolve(ROOT, "src/lib/me-client.ts"),
       resolve(ROOT, "src/lib/use-me-collection.ts"),
@@ -118,6 +119,7 @@ describe("Account & Personal Library architectural boundaries", () => {
       "src/components/GalleryCard.tsx",
       "src/components/HomeFeed.tsx",
       "src/components/GalleryEngagementBar.tsx",
+      "src/components/GalleryImages.tsx",
       "src/components/GalleryViewTracker.tsx",
       "src/components/RelatedGalleries.tsx",
       "src/components/AdminMembersTab.tsx",
@@ -126,6 +128,7 @@ describe("Account & Personal Library architectural boundaries", () => {
       "src/components/AdminStatusPill.tsx",
       "src/lib/account-types.ts",
       "src/lib/admin-client.ts",
+      "src/lib/gallery-reading-mode.ts",
       "src/lib/me-client.ts",
     ];
 
