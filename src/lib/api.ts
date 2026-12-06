@@ -23,29 +23,61 @@ import { getUpstreamError } from "./upstream-error";
  * hop; we intentionally charge first (conservative). Prefer route/CDN cache so
  * handlers are not re-entered on hot paths.
  */
+export interface ApiFetchOptions {
+  timeoutMs?: number;
+  /** When `true`, sends `cache: "no-store"` (omitting `next: { revalidate }`) with an `AbortController` timeout. */
+  bypassCache?: boolean;
+}
+
 export async function apiFetch<T>(
   path: string,
   revalidateSeconds = 900,
-  opts?: { timeoutMs?: number }
+  opts?: ApiFetchOptions
 ): Promise<T> {
   await consumeUpstreamRateLimit();
 
-  const res = await fetch(upstreamUrl(path), {
-    next: { revalidate: revalidateSeconds },
-    headers: {
-      Accept: "application/json",
-      "User-Agent": USER_AGENT,
-    },
-    ...(opts?.timeoutMs
-      ? { signal: AbortSignal.timeout(opts.timeoutMs) }
-      : {}),
-  });
-  if (!res.ok) {
-    const upstreamError = getUpstreamError(res.status);
-    if (upstreamError) throw upstreamError;
-    throw new Error(`API ${res.status}: ${path}`);
+  const bypassCache = opts?.bypassCache === true;
+  const timeoutMs =
+    opts?.timeoutMs ?? (bypassCache ? 15_000 : undefined);
+
+  let controller: AbortController | null = null;
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  let signal: AbortSignal | undefined;
+
+  if (timeoutMs && timeoutMs > 0) {
+    if (bypassCache) {
+      controller = new AbortController();
+      signal = controller.signal;
+      timer = setTimeout(() => {
+        controller?.abort();
+      }, timeoutMs);
+    } else {
+      signal = AbortSignal.timeout(timeoutMs);
+    }
   }
-  return res.json() as Promise<T>;
+
+  try {
+    const res = await fetch(upstreamUrl(path), {
+      ...(bypassCache
+        ? { cache: "no-store" as const }
+        : { next: { revalidate: revalidateSeconds } }),
+      headers: {
+        Accept: "application/json",
+        "User-Agent": USER_AGENT,
+      },
+      ...(signal ? { signal } : {}),
+    });
+    if (!res.ok) {
+      const upstreamError = getUpstreamError(res.status);
+      if (upstreamError) throw upstreamError;
+      throw new Error(`API ${res.status}: ${path}`);
+    }
+    return (await res.json()) as T;
+  } finally {
+    if (timer !== null) {
+      clearTimeout(timer);
+    }
+  }
 }
 
 export async function getSiteConfig(): Promise<SiteConfig> {
@@ -210,9 +242,20 @@ function getImageTotal(payload: unknown, fallback: number): number {
 
 export { availableImages };
 
-export async function getGallery(id: number | string): Promise<GalleryDetail> {
-  const gallery = await apiFetch<GalleryDetail>(`/v1/gallery/${id}`, 3600);
-  gallery.images = availableImages(Array.isArray(gallery.images) ? gallery.images : []);
+export async function getGallery(
+  id: number | string,
+  options?: { bypassCache?: boolean; timeoutMs?: number }
+): Promise<GalleryDetail> {
+  const bypassCache = options?.bypassCache === true;
+  const timeoutMs =
+    options?.timeoutMs ?? (bypassCache ? 15_000 : undefined);
+  const gallery = await apiFetch<GalleryDetail>(`/v1/gallery/${id}`, 3600, {
+    ...(bypassCache ? { bypassCache: true } : {}),
+    ...(timeoutMs !== undefined ? { timeoutMs } : {}),
+  });
+  gallery.images = availableImages(
+    Array.isArray(gallery.images) ? gallery.images : []
+  );
   return gallery;
 }
 

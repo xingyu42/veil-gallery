@@ -2,17 +2,42 @@
 
 import {
   useCallback,
+  useEffect,
   useLayoutEffect,
   useMemo,
   useRef,
   useState,
 } from "react";
-import GalleryCard from "./GalleryCard";
+import { useAuth } from "./AuthProvider";
+import GalleryCard, { type GalleryCardAction } from "./GalleryCard";
+import { useInteractions } from "./InteractionsProvider";
 import type { GalleryListItem } from "@/lib/types";
+
+export type MasonryGridDensity = "default" | "compact";
 
 interface Props {
   items: GalleryListItem[];
   priorityCount?: number;
+  itemAction?: GalleryCardAction;
+  density?: MasonryGridDensity;
+}
+
+export interface GridViewportEnv {
+  matchMedia?: ((query: string) => { matches: boolean }) | null;
+  innerWidth?: number | null;
+  clientWidth?: number | null;
+  density?: MasonryGridDensity;
+}
+
+export interface GridMetrics {
+  cols: number;
+  colWidth: number;
+}
+
+export interface GridMetricsReadOptions extends GridViewportEnv {
+  getComputedStyle?:
+    | ((el: Element) => Pick<CSSStyleDeclaration, "columnGap">)
+    | null;
 }
 
 const MIN_COVER_RATIO = 0.52;
@@ -20,26 +45,141 @@ const MAX_COVER_RATIO = 1.85;
 const FALLBACK_COVER_RATIO = 0.75;
 const ROW_UNIT_PX = 8;
 
-function getColumnCount(width: number): number {
-  if (width >= 1360) return 5;
-  if (width >= 1024) return 4;
-  if (width >= 640) return 3;
+const BREAKPOINT_QUERIES_BY_DENSITY: Record<
+  MasonryGridDensity,
+  ReadonlyArray<{ query: string; minWidth: number; cols: number }>
+> = {
+  default: [
+    { query: "(min-width: 1360px)", minWidth: 1360, cols: 5 },
+    { query: "(min-width: 1024px)", minWidth: 1024, cols: 4 },
+    { query: "(min-width: 640px)", minWidth: 640, cols: 3 },
+  ],
+  compact: [
+    { query: "(min-width: 1360px)", minWidth: 1360, cols: 6 },
+    { query: "(min-width: 1024px)", minWidth: 1024, cols: 5 },
+    { query: "(min-width: 768px)", minWidth: 768, cols: 4 },
+    { query: "(min-width: 640px)", minWidth: 640, cols: 3 },
+  ],
+};
+
+const GRID_CLASS_BY_DENSITY: Record<MasonryGridDensity, string> = {
+  default:
+    "grid auto-cols-[minmax(0,1fr)] grid-cols-2 items-start gap-x-2.5 sm:grid-cols-3 sm:gap-x-3.5 lg:grid-cols-4 lg:gap-x-4 min-[1360px]:grid-cols-5",
+  compact:
+    "grid auto-cols-[minmax(0,1fr)] grid-cols-2 items-start gap-x-2 sm:grid-cols-3 sm:gap-x-3 md:grid-cols-4 lg:grid-cols-5 lg:gap-x-3.5 min-[1360px]:grid-cols-6",
+};
+
+const ITEM_PADDING_CLASS_BY_DENSITY: Record<MasonryGridDensity, string> = {
+  default: "min-w-0 pb-3.5 sm:pb-5",
+  compact: "min-w-0 pb-3 sm:pb-4",
+};
+
+function getColumnCountFromWidth(
+  width: number,
+  density: MasonryGridDensity = "default"
+): number {
+  const breakpointQueries = BREAKPOINT_QUERIES_BY_DENSITY[density];
+  for (const bp of breakpointQueries) {
+    if (width >= bp.minWidth) return bp.cols;
+  }
   return 2;
 }
 
-function readGridMetrics(el: HTMLDivElement): {
-  cols: number;
-  colWidth: number;
-} {
-  const style = getComputedStyle(el);
-  const tracks = style.gridTemplateColumns.trim().split(/\s+/).filter(Boolean);
-  const cols =
-    tracks.length >= 2
-      ? tracks.length
-      : getColumnCount(el.clientWidth || window.innerWidth);
-  const gap = Number.parseFloat(style.columnGap) || 12;
+/**
+ * Resolves explicit column count matching Tailwind's `@media (min-width: ...)`
+ * rules for the selected density (`default`: 2/3/4/5 cols; `compact`: 2/3/4/5/6
+ * cols). Never derives column count from computed CSS grid track lists, which
+ * include implicit tracks created by stale `gridColumn` placements while
+ * shrinking the viewport.
+ */
+export function resolveGridColumns(env?: GridViewportEnv): number {
+  const density: MasonryGridDensity = env?.density ?? "default";
+  const breakpointQueries = BREAKPOINT_QUERIES_BY_DENSITY[density];
+  const hasExplicitMatchMedia = env !== undefined && "matchMedia" in env;
+  const matchMediaFn = hasExplicitMatchMedia
+    ? env.matchMedia
+    : typeof window !== "undefined" && typeof window.matchMedia === "function"
+      ? (query: string) => window.matchMedia(query)
+      : null;
+
+  if (typeof matchMediaFn === "function") {
+    try {
+      let validMediaResult = true;
+      for (const bp of breakpointQueries) {
+        const result = matchMediaFn(bp.query);
+        if (!result || typeof result.matches !== "boolean") {
+          validMediaResult = false;
+          break;
+        }
+        if (result.matches) {
+          return bp.cols;
+        }
+      }
+      if (validMediaResult) {
+        return 2;
+      }
+    } catch {
+      // Fall back to numeric viewport/container width if matchMedia throws.
+    }
+  }
+
+  const rawInnerWidth =
+    env !== undefined && "innerWidth" in env
+      ? env.innerWidth
+      : typeof window !== "undefined"
+        ? window.innerWidth
+        : null;
+  const rawClientWidth = env?.clientWidth ?? null;
+
+  const width =
+    typeof rawInnerWidth === "number" &&
+    Number.isFinite(rawInnerWidth) &&
+    rawInnerWidth > 0
+      ? rawInnerWidth
+      : typeof rawClientWidth === "number" &&
+          Number.isFinite(rawClientWidth) &&
+          rawClientWidth > 0
+        ? rawClientWidth
+        : 0;
+
+  return getColumnCountFromWidth(width, density);
+}
+
+export function readGridMetrics(
+  el: Pick<HTMLDivElement, "clientWidth">,
+  options?: GridMetricsReadOptions
+): GridMetrics {
+  const cols = resolveGridColumns({
+    ...(options && "matchMedia" in options
+      ? { matchMedia: options.matchMedia }
+      : {}),
+    ...(options && "innerWidth" in options
+      ? { innerWidth: options.innerWidth }
+      : {}),
+    ...(options && "density" in options ? { density: options.density } : {}),
+    clientWidth: el.clientWidth,
+  });
+
+  const getStyle =
+    options && "getComputedStyle" in options
+      ? options.getComputedStyle
+      : typeof getComputedStyle === "function"
+        ? (node: Element) => getComputedStyle(node)
+        : null;
+
+  let gap = 12;
+  if (typeof getStyle === "function") {
+    const style = getStyle(el as Element);
+    const parsedGap = Number.parseFloat(style?.columnGap ?? "");
+    if (Number.isFinite(parsedGap) && parsedGap >= 0) {
+      gap = parsedGap;
+    }
+  }
+
   const colWidth =
-    el.clientWidth > 0 ? Math.max(0, (el.clientWidth - gap * (cols - 1)) / cols) : 0;
+    el.clientWidth > 0
+      ? Math.max(0, (el.clientWidth - gap * (cols - 1)) / cols)
+      : 0;
   return { cols, colWidth };
 }
 
@@ -68,21 +208,28 @@ function getNormalizedRatio(
 }
 
 /**
- * Shortest-column responsive masonry grid (2 / 3 / 4 / 5 columns) using a
- * single flat CSS Grid parent so SSR renders exact breakpoint column counts and
- * decode-time ratio refinements never move cards across DOM parents or remount.
+ * Shortest-column responsive masonry grid (`default`: 2 / 3 / 4 / 5 columns;
+ * `compact`: 2 / 3 / 4 / 5 / 6 columns) using a single flat CSS Grid parent so
+ * SSR renders exact breakpoint column counts and decode-time ratio refinements
+ * never move cards across DOM parents or remount.
  */
-export default function MasonryGrid({ items, priorityCount = 8 }: Props) {
+export default function MasonryGrid({
+  items,
+  priorityCount = 8,
+  itemAction,
+  density = "default",
+}: Props) {
+  const { authenticated } = useAuth();
+  const { hydrateIds } = useInteractions();
   const containerRef = useRef<HTMLDivElement | null>(null);
-  const [metrics, setMetrics] = useState<{ cols: number; colWidth: number } | null>(
-    null
-  );
+  const [metrics, setMetrics] = useState<GridMetrics | null>(null);
   const [measuredRatios, setMeasuredRatios] = useState<Record<number, number>>(
     {}
   );
   const [measuredHeights, setMeasuredHeights] = useState<Record<number, number>>(
     {}
   );
+  const metricsRef = useRef<GridMetrics | null>(null);
   const lockedColsRef = useRef<Map<number, number>>(new Map());
   const prevColsRef = useRef<number | null>(null);
   const itemObserverRef = useRef<ResizeObserver | null>(null);
@@ -90,43 +237,83 @@ export default function MasonryGrid({ items, priorityCount = 8 }: Props) {
   const pendingHeightsRef = useRef<Map<number, number>>(new Map());
   const flushRafRef = useRef<number | null>(null);
 
+  const clearPendingHeights = useCallback(() => {
+    pendingHeightsRef.current.clear();
+    if (flushRafRef.current !== null && typeof window !== "undefined") {
+      window.cancelAnimationFrame(flushRafRef.current);
+      flushRafRef.current = null;
+    }
+  }, []);
+
   useLayoutEffect(() => {
     const el = containerRef.current;
     if (!el) return;
 
+    const breakpointQueries = BREAKPOINT_QUERIES_BY_DENSITY[density];
+
     const update = () => {
-      const next = readGridMetrics(el);
-      setMetrics((prev) => {
-        if (
-          prev &&
-          prev.cols === next.cols &&
-          Math.abs(prev.colWidth - next.colWidth) < 1
-        ) {
-          return prev;
-        }
-        if (
-          prev &&
-          (prev.cols !== next.cols || Math.abs(prev.colWidth - next.colWidth) >= 2)
-        ) {
-          setMeasuredHeights({});
-        }
-        return next;
-      });
+      const next = readGridMetrics(el, { density });
+      const prev = metricsRef.current;
+      if (
+        prev &&
+        prev.cols === next.cols &&
+        Math.abs(prev.colWidth - next.colWidth) < 1
+      ) {
+        return;
+      }
+
+      const shouldResetHeights =
+        prev !== null &&
+        (prev.cols !== next.cols || Math.abs(prev.colWidth - next.colWidth) >= 2);
+
+      metricsRef.current = next;
+      if (shouldResetHeights) {
+        clearPendingHeights();
+        setMeasuredHeights((prevHeights) =>
+          Object.keys(prevHeights).length === 0 ? prevHeights : {}
+        );
+      }
+      setMetrics((prevState) =>
+        prevState &&
+        prevState.cols === next.cols &&
+        Math.abs(prevState.colWidth - next.colWidth) < 1
+          ? prevState
+          : next
+      );
     };
 
     update();
     window.addEventListener("resize", update);
-    if (typeof ResizeObserver === "undefined") {
-      return () => window.removeEventListener("resize", update);
+
+    const mqls: MediaQueryList[] = [];
+    if (typeof window.matchMedia === "function") {
+      for (const bp of breakpointQueries) {
+        const mql = window.matchMedia(bp.query);
+        if (mql && typeof mql.addEventListener === "function") {
+          mql.addEventListener("change", update);
+          mqls.push(mql);
+        }
+      }
     }
 
-    const observer = new ResizeObserver(update);
-    observer.observe(el);
+    const observer =
+      typeof ResizeObserver !== "undefined" ? new ResizeObserver(update) : null;
+    observer?.observe(el);
+
     return () => {
+      metricsRef.current = null;
       window.removeEventListener("resize", update);
-      observer.disconnect();
+      for (const mql of mqls) {
+        mql.removeEventListener?.("change", update);
+      }
+      observer?.disconnect();
     };
-  }, []);
+  }, [clearPendingHeights, density]);
+
+  useEffect(() => {
+    if (!authenticated || items.length === 0) return;
+    void hydrateIds(items.map((item) => item.id));
+  }, [authenticated, items, hydrateIds]);
 
   useLayoutEffect(() => {
     if (typeof ResizeObserver === "undefined") return;
@@ -151,13 +338,22 @@ export default function MasonryGrid({ items, priorityCount = 8 }: Props) {
     };
 
     const observer = new ResizeObserver((entries) => {
+      const currentColWidth = metricsRef.current?.colWidth ?? 0;
       for (const entry of entries) {
         const target = entry.target as HTMLElement;
         const rawId = target.dataset.masonryItem;
         if (!rawId) continue;
         const id = Number.parseInt(rawId, 10);
         if (!Number.isFinite(id)) continue;
-        const height = Math.round(target.getBoundingClientRect().height);
+        const rect = target.getBoundingClientRect();
+        if (
+          rect.width > 0 &&
+          currentColWidth > 0 &&
+          Math.abs(rect.width - currentColWidth) > 8
+        ) {
+          continue;
+        }
+        const height = Math.round(rect.height);
         if (height > 0) {
           pendingHeightsRef.current.set(id, height);
         }
@@ -217,6 +413,7 @@ export default function MasonryGrid({ items, priorityCount = 8 }: Props) {
   }, []);
 
   const masonryReady = Boolean(metrics && metrics.colWidth > 0);
+  const activeCols = metrics ? Math.max(1, Math.floor(metrics.cols)) : 2;
 
   const placements = useMemo(() => {
     if (!metrics || metrics.colWidth <= 0) {
@@ -229,7 +426,8 @@ export default function MasonryGrid({ items, priorityCount = 8 }: Props) {
       }));
     }
 
-    const { cols, colWidth } = metrics;
+    const cols = Math.max(1, Math.floor(metrics.cols));
+    const { colWidth } = metrics;
     if (prevColsRef.current !== cols) {
       lockedColsRef.current.clear();
       prevColsRef.current = cols;
@@ -265,39 +463,54 @@ export default function MasonryGrid({ items, priorityCount = 8 }: Props) {
         lockedColsRef.current.set(item.id, col);
       }
 
-      colHeights[col] += span;
-      return { item, index, ratio, col, span };
+      const safeCol = Math.min(Math.max(0, col), cols - 1);
+      colHeights[safeCol] += span;
+      return { item, index, ratio, col: safeCol, span };
     });
   }, [items, metrics, measuredRatios, measuredHeights]);
 
   return (
     <div
       ref={containerRef}
-      style={masonryReady ? { gridAutoRows: `${ROW_UNIT_PX}px` } : undefined}
-      className="grid grid-cols-2 items-start gap-x-2.5 sm:grid-cols-3 sm:gap-x-3.5 lg:grid-cols-4 lg:gap-x-4 min-[1360px]:grid-cols-5"
+      style={
+        masonryReady
+          ? {
+              gridAutoRows: `${ROW_UNIT_PX}px`,
+              gridAutoColumns: "minmax(0, 1fr)",
+            }
+          : undefined
+      }
+      className={GRID_CLASS_BY_DENSITY[density]}
     >
-      {placements.map(({ item, index, ratio, col, span }) => (
-        <div
-          key={item.id}
-          style={
-            masonryReady
-              ? { gridColumn: col + 1, gridRowEnd: `span ${span}` }
-              : undefined
-          }
-          className="min-w-0"
-        >
-          <div data-masonry-item={item.id} className="min-w-0 pb-3.5 sm:pb-5">
-            <GalleryCard
-              gallery={item}
-              priority={index < priorityCount}
-              ratioOverride={ratio}
-              onRatioDetected={
-                hasExplicitSize(item) ? undefined : handleRatioDetected
-              }
-            />
+      {placements.map(({ item, index, ratio, col, span }) => {
+        const safeCol = Math.min(Math.max(0, col), activeCols - 1);
+        return (
+          <div
+            key={item.id}
+            style={
+              masonryReady
+                ? { gridColumn: safeCol + 1, gridRowEnd: `span ${span}` }
+                : undefined
+            }
+            className="min-w-0"
+          >
+            <div
+              data-masonry-item={item.id}
+              className={ITEM_PADDING_CLASS_BY_DENSITY[density]}
+            >
+              <GalleryCard
+                gallery={item}
+                priority={index < priorityCount}
+                ratioOverride={ratio}
+                onRatioDetected={
+                  hasExplicitSize(item) ? undefined : handleRatioDetected
+                }
+                itemAction={itemAction}
+              />
+            </div>
           </div>
-        </div>
-      ))}
+        );
+      })}
     </div>
   );
 }

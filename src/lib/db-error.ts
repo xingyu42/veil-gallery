@@ -60,3 +60,14 @@ export function sanitizeDbError(
   }
   return sanitized;
 }
+
+/**
+ * Return true when an unknown database error represents a PostgreSQL `unique_violation` (`23505`).
+ */
+export function isPgUniqueViolation(error: unknown): boolean {
+  return Boolean(
+    error &&
+      typeof error === "object" &&
+      (error as { code?: unknown }).code === "23505"
+  );
+}

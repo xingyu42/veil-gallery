@@ -1,14 +1,31 @@
 import { NextRequest, NextResponse } from "next/server";
+import { parsePositiveIntId } from "@/lib/account-types";
 import { getGalleryImages } from "@/lib/api";
+import { isGalleryHidden } from "@/lib/gallery-hidden";
 import { upstreamJsonError } from "@/lib/upstream-error";
 
-export const revalidate = 300;
+export const dynamic = "force-dynamic";
 
 export async function GET(
   request: NextRequest,
   { params }: { params: Promise<{ id: string }> }
 ) {
   const { id } = await params;
+  const galleryId = parsePositiveIntId(id);
+  if (galleryId === null) {
+    return NextResponse.json(
+      { error: "Not Found" },
+      { status: 404, headers: { "Cache-Control": "no-store" } }
+    );
+  }
+
+  if (await isGalleryHidden(galleryId)) {
+    return NextResponse.json(
+      { error: "Not Found" },
+      { status: 404, headers: { "Cache-Control": "no-store" } }
+    );
+  }
+
   const offset = Math.max(
     0,
     Number.parseInt(request.nextUrl.searchParams.get("offset") || "0", 10) || 0
@@ -33,10 +50,10 @@ export async function GET(
   );
 
   try {
-    const data = await getGalleryImages(id, offset, limit, total, after);
+    const data = await getGalleryImages(String(galleryId), offset, limit, total, after);
     return NextResponse.json(data, {
       headers: {
-        "Cache-Control": "public, s-maxage=300, stale-while-revalidate=900",
+        "Cache-Control": "public, s-maxage=60, stale-while-revalidate=60",
       },
     });
   } catch (error) {

@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { createElement, type ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -11,6 +13,10 @@ const mocks = vi.hoisted(async () => {
     after: vi.fn(),
     getGallery: vi.fn(),
     getDb: vi.fn(),
+    isGalleryHidden: vi.fn(),
+    notFound: vi.fn(() => {
+      throw new Error("NEXT_NOT_FOUND");
+    }),
   };
 });
 
@@ -18,6 +24,16 @@ vi.mock("next/server", async (importOriginal) => {
   const original = await importOriginal<typeof import("next/server")>();
   const resolved = await mocks;
   return { ...original, after: resolved.after };
+});
+vi.mock("next/navigation", async () => {
+  const resolved = await mocks;
+  return {
+    notFound: resolved.notFound,
+  };
+});
+vi.mock("@/lib/gallery-hidden", async () => {
+  const resolved = await mocks;
+  return { isGalleryHidden: resolved.isGalleryHidden };
 });
 vi.mock("next/link", () => ({
   default: ({
@@ -45,7 +61,10 @@ vi.mock("@/lib/db", async () => {
   return { getDb: resolved.getDb };
 });
 
-import GalleryPage, { generateMetadata } from "@/app/gallery/[id]/page";
+import GalleryPage, {
+  generateMetadata,
+  revalidate,
+} from "@/app/gallery/[id]/page";
 
 function makeGallery(overrides: Partial<GalleryDetail> = {}): GalleryDetail {
   return {
@@ -81,6 +100,7 @@ const m = await mocks;
 
 beforeEach(() => {
   vi.clearAllMocks();
+  m.isGalleryHidden.mockResolvedValue(false);
 });
 
 describe("GalleryPage (/gallery/[id])", () => {
@@ -187,5 +207,44 @@ describe("GalleryPage (/gallery/[id])", () => {
       title: "[XingYan星颜社] Vol.447 Coser@星之迟迟Hoshilily (70P – 1V)",
       description: "XingYan星颜社 70 张图片",
     });
+  });
+
+  it("renders GalleryEngagementBar and preserves strictly cookie-free 3600s ISR", async () => {
+    expect(revalidate).toBe(3600);
+    m.getGallery.mockResolvedValue(makeGallery());
+
+    const element = await GalleryPage({ params: Promise.resolve({ id: "447" }) });
+    const html = renderToStaticMarkup(element);
+
+    expect(html).toContain("喜欢");
+    expect(html).toContain("收藏");
+    expect(html).toContain("tabular-nums");
+
+    const pageSource = readFileSync(
+      resolve(process.cwd(), "src/app/gallery/[id]/page.tsx"),
+      "utf8"
+    );
+    expect(pageSource).toContain("export const revalidate = 3600");
+    expect(pageSource).toContain("GalleryEngagementBar");
+    expect(pageSource).not.toContain("GalleryBookmarkButton");
+    expect(pageSource).not.toMatch(/\bcookies\b|\bheaders\b/);
+  });
+
+  it("calls notFound() on hidden galleries without hitting upstream or cookies", async () => {
+    m.isGalleryHidden.mockResolvedValue(true);
+
+    await expect(
+      GalleryPage({ params: Promise.resolve({ id: "447" }) })
+    ).rejects.toThrow("NEXT_NOT_FOUND");
+    expect(m.isGalleryHidden).toHaveBeenCalledWith(447);
+    expect(m.notFound).toHaveBeenCalledTimes(1);
+    expect(m.getGallery).not.toHaveBeenCalled();
+    expect(m.after).not.toHaveBeenCalled();
+
+    const meta = await generateMetadata({
+      params: Promise.resolve({ id: "447" }),
+    });
+    expect(meta).toEqual({ title: "图集" });
+    expect(m.getGallery).not.toHaveBeenCalled();
   });
 });

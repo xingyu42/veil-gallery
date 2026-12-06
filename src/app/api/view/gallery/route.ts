@@ -1,21 +1,16 @@
 import { NextRequest, NextResponse } from "next/server";
+import { getClientIp } from "@/lib/auth-csrf";
+import { isGalleryHidden } from "@/lib/gallery-hidden";
 import { recordGalleryView } from "@/lib/gallery-views";
-import { checkGalleryViewRateLimit } from "@/lib/rate-limit";
+import {
+  checkGalleryViewIpRateLimit,
+  checkGalleryViewRateLimit,
+} from "@/lib/rate-limit";
+import { getRedis } from "@/lib/redis";
 
 export const runtime = "nodejs";
 
 const NO_STORE = { "Cache-Control": "no-store" };
-
-function clientIp(req: NextRequest): string {
-  const xff = req.headers.get("x-forwarded-for");
-  if (xff) {
-    const first = xff.split(",")[0]?.trim();
-    if (first) return first;
-  }
-  const real = req.headers.get("x-real-ip")?.trim();
-  if (real) return real;
-  return "unknown";
-}
 
 function asString(v: unknown, max: number): string {
   if (typeof v !== "string") return "";
@@ -32,6 +27,7 @@ function asNonNegInt(v: unknown): number {
  * Fire-and-forget gallery detail view beacon.
  * Always 204 on valid shape (including rate-limit skip / Redis fail-open).
  * 400 only for malformed body / invalid id.
+ * Rate-limits BEFORE hidden-status DB lookups to shield Neon from beacon spam.
  */
 export async function POST(req: NextRequest) {
   let body: unknown;
@@ -51,17 +47,31 @@ export async function POST(req: NextRequest) {
     return new NextResponse(null, { status: 400, headers: NO_STORE });
   }
 
+  if (!getRedis()) {
+    return new NextResponse(null, { status: 204, headers: NO_STORE });
+  }
+
+  const ip = getClientIp(req);
+  const ipLimit = await checkGalleryViewIpRateLimit(ip);
+  if (!ipLimit.allowed || ipLimit.remaining < 0) {
+    console.info(`[gallery-views] skip:ip-rate ip=${ip} id=${id}`);
+    return new NextResponse(null, { status: 204, headers: NO_STORE });
+  }
+
+  const limit = await checkGalleryViewRateLimit(ip, id);
+  if (!limit.allowed || limit.remaining < 0) {
+    console.info(`[gallery-views] skip:rate ip=${ip} id=${id}`);
+    return new NextResponse(null, { status: 204, headers: NO_STORE });
+  }
+
+  if (await isGalleryHidden(id)) {
+    return new NextResponse(null, { status: 204, headers: NO_STORE });
+  }
+
   const title = asString(raw.title, 200);
   const category = asString(raw.category, 100) || null;
   const coverId = asNonNegInt(raw.coverId ?? raw.cover_id);
   const imageCount = asNonNegInt(raw.imageCount ?? raw.image_count);
-
-  const ip = clientIp(req);
-  const limit = await checkGalleryViewRateLimit(ip, id);
-  if (!limit.allowed) {
-    console.info(`[gallery-views] skip:rate ip=${ip} id=${id}`);
-    return new NextResponse(null, { status: 204, headers: NO_STORE });
-  }
 
   await recordGalleryView({
     id,

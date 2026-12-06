@@ -1,7 +1,8 @@
 import HomeFeed from "@/components/HomeFeed";
 import { getFeaturedTags, getGalleries } from "@/lib/api";
-import { getDb } from "@/lib/db";
+import { getDb, type DbClient } from "@/lib/db";
 import { sanitizeDbErrorMessage } from "@/lib/db-error";
+import { filterHiddenGalleryItems } from "@/lib/gallery-hidden";
 import { withSearchCache } from "@/lib/search-cache";
 import {
   CATEGORY_FILTER_UNAVAILABLE_MESSAGE,
@@ -47,10 +48,21 @@ export default async function HomePage({ searchParams }: Props) {
   let categories: CategoryItem[] = [];
   let featuredTags: FeaturedTag[] = [];
   let usingIndex = false;
+  let db: DbClient | null = null;
+  let dbInitFailed = false;
 
   try {
-    const db = getDb();
-    if (db) {
+    db = getDb();
+  } catch (error) {
+    dbInitFailed = true;
+    console.warn(
+      "[home] Neon index unavailable, falling back to upstream:",
+      sanitizeDbErrorMessage(error)
+    );
+  }
+
+  if (db) {
+    try {
       const [indexPage, indexCategories, baselineReady] = await Promise.all([
         loadCachedGallerySearch(db, "home-ssr", {
           category: category || undefined,
@@ -70,16 +82,23 @@ export default async function HomePage({ searchParams }: Props) {
         (Boolean(category) && indexPage.total > 0) ||
         indexPage.items.length > 0;
       if (ready) {
-        initialPage = { ...indexPage, source: "index" };
+        const cacheFiltered = await filterHiddenGalleryItems(indexPage.items, {
+          db: null,
+        });
+        initialPage = {
+          ...indexPage,
+          items: cacheFiltered.items,
+          source: "index",
+        };
         categories = indexCategories;
         usingIndex = true;
       }
+    } catch (error) {
+      console.warn(
+        "[home] Neon index unavailable, falling back to upstream:",
+        sanitizeDbErrorMessage(error)
+      );
     }
-  } catch (error) {
-    console.warn(
-      "[home] Neon index unavailable, falling back to upstream:",
-      sanitizeDbErrorMessage(error)
-    );
   }
 
   if (!usingIndex) {
@@ -92,7 +111,19 @@ export default async function HomePage({ searchParams }: Props) {
           await resolveGalleryBoundaryOffset()
         );
         if (upstreamData && Array.isArray(upstreamData.items)) {
-          initialPage = { ...upstreamData, source: "upstream" };
+          const filtered = await filterHiddenGalleryItems(upstreamData.items, {
+            db: dbInitFailed ? undefined : db,
+            strict: true,
+          });
+          if (!filtered.ok) {
+            initialError = "当前访问较繁忙，请稍后再试";
+          } else {
+            initialPage = {
+              ...upstreamData,
+              items: filtered.items,
+              source: "upstream",
+            };
+          }
         }
       } catch (error) {
         initialError = describeUpstreamError(

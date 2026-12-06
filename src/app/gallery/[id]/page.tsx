@@ -2,11 +2,13 @@ import { cache } from "react";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { ChevronLeft } from "lucide-react";
+import { parsePositiveIntId } from "@/lib/account-types";
 import { getGallery } from "@/lib/api";
-import GalleryBookmarkButton from "@/components/GalleryBookmarkButton";
+import GalleryEngagementBar from "@/components/GalleryEngagementBar";
 import GalleryImages from "@/components/GalleryImages";
 import GalleryViewTracker from "@/components/GalleryViewTracker";
 import TagPill from "@/components/TagPill";
+import { isGalleryHidden } from "@/lib/gallery-hidden";
 import { parseGalleryTitle } from "@/lib/gallery-title";
 import {
   cleanGalleryTags,
@@ -14,13 +16,14 @@ import {
   updateExistingEnrichmentFromDetail,
   upsertGalleryEnrichmentFromDetail,
 } from "@/lib/search-enrichment";
-import type { GalleryDetail, GalleryListItem } from "@/lib/types";
+import type { GalleryDetail } from "@/lib/types";
 import type { Metadata } from "next";
 import { describeUpstreamError, getErrorMessage } from "@/lib/upstream-error";
 
 export const revalidate = 3600;
 
 const getCachedGallery = cache((id: string) => getGallery(id));
+const isCachedGalleryHidden = cache((id: number) => isGalleryHidden(id));
 
 interface Props {
   params: Promise<{ id: string }>;
@@ -42,6 +45,10 @@ function getUniqueModels(gallery: GalleryDetail): string[] {
 
 export async function generateMetadata({ params }: Props): Promise<Metadata> {
   const { id } = await params;
+  const numericId = parsePositiveIntId(id);
+  if (numericId && (await isCachedGalleryHidden(numericId))) {
+    return { title: "图集" };
+  }
   try {
     const gallery = await getCachedGallery(id);
     return {
@@ -55,6 +62,10 @@ export async function generateMetadata({ params }: Props): Promise<Metadata> {
 
 export default async function GalleryPage({ params }: Props) {
   const { id } = await params;
+  const numericId = parsePositiveIntId(id);
+  if (numericId && (await isCachedGalleryHidden(numericId))) {
+    notFound();
+  }
   let gallery = null;
   let error: string | null = null;
 
@@ -95,28 +106,6 @@ export default async function GalleryPage({ params }: Props) {
   const brandIssueLabel = parsed
     ? [parsed.brand, parsed.issue].filter(Boolean).join(" ")
     : "";
-  const bookmarkItem: GalleryListItem | null = gallery
-    ? {
-        id: gallery.id,
-        title: gallery.title,
-        series_number: gallery.series_number,
-        category: gallery.category,
-        image_count: gallery.image_count,
-        uploaded_images: gallery.uploaded_images,
-        status: gallery.status,
-        updated_at: gallery.updated_at,
-        cover:
-          gallery.cover ??
-          (gallery.cover_image_id
-            ? {
-                image_id: gallery.cover_image_id,
-                width: null,
-                height: null,
-                orientation: null,
-              }
-            : null),
-      }
-    : null;
 
   return (
     <div className="mx-auto max-w-[1800px] px-3 pb-12 pt-4 sm:px-6 sm:pt-5">
@@ -129,7 +118,7 @@ export default async function GalleryPage({ params }: Props) {
         </div>
       )}
 
-      {gallery && parsed && bookmarkItem && (
+      {gallery && parsed && (
         <>
           <GalleryViewTracker
             id={gallery.id}
@@ -151,7 +140,10 @@ export default async function GalleryPage({ params }: Props) {
                 />
                 <span>返回发现</span>
               </Link>
-              <GalleryBookmarkButton gallery={bookmarkItem} />
+              <GalleryEngagementBar
+                galleryId={gallery.id}
+                galleryTitle={gallery.title}
+              />
             </div>
 
             <h1

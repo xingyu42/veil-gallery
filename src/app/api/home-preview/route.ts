@@ -1,5 +1,6 @@
 import { after, NextResponse } from "next/server";
 
+import { filterHiddenGalleryItems } from "@/lib/gallery-hidden";
 import {
   getHomePoolSnapshot,
   refreshHomePool,
@@ -38,10 +39,22 @@ export async function GET() {
     const snapshot = await getHomePoolSnapshot();
     if (snapshot.status === "fresh" || snapshot.status === "stale") {
       if (snapshot.status === "stale") scheduleRefresh();
+      const filtered = await filterHiddenGalleryItems(snapshot.items, {
+        strict: true,
+      });
+      if (!filtered.ok) {
+        return NextResponse.json(
+          {
+            error: "GALLERY_VISIBILITY_UNAVAILABLE",
+            message: "首页图集加载失败",
+          },
+          { status: 503, headers: NO_STORE }
+        );
+      }
       return NextResponse.json(
         {
           status: snapshot.status === "fresh" ? "ready" : "stale",
-          items: pickRandom<GalleryListItem>(snapshot.items, PREVIEW_COUNT),
+          items: pickRandom<GalleryListItem>(filtered.items, PREVIEW_COUNT),
         },
         { headers: NO_STORE }
       );

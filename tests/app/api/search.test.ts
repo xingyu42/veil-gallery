@@ -3,10 +3,15 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
   getDb: vi.fn(),
+  getRedis: vi.fn(),
 }));
 
 vi.mock("@/lib/db", () => ({
   getDb: mocks.getDb,
+}));
+
+vi.mock("@/lib/redis", () => ({
+  getRedis: mocks.getRedis,
 }));
 
 import { GET } from "@/app/api/search/route";
@@ -20,6 +25,7 @@ function makeRequest(queryString = ""): NextRequest {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  mocks.getRedis.mockReturnValue(null);
 });
 
 function makeDbRow(id: number, overrides: Record<string, unknown> = {}) {
@@ -637,5 +643,33 @@ describe("GET /api/search", () => {
     expect(trgmFuzzy!.params).toContain("vol");
     expect(trgmFuzzy!.params).toContain("% 447 %");
     expect(trgmFuzzy!.params).not.toContain("%447%");
+  });
+
+  it("strips freshly hidden galleries from search results via Redis visibility cache without breaking Cache-Control", async () => {
+    const query = vi.fn(async (sql: string) => {
+      if (/FROM\s+sync_state/i.test(sql)) {
+        return [{ value: { pg_trgm: true } }];
+      }
+      if (isCategoryAggSql(sql)) return [];
+      if (/FROM\s+galleries/i.test(sql)) {
+        return [
+          makeDbRow(301, { total_count: 6 }),
+          makeDbRow(302, { total_count: 6 }),
+        ];
+      }
+      return [];
+    });
+    mocks.getDb.mockReturnValue({ query });
+    mocks.getRedis.mockReturnValue({
+      mget: vi.fn().mockResolvedValue(["visible", "hidden"]),
+    });
+
+    const res = await GET(makeRequest("q=cosplay&limit=12&offset=0"));
+    expect(res.status).toBe(200);
+    expect(res.headers.get("Cache-Control")).toBe(
+      "public, s-maxage=300, stale-while-revalidate=1800"
+    );
+    const body = await res.json();
+    expect(body.items.map((item: { id: number }) => item.id)).toEqual([301]);
   });
 });

@@ -4,12 +4,17 @@ import type { GalleryListItem, Paginated } from "@/lib/types";
 
 const mocks = vi.hoisted(() => ({
   getDb: vi.fn(),
+  getRedis: vi.fn(),
   getGalleries: vi.fn(),
   resolveGalleryBoundary: vi.fn(),
 }));
 
 vi.mock("@/lib/db", () => ({
   getDb: mocks.getDb,
+}));
+
+vi.mock("@/lib/redis", () => ({
+  getRedis: mocks.getRedis,
 }));
 
 vi.mock("@/lib/api", async (importOriginal) => {
@@ -70,6 +75,7 @@ function makeUpstreamPage(
 
 beforeEach(() => {
   vi.clearAllMocks();
+  mocks.getRedis.mockReturnValue(null);
 });
 
 describe("GET /api/galleries", () => {
@@ -454,6 +460,65 @@ describe("GET /api/galleries", () => {
     const categoryRes = await GET(makeRequest("category=Cosplay"));
     expect(categoryRes.status).toBe(503);
     expect(warnSpy).toHaveBeenCalled();
+    warnSpy.mockRestore();
+  });
+
+  it("filters hidden galleries in upstream fallback via Redis and fails closed with 503 no-store when all configured stores fail", async () => {
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+    mocks.getDb.mockReturnValue({
+      query: vi.fn().mockRejectedValue(new Error("neon outage")),
+    });
+    mocks.resolveGalleryBoundary.mockResolvedValue({
+      status: "ready",
+      offset: 80000,
+      total: 100000,
+      denseCount: 20000,
+      checkedAt: Date.now(),
+      source: "binary",
+    });
+    const upstreamItems: GalleryListItem[] = [
+      {
+        id: 951,
+        title: "Visible Upstream",
+        series_number: null,
+        category: "Cosplay",
+        image_count: 10,
+        uploaded_images: 10,
+        status: "ready",
+        updated_at: "2026-10-05T00:00:00.000Z",
+        cover: null,
+      },
+      {
+        id: 952,
+        title: "Hidden Upstream",
+        series_number: null,
+        category: "Cosplay",
+        image_count: 10,
+        uploaded_images: 10,
+        status: "ready",
+        updated_at: "2026-10-05T00:00:00.000Z",
+        cover: null,
+      },
+    ];
+    mocks.getGalleries.mockResolvedValue(makeUpstreamPage(upstreamItems));
+
+    // When DB fails and Redis is unconfigured -> fail-closed 503 no-store (never leak unfiltered items)
+    mocks.getRedis.mockReturnValue(null);
+    const failClosedRes = await GET(makeRequest("limit=12"));
+    expect(failClosedRes.status).toBe(503);
+    expect(failClosedRes.headers.get("Cache-Control")).toBe("no-store");
+
+    // When DB fails but Redis visibility cache works -> filters out hidden ID 952
+    mocks.getRedis.mockReturnValue({
+      mget: vi.fn().mockResolvedValue(["visible", "hidden"]),
+    });
+    const filteredRes = await GET(makeRequest("limit=12"));
+    expect(filteredRes.status).toBe(200);
+    const filteredBody = await filteredRes.json();
+    expect(filteredBody.source).toBe("upstream");
+    expect(filteredBody.items.map((item: GalleryListItem) => item.id)).toEqual([
+      951,
+    ]);
     warnSpy.mockRestore();
   });
 });
