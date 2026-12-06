@@ -284,7 +284,7 @@ export function AdminActivityTrendChart({
           </span>
           <span className="inline-flex items-center gap-1.5 text-muted">
             <span
-              className="h-2 w-2 rounded-sm bg-foreground/25"
+              className="h-2 w-2 rounded-sm bg-foreground/45 ring-1 ring-inset ring-foreground/20"
               aria-hidden="true"
             />
             <span>浏览</span>
@@ -375,7 +375,7 @@ export function AdminActivityTrendChart({
                     height={h}
                     rx="2"
                     fill="var(--foreground)"
-                    fillOpacity={activeIdx === idx ? 0.16 : 0.08}
+                    fillOpacity={activeIdx === idx ? 0.36 : 0.28}
                   />
                 );
               })}

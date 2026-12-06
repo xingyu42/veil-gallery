@@ -37,7 +37,7 @@ html.light {
   --accent-foreground: #ffffff;
   --saved: #dc2626;
   --card: #f4f4f5;
-  --border: rgba(0, 0, 0, 0.08);
+  --border: rgba(0, 0, 0, 0.1);
   --header-bg: rgba(255, 255, 255, 0.86);
   --placeholder: #f1f1f3;
   --status-warning: #92400e;
@@ -144,6 +144,13 @@ body {
 a,
 button {
   text-underline-offset: 4px;
+}
+
+@layer base {
+  button:not(:disabled),
+  [role="button"]:not([aria-disabled="true"]) {
+    cursor: pointer;
+  }
 }
 
 .break-inside-avoid {

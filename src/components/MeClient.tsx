@@ -841,29 +841,28 @@ export default function MeClient({
 
   return (
     <Tabs.Root value={activeTab} onValueChange={handleTabChange}>
-      <div className="mb-4 flex flex-wrap items-center justify-between gap-4 border-b border-border/70 pb-1">
-        <div className="flex min-w-0 flex-1 items-center gap-5">
-          <h1 className="shrink-0 text-lg font-semibold tracking-tight text-foreground sm:text-xl">
-            个人中心
-          </h1>
-          <Tabs.List
-            aria-label="个人中心栏目"
-            className="flex min-w-0 items-center gap-4 overflow-x-auto whitespace-nowrap text-[13px] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden sm:gap-5"
-          >
-            {ME_TABS.map((tab) => (
-              <Tabs.Trigger
-                key={tab}
-                value={tab}
-                className="relative py-2 text-muted transition-colors duration-150 ease-[var(--ease-out)] hover:text-foreground data-[state=active]:font-medium data-[state=active]:text-foreground data-[state=active]:after:absolute data-[state=active]:after:inset-x-0 data-[state=active]:after:bottom-0 data-[state=active]:after:h-[1.5px] data-[state=active]:after:bg-foreground"
-              >
-                {TAB_LABELS[tab]}
-              </Tabs.Trigger>
-            ))}
-          </Tabs.List>
-        </div>
+      <div className="mb-4 flex flex-wrap items-center justify-between gap-x-5 gap-y-2 border-b border-border/70 pb-1 sm:flex-nowrap sm:gap-5">
+        <h1 className="order-1 shrink-0 text-lg font-semibold tracking-tight text-foreground sm:text-xl">
+          个人中心
+        </h1>
+
+        <Tabs.List
+          aria-label="个人中心栏目"
+          className="order-3 grid w-full grid-cols-4 gap-1 py-0.5 text-[13px] sm:order-2 sm:flex sm:w-auto sm:flex-1 sm:items-center sm:gap-5"
+        >
+          {ME_TABS.map((tab) => (
+            <Tabs.Trigger
+              key={tab}
+              value={tab}
+              className="relative whitespace-nowrap rounded-sm px-1 py-2 text-center text-muted transition-colors duration-150 ease-[var(--ease-out)] hover:text-foreground focus-visible:outline-offset-[-2px] data-[state=active]:font-medium data-[state=active]:text-foreground data-[state=active]:after:absolute data-[state=active]:after:inset-x-0 data-[state=active]:after:bottom-0 data-[state=active]:after:h-[1.5px] data-[state=active]:after:bg-foreground sm:px-0.5 sm:text-left"
+            >
+              {TAB_LABELS[tab]}
+            </Tabs.Trigger>
+          ))}
+        </Tabs.List>
 
         {activeCountBadge && (
-          <span className="text-xs tabular-nums text-subtle">
+          <span className="order-2 shrink-0 text-xs tabular-nums text-subtle sm:order-3">
             {activeCountBadge}
           </span>
         )}

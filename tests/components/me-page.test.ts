@@ -464,6 +464,27 @@ describe("MePage (/me) & MeClient", () => {
     expect(emailDisabledHtml).toContain("修改密码");
     expect(emailDisabledHtml).toContain("全部设备下线");
     expect(emailDisabledHtml).toContain("注销账号");
+    expect(emailDisabledHtml).toContain("divide-y divide-border border-y border-border");
+    expect(emailDisabledHtml).not.toContain("rounded-xl border border-border bg-surface p-5");
+    expect(emailDisabledHtml).toMatch(/<button[^>]*>注销账号<\/button>/);
+    expect(emailDisabledHtml).not.toMatch(/<button[^>]*disabled=""[^>]*>注销账号<\/button>/);
+
+    const adminSettingsHtml = renderToStaticMarkup(
+      createElement(
+        AuthContext.Provider,
+        {
+          value: makeAuthValue({
+            authenticated: true,
+            loading: false,
+            emailEnabled: false,
+            user: { ...MEMBER_USER, id: 1, username: "admin", role: "admin" },
+          }),
+        },
+        createElement(MeSettingsPanel)
+      )
+    );
+    expect(adminSettingsHtml).toContain("管理员账号不可直接自助注销");
+    expect(adminSettingsHtml).toMatch(/<button[^>]*disabled=""[^>]*>注销账号<\/button>/);
 
     const unboundEmailHtml = renderToStaticMarkup(
       createElement(

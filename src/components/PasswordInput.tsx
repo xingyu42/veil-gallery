@@ -50,9 +50,10 @@ export function PasswordInput({
       />
       <button
         type="button"
+        disabled={disabled}
         onClick={() => setVisible((prev) => !prev)}
         aria-label={visible ? "隐藏密码" : "显示密码"}
-        className="absolute right-1.5 flex h-7 w-7 items-center justify-center rounded-md text-subtle transition-colors hover:text-foreground"
+        className="absolute right-1 flex h-8 w-8 items-center justify-center rounded-md text-subtle transition-colors hover:text-foreground disabled:opacity-50"
       >
         {visible ? (
           <EyeOff className="h-3.5 w-3.5" strokeWidth={1.75} aria-hidden="true" />

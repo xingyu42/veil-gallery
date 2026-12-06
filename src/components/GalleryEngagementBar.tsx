@@ -463,7 +463,7 @@ export default function GalleryEngagementBar({
           aria-busy={likePending}
           aria-pressed={liked}
           aria-label={liked ? `取消喜欢 ${galleryTitle}` : `喜欢 ${galleryTitle}`}
-          className={`inline-flex shrink-0 items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-medium transition-colors duration-150 ease-[var(--ease-out)] active:scale-95 ${
+          className={`inline-flex h-9 shrink-0 items-center gap-1.5 rounded-full px-3.5 text-xs font-medium transition-colors duration-150 ease-[var(--ease-out)] active:scale-95 sm:h-8 ${
             liked
               ? "bg-saved/15 text-foreground ring-1 ring-saved/30"
               : "bg-surface text-foreground hover:bg-surface-hover"
@@ -492,7 +492,7 @@ export default function GalleryEngagementBar({
           aria-label={
             bookmarked ? `取消收藏 ${galleryTitle}` : `收藏 ${galleryTitle}`
           }
-          className={`inline-flex shrink-0 items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-medium transition-colors duration-150 ease-[var(--ease-out)] active:scale-95 ${
+          className={`inline-flex h-9 shrink-0 items-center gap-1.5 rounded-full px-3.5 text-xs font-medium transition-colors duration-150 ease-[var(--ease-out)] active:scale-95 sm:h-8 ${
             bookmarked
               ? "bg-saved/15 text-foreground ring-1 ring-saved/30"
               : "bg-surface text-foreground hover:bg-surface-hover"
@@ -508,7 +508,7 @@ export default function GalleryEngagementBar({
       </div>
 
       {error && (
-        <p role="alert" className="text-right text-[11px] text-status-danger">
+        <p role="alert" className="text-right text-xs text-status-danger">
           {error}
         </p>
       )}

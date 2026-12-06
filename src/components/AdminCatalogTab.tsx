@@ -1278,7 +1278,7 @@ export default function AdminCatalogTab({
         </div>
 
         <span className="text-xs text-subtle">
-          支持双栏同屏联检或单表独立巡检
+          支持联动巡检，或切换至单表独立聚焦
         </span>
       </div>
 

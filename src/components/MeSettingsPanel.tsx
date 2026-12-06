@@ -5,8 +5,6 @@ import {
   CheckCircle2,
   Loader2,
   LogOut,
-  Mail,
-  ShieldAlert,
   X,
 } from "lucide-react";
 import { type FormEvent, useEffect, useId, useState } from "react";
@@ -71,7 +69,9 @@ function EmailVerificationSection({
     <form
       onSubmit={onVerifySubmit}
       className={
-        isRebinding ? "space-y-3 rounded-lg bg-background p-3.5" : "space-y-3"
+        isRebinding
+          ? "space-y-3 border-t border-border/70 pt-3.5"
+          : "space-y-3"
       }
       noValidate
     >
@@ -91,6 +91,7 @@ function EmailVerificationSection({
             placeholder="更换邮箱需先验证当前密码"
             autoComplete="current-password"
             disabled={submitting}
+            tone="surface"
           />
         </div>
       )}
@@ -102,7 +103,7 @@ function EmailVerificationSection({
         >
           {isRebinding ? "新邮箱地址" : "邮箱地址"}
         </label>
-        <div className="flex flex-col gap-2 sm:flex-row">
+        <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
           <input
             id={emailFieldId}
             name="email"
@@ -112,15 +113,13 @@ function EmailVerificationSection({
             onChange={(e) => onEmailInputChange(e.target.value)}
             placeholder="name@example.com"
             disabled={submitting}
-            className="h-10 min-w-0 flex-1 rounded-lg border border-border bg-background px-3 text-sm text-foreground placeholder:text-subtle disabled:opacity-60"
+            className="h-10 min-w-0 flex-1 rounded-lg border border-border bg-surface px-3 text-sm text-foreground placeholder:text-subtle transition-colors duration-150 ease-[var(--ease-out)] hover:bg-surface-hover focus:bg-surface-hover disabled:opacity-60"
           />
           <button
             type="button"
             onClick={onRequestCode}
             disabled={submitting || resendCooldown > 0}
-            className={`inline-flex h-10 shrink-0 items-center justify-center rounded-full px-4 text-xs font-medium tabular-nums text-foreground transition-colors duration-150 hover:bg-surface-hover disabled:opacity-50 ${
-              isRebinding ? "bg-surface" : "bg-background"
-            }`}
+            className="inline-flex h-9 shrink-0 items-center justify-center rounded-full border border-border bg-surface px-4 text-xs font-medium tabular-nums text-foreground transition-colors duration-150 ease-[var(--ease-out)] hover:bg-surface-hover active:scale-95 disabled:opacity-50"
           >
             {resendCooldown > 0 ? `重新发送 (${resendCooldown}s)` : "发送验证码"}
           </button>
@@ -135,7 +134,7 @@ function EmailVerificationSection({
           >
             6 位验证码
           </label>
-          <div className="flex flex-col gap-2 sm:flex-row">
+          <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
             <input
               id={emailCodeId}
               name="code"
@@ -147,12 +146,12 @@ function EmailVerificationSection({
               onChange={(e) => onEmailCodeChange(e.target.value)}
               placeholder="请输入 6 位数字验证码"
               disabled={submitting}
-              className="h-10 min-w-0 flex-1 rounded-lg border border-border bg-background px-3 font-mono text-sm tabular-nums text-foreground placeholder:font-sans placeholder:text-subtle disabled:opacity-60"
+              className="h-10 min-w-0 flex-1 rounded-lg border border-border bg-surface px-3 font-mono text-sm tabular-nums text-foreground placeholder:font-sans placeholder:text-subtle transition-colors duration-150 ease-[var(--ease-out)] hover:bg-surface-hover focus:bg-surface-hover disabled:opacity-60"
             />
             <button
               type="submit"
               disabled={submitting}
-              className="inline-flex h-10 shrink-0 items-center justify-center gap-1.5 rounded-full bg-accent px-4 text-xs font-medium text-accent-foreground transition-opacity duration-150 hover:opacity-90 disabled:opacity-60"
+              className="inline-flex h-9 shrink-0 items-center justify-center gap-1.5 rounded-full bg-accent px-4 text-xs font-medium text-accent-foreground transition-opacity duration-150 ease-[var(--ease-out)] hover:opacity-90 active:scale-95 disabled:opacity-60"
             >
               {submitting && (
                 <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
@@ -274,6 +273,7 @@ export function UnbindEmailDialog({
                 placeholder="请输入当前密码确认解绑"
                 autoComplete="current-password"
                 disabled={submitting}
+                tone="surface"
               />
             </div>
 
@@ -291,7 +291,7 @@ export function UnbindEmailDialog({
                 <button
                   type="button"
                   disabled={submitting}
-                  className="rounded-full bg-surface px-4 py-2 text-xs font-medium text-foreground transition-colors duration-150 ease-[var(--ease-out)] hover:bg-surface-hover disabled:opacity-60"
+                  className="inline-flex h-9 items-center justify-center rounded-full border border-border bg-surface px-4 text-xs font-medium text-foreground transition-colors duration-150 ease-[var(--ease-out)] hover:bg-surface-hover disabled:opacity-60"
                 >
                   取消
                 </button>
@@ -299,7 +299,7 @@ export function UnbindEmailDialog({
               <button
                 type="submit"
                 disabled={submitting || !currentPassword}
-                className="inline-flex items-center gap-1.5 rounded-full bg-accent px-4 py-2 text-xs font-medium text-accent-foreground transition-opacity duration-150 ease-[var(--ease-out)] hover:opacity-90 disabled:opacity-50"
+                className="inline-flex h-9 items-center justify-center gap-1.5 rounded-full bg-accent px-4 text-xs font-medium text-accent-foreground transition-opacity duration-150 ease-[var(--ease-out)] hover:opacity-90 disabled:opacity-50"
               >
                 {submitting && (
                   <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
@@ -429,6 +429,7 @@ export function DeleteAccountDialog({
                 placeholder="请输入当前密码确认注销"
                 autoComplete="current-password"
                 disabled={submitting}
+                tone="surface"
               />
             </div>
 
@@ -446,7 +447,7 @@ export function DeleteAccountDialog({
                 <button
                   type="button"
                   disabled={submitting}
-                  className="rounded-full bg-surface px-4 py-2 text-xs font-medium text-foreground transition-colors duration-150 ease-[var(--ease-out)] hover:bg-surface-hover disabled:opacity-60"
+                  className="inline-flex h-9 items-center justify-center rounded-full border border-border bg-surface px-4 text-xs font-medium text-foreground transition-colors duration-150 ease-[var(--ease-out)] hover:bg-surface-hover disabled:opacity-60"
                 >
                   取消
                 </button>
@@ -454,7 +455,7 @@ export function DeleteAccountDialog({
               <button
                 type="submit"
                 disabled={submitting || !acknowledged || !currentPassword}
-                className="inline-flex items-center gap-1.5 rounded-full bg-status-danger/15 px-4 py-2 text-xs font-medium text-status-danger transition-colors duration-150 ease-[var(--ease-out)] hover:bg-status-danger/25 disabled:opacity-50"
+                className="inline-flex h-9 items-center justify-center gap-1.5 rounded-full bg-status-danger/15 px-4 text-xs font-medium text-status-danger transition-colors duration-150 ease-[var(--ease-out)] hover:bg-status-danger/25 disabled:opacity-50"
               >
                 {submitting && (
                   <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
@@ -517,6 +518,7 @@ export function MeSettingsPanel() {
   if (!user) return null;
 
   const isRebinding = user.hasEmail;
+  const isAdmin = user.role === "admin";
 
   const resetEmailForm = () => {
     setEmailInput("");
@@ -663,11 +665,11 @@ export function MeSettingsPanel() {
   };
 
   return (
-    <div className="mx-auto max-w-2xl space-y-4">
+    <div className="mx-auto max-w-2xl divide-y divide-border border-y border-border">
       {/* Account Info */}
-      <section className="rounded-xl border border-border bg-surface p-5">
-        <h2 className="text-sm font-medium text-foreground">基本信息</h2>
-        <dl className="mt-4 grid grid-cols-1 gap-3 text-xs sm:grid-cols-2">
+      <section className="py-5 first:pt-4 last:pb-6">
+        <h2 className="text-sm font-semibold text-foreground">基本信息</h2>
+        <dl className="mt-3.5 grid grid-cols-1 gap-3 text-xs sm:grid-cols-2">
           <div>
             <dt className="text-subtle">用户名</dt>
             <dd className="mt-1 font-medium text-foreground">{user.username}</dd>
@@ -682,20 +684,17 @@ export function MeSettingsPanel() {
       </section>
 
       {/* Optional Email */}
-      <section className="rounded-xl border border-border bg-surface p-5">
-        <div className="flex items-center gap-2">
-          <Mail className="h-4 w-4 text-muted" strokeWidth={1.75} aria-hidden="true" />
-          <h2 className="text-sm font-medium text-foreground">绑定邮箱</h2>
-        </div>
+      <section className="py-5 first:pt-4 last:pb-6">
+        <h2 className="text-sm font-semibold text-foreground">绑定邮箱</h2>
 
         {!emailEnabled ? (
-          <p className="mt-2.5 text-xs leading-relaxed text-muted">
+          <p className="mt-2 text-xs leading-relaxed text-muted">
             当前站点暂未开放邮箱绑定与找回密码服务
           </p>
         ) : (
           <div className="mt-3 space-y-3.5">
             {emailNotice && (
-              <div className="flex items-start gap-2 rounded-lg bg-background px-3 py-2.5 text-xs text-foreground">
+              <div className="flex items-start gap-2 rounded-lg bg-surface px-3 py-2.5 text-xs text-foreground">
                 <CheckCircle2
                   className="mt-0.5 h-3.5 w-3.5 shrink-0 text-foreground"
                   strokeWidth={1.75}
@@ -707,7 +706,7 @@ export function MeSettingsPanel() {
 
             {user.hasEmail ? (
               <>
-                <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg bg-background px-3.5 py-2.5 text-xs">
+                <div className="flex flex-wrap items-center justify-between gap-3 text-xs">
                   <div>
                     <span className="text-subtle">已绑定邮箱：</span>
                     <span className="font-mono text-foreground">
@@ -722,7 +721,7 @@ export function MeSettingsPanel() {
                         resetEmailForm();
                         setEmailNotice(null);
                       }}
-                      className="rounded-full bg-surface px-3 py-1.5 text-xs font-medium text-foreground transition-colors duration-150 ease-[var(--ease-out)] hover:bg-surface-hover"
+                      className="inline-flex h-8 items-center justify-center rounded-full border border-border bg-surface px-3 text-xs font-medium text-foreground transition-colors duration-150 ease-[var(--ease-out)] hover:bg-surface-hover"
                     >
                       {rebindOpen ? "收起" : "更换邮箱"}
                     </button>
@@ -733,7 +732,7 @@ export function MeSettingsPanel() {
                         setEmailError(null);
                         setEmailNotice(null);
                       }}
-                      className="rounded-full bg-surface px-3 py-1.5 text-xs font-medium text-muted transition-colors duration-150 ease-[var(--ease-out)] hover:bg-surface-hover hover:text-foreground"
+                      className="inline-flex h-8 items-center justify-center rounded-full border border-border bg-surface px-3 text-xs font-medium text-muted transition-colors duration-150 ease-[var(--ease-out)] hover:bg-surface-hover hover:text-foreground"
                     >
                       解绑邮箱
                     </button>
@@ -798,8 +797,8 @@ export function MeSettingsPanel() {
       </section>
 
       {/* Change Password */}
-      <section className="rounded-xl border border-border bg-surface p-5">
-        <h2 className="text-sm font-medium text-foreground">修改密码</h2>
+      <section className="py-5 first:pt-4 last:pb-6">
+        <h2 className="text-sm font-semibold text-foreground">修改密码</h2>
         <p className="mt-1 text-xs text-muted">
           修改密码后，其他设备上的登录状态将自动失效
         </p>
@@ -824,6 +823,7 @@ export function MeSettingsPanel() {
               placeholder="请输入当前密码"
               autoComplete="current-password"
               disabled={passwordSubmitting}
+              tone="surface"
             />
           </div>
 
@@ -842,11 +842,12 @@ export function MeSettingsPanel() {
               placeholder="8–128 位字符"
               autoComplete="new-password"
               disabled={passwordSubmitting}
+              tone="surface"
             />
           </div>
 
           {passwordNotice && (
-            <div className="flex items-start gap-2 rounded-lg bg-background px-3 py-2.5 text-xs text-foreground">
+            <div className="flex items-start gap-2 rounded-lg bg-surface px-3 py-2.5 text-xs text-foreground">
               <CheckCircle2
                 className="mt-0.5 h-3.5 w-3.5 shrink-0 text-foreground"
                 strokeWidth={1.75}
@@ -879,10 +880,10 @@ export function MeSettingsPanel() {
       </section>
 
       {/* Session Security */}
-      <section className="rounded-xl border border-border bg-surface p-5">
+      <section className="py-5 first:pt-4 last:pb-6">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
-            <h2 className="text-sm font-medium text-foreground">登录设备安全</h2>
+            <h2 className="text-sm font-semibold text-foreground">登录设备安全</h2>
             <p className="mt-1 text-xs text-muted">
               使当前账号在所有设备上的登录立即下线，需重新登录
             </p>
@@ -891,7 +892,7 @@ export function MeSettingsPanel() {
             type="button"
             disabled={logoutAllPending}
             onClick={() => void handleLogoutAll()}
-            className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-full bg-background px-4 text-xs font-medium text-foreground transition-colors duration-150 ease-[var(--ease-out)] hover:bg-surface-hover active:scale-95 disabled:opacity-60"
+            className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-full border border-border bg-surface px-4 text-xs font-medium text-foreground transition-colors duration-150 ease-[var(--ease-out)] hover:bg-surface-hover active:scale-95 disabled:opacity-60"
           >
             {logoutAllPending ? (
               <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
@@ -912,38 +913,38 @@ export function MeSettingsPanel() {
       </section>
 
       {/* Danger Zone */}
-      <section className="rounded-xl border border-status-danger/25 bg-surface p-5">
+      <section className="py-5 first:pt-4 last:pb-6">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
-            <div className="flex items-center gap-1.5">
-              <ShieldAlert
-                className="h-4 w-4 text-status-danger"
-                strokeWidth={1.75}
-                aria-hidden="true"
-              />
-              <h2 className="text-sm font-medium text-foreground">危险操作</h2>
-            </div>
+            <h2 className="text-sm font-semibold text-status-danger">危险操作</h2>
             <p className="mt-1 text-xs text-muted">
-              永久注销账号并清除所有个人收藏、喜欢记录与观看历史
+              {isAdmin
+                ? "管理员账号不可直接自助注销"
+                : "永久注销账号并清除所有个人收藏、喜欢记录与观看历史"}
             </p>
           </div>
           <button
             type="button"
-            onClick={() => setDeleteDialogOpen(true)}
-            className="inline-flex h-9 shrink-0 items-center rounded-full bg-status-danger/15 px-4 text-xs font-medium text-status-danger transition-colors duration-150 ease-[var(--ease-out)] hover:bg-status-danger/25 active:scale-95"
+            disabled={isAdmin}
+            onClick={() => {
+              if (!isAdmin) setDeleteDialogOpen(true);
+            }}
+            className="inline-flex h-9 shrink-0 items-center rounded-full bg-status-danger/15 px-4 text-xs font-medium text-status-danger transition-colors duration-150 ease-[var(--ease-out)] hover:bg-status-danger/25 active:scale-95 disabled:cursor-not-allowed disabled:opacity-45"
           >
             注销账号
           </button>
         </div>
 
-        <DeleteAccountDialog
-          open={deleteDialogOpen}
-          onOpenChange={setDeleteDialogOpen}
-          onDeleted={() => setAuthenticatedUser(null)}
-          onUnauthorized={() => {
-            void refreshSession();
-          }}
-        />
+        {!isAdmin && (
+          <DeleteAccountDialog
+            open={deleteDialogOpen}
+            onOpenChange={setDeleteDialogOpen}
+            onDeleted={() => setAuthenticatedUser(null)}
+            onUnauthorized={() => {
+              void refreshSession();
+            }}
+          />
+        )}
       </section>
     </div>
   );

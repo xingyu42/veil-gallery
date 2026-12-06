@@ -271,9 +271,12 @@ export function AdminOverviewSection({
           aria-label="正在加载后台概览"
           className="divide-y divide-border border-b border-border"
         >
-          <div className="grid grid-cols-1 divide-y divide-border sm:grid-cols-2 sm:divide-x sm:divide-y-0 lg:grid-cols-4">
+          <div className="grid grid-cols-1 divide-y divide-border sm:grid-cols-2 sm:divide-y-0 lg:grid-cols-4 lg:divide-x">
             {[0, 1, 2, 3].map((idx) => (
-              <div key={idx} className="h-[68px] animate-pulse bg-surface/30" />
+              <div
+                key={idx}
+                className="h-[68px] animate-pulse border-border bg-surface/30 sm:[&:nth-child(odd)]:border-r sm:[&:nth-child(-n+2)]:border-b lg:[&:nth-child(odd)]:border-r-0 lg:[&:nth-child(-n+2)]:border-b-0"
+              />
             ))}
           </div>
           <div className="grid grid-cols-2 divide-x divide-border lg:grid-cols-4">
@@ -294,7 +297,7 @@ export function AdminOverviewSection({
             className="border-b border-border bg-surface/25"
           >
             <div className="grid grid-cols-1 divide-y divide-border sm:grid-cols-2 sm:divide-y-0 lg:grid-cols-4 lg:divide-x">
-              <div className="flex flex-col justify-between gap-2 px-4 py-3 sm:border-b sm:border-border sm:px-6 lg:border-b-0">
+              <div className="flex flex-col justify-between gap-2 border-border px-4 py-3 sm:px-6 sm:[&:nth-child(odd)]:border-r sm:[&:nth-child(-n+2)]:border-b lg:[&:nth-child(odd)]:border-r-0 lg:[&:nth-child(-n+2)]:border-b-0">
                 <div className="flex items-center justify-between gap-2">
                   <div className="flex items-center gap-2 text-xs text-muted">
                     <Database
@@ -335,7 +338,7 @@ export function AdminOverviewSection({
                 </div>
               </div>
 
-              <div className="flex flex-col justify-between gap-2 px-4 py-3 sm:border-b sm:border-l sm:border-border sm:px-6 lg:border-b-0 lg:border-l-0">
+              <div className="flex flex-col justify-between gap-2 border-border px-4 py-3 sm:px-6 sm:[&:nth-child(odd)]:border-r sm:[&:nth-child(-n+2)]:border-b lg:[&:nth-child(odd)]:border-r-0 lg:[&:nth-child(-n+2)]:border-b-0">
                 <div className="flex items-center justify-between gap-2">
                   <div className="flex items-center gap-2 text-xs text-muted">
                     <Server
@@ -376,7 +379,7 @@ export function AdminOverviewSection({
                 </div>
               </div>
 
-              <div className="flex flex-col justify-between gap-2 px-4 py-3 sm:px-6">
+              <div className="flex flex-col justify-between gap-2 border-border px-4 py-3 sm:px-6 sm:[&:nth-child(odd)]:border-r sm:[&:nth-child(-n+2)]:border-b lg:[&:nth-child(odd)]:border-r-0 lg:[&:nth-child(-n+2)]:border-b-0">
                 <div className="flex items-center justify-between gap-2">
                   <div className="flex items-center gap-2 text-xs text-muted">
                     <Mail
@@ -400,7 +403,7 @@ export function AdminOverviewSection({
                 </div>
               </div>
 
-              <div className="flex flex-col justify-between gap-2 px-4 py-3 sm:border-l sm:border-border sm:px-6 lg:border-l-0">
+              <div className="flex flex-col justify-between gap-2 border-border px-4 py-3 sm:px-6 sm:[&:nth-child(odd)]:border-r sm:[&:nth-child(-n+2)]:border-b lg:[&:nth-child(odd)]:border-r-0 lg:[&:nth-child(-n+2)]:border-b-0">
                 <div className="flex items-center justify-between gap-2">
                   <div className="flex items-center gap-2 text-xs text-muted">
                     <UserCheck
@@ -990,18 +993,38 @@ export default function AdminConsole({
               </span>
             </div>
 
-            <Link
-              href="/"
-              className="inline-flex h-7 items-center rounded-md px-2 text-xs text-muted transition-colors duration-150 ease-[var(--ease-out)] hover:bg-surface-hover hover:text-foreground"
-            >
-              返回前台
-            </Link>
+            <div className="flex items-center gap-1.5">
+              <Link
+                href="/"
+                className="inline-flex h-7 items-center rounded-md px-2 text-xs text-muted transition-colors duration-150 ease-[var(--ease-out)] hover:bg-surface-hover hover:text-foreground"
+              >
+                返回前台
+              </Link>
+              <button
+                type="button"
+                onClick={toggleTheme}
+                aria-label="切换明暗主题"
+                title="切换明暗主题"
+                className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md border border-border bg-background text-muted transition-colors duration-150 ease-[var(--ease-out)] hover:bg-surface-hover hover:text-foreground active:scale-95 lg:hidden"
+              >
+                <Sun
+                  className="theme-icon-dark h-3.5 w-3.5"
+                  strokeWidth={1.75}
+                  aria-hidden="true"
+                />
+                <Moon
+                  className="theme-icon-light h-3.5 w-3.5"
+                  strokeWidth={1.75}
+                  aria-hidden="true"
+                />
+              </button>
+            </div>
           </div>
 
           {/* Primary Navigation */}
           <Tabs.List
             aria-label="管理后台栏目"
-            className="flex items-center gap-1 overflow-x-auto px-2.5 py-2 whitespace-nowrap [scrollbar-width:none] [&::-webkit-scrollbar]:hidden lg:flex-col lg:items-stretch lg:gap-0 lg:space-y-1 lg:overflow-x-visible lg:p-2.5"
+            className="grid grid-cols-4 gap-1 px-3 py-1.5 lg:flex lg:flex-col lg:items-stretch lg:gap-0 lg:space-y-1 lg:p-2.5"
           >
             {ADMIN_TABS.map((tab) => {
               const Icon = TAB_ICONS[tab];
@@ -1009,10 +1032,10 @@ export default function AdminConsole({
                 <Tabs.Trigger
                   key={tab}
                   value={tab}
-                  className="group flex h-8 shrink-0 items-center gap-2.5 rounded-md px-2.5 text-[13px] text-muted transition-colors duration-150 ease-[var(--ease-out)] hover:bg-surface-hover/70 hover:text-foreground data-[state=active]:bg-surface data-[state=active]:font-medium data-[state=active]:text-foreground data-[state=active]:ring-1 data-[state=active]:ring-inset data-[state=active]:ring-border"
+                  className="group flex h-8 min-w-0 items-center justify-center gap-2 whitespace-nowrap rounded-md px-1.5 text-xs text-muted transition-colors duration-150 ease-[var(--ease-out)] hover:bg-surface-hover/70 hover:text-foreground focus-visible:outline-offset-[-2px] data-[state=active]:bg-surface data-[state=active]:font-medium data-[state=active]:text-foreground data-[state=active]:ring-1 data-[state=active]:ring-inset data-[state=active]:ring-border sm:justify-start sm:gap-2.5 sm:px-2.5 sm:text-[13px]"
                 >
                   <Icon
-                    className="h-4 w-4 shrink-0 text-subtle transition-colors duration-150 ease-[var(--ease-out)] group-hover:text-foreground group-data-[state=active]:text-foreground"
+                    className="hidden h-4 w-4 shrink-0 text-subtle transition-colors duration-150 ease-[var(--ease-out)] group-hover:text-foreground group-data-[state=active]:text-foreground sm:block"
                     strokeWidth={1.75}
                     aria-hidden="true"
                   />
@@ -1024,7 +1047,7 @@ export default function AdminConsole({
         </div>
 
         {/* Bottom Sidebar Dock */}
-        <div className="space-y-2.5 border-t border-border px-4 py-2.5 lg:p-3">
+        <div className="hidden space-y-2.5 border-t border-border p-3 lg:block">
           {overview && (
             <div
               aria-label="服务状态摘要"
