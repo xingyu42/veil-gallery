@@ -5,6 +5,7 @@ import { Analytics } from "@vercel/analytics/next";
 import Header from "@/components/Header";
 import Footer from "@/components/Footer";
 import BackToTop from "@/components/BackToTop";
+import MobileBottomNav from "@/components/MobileBottomNav";
 import { AuthProvider } from "@/components/AuthProvider";
 import { InteractionsProvider } from "@/components/InteractionsProvider";
 import { ThemeProvider } from "@/components/ThemeProvider";
@@ -90,6 +91,7 @@ export default function RootLayout({
               </main>
               <Footer />
               <BackToTop />
+              <MobileBottomNav />
             </InteractionsProvider>
           </AuthProvider>
           <ToasterProvider />

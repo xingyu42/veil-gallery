@@ -182,7 +182,8 @@ html[data-auth-hint="1"] .auth-login-fallback {
 }
 
 body:has([data-admin-shell]) > header,
-body:has([data-admin-shell]) > footer {
+body:has([data-admin-shell]) > footer,
+body:has([data-admin-shell]) > [data-mobile-bottom-nav] {
   display: none;
 }
 
@@ -478,6 +479,10 @@ body:has([data-admin-shell]) > footer {
   transition: right 200ms var(--ease-out);
 }
 
+.veil-lightbox-portal .yarl__slide {
+  transition: padding 180ms var(--ease-out);
+}
+
 .veil-lightbox-portal .yarl__carousel {
   opacity: 1 !important;
   transform: translate3d(
@@ -535,7 +540,8 @@ body:has([data-admin-shell]) > footer {
   .veil-lightbox-portal::before {
     transition: opacity 120ms ease;
   }
-  .veil-lightbox-portal .yarl__container {
+  .veil-lightbox-portal .yarl__container,
+  .veil-lightbox-portal .yarl__slide {
     transition: none;
   }
   .veil-lightbox-portal .yarl__carousel {

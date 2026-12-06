@@ -9,6 +9,12 @@ import {
   clampCoverRatio,
   getExplicitCoverRatio,
 } from "@/lib/cover-ratio";
+import { notifyBeforeFeedLeave } from "@/lib/feed-scroll-cache";
+import {
+  DESKTOP_NEW_TAB_MEDIA_QUERY,
+  markInAppNavigation,
+  shouldOpenCardInNewTab,
+} from "@/lib/in-app-navigation";
 import { imageUrl } from "@/lib/image-url";
 import { parseGalleryTitle } from "@/lib/gallery-title";
 import { useInteractions } from "./InteractionsProvider";
@@ -101,9 +107,37 @@ export default function GalleryCard({
   const [hovering, setHovering] = useState(false);
   const [activeFrameIdx, setActiveFrameIdx] = useState(0);
   const [coverFailed, setCoverFailed] = useState(false);
+  const [openInNewTab, setOpenInNewTab] = useState(true);
   const hoverTimerRef = useRef<number | null>(null);
   const fetchingRef = useRef(false);
   const cardRectRef = useRef<{ left: number; width: number } | null>(null);
+
+  useEffect(() => {
+    setOpenInNewTab(shouldOpenCardInNewTab());
+    if (typeof window === "undefined") return;
+
+    const update = () => {
+      setOpenInNewTab(shouldOpenCardInNewTab());
+    };
+
+    const mql =
+      typeof window.matchMedia === "function"
+        ? window.matchMedia(DESKTOP_NEW_TAB_MEDIA_QUERY)
+        : null;
+    if (mql && typeof mql.addEventListener === "function") {
+      mql.addEventListener("change", update);
+      return () => {
+        mql.removeEventListener("change", update);
+      };
+    }
+
+    if (typeof window.addEventListener === "function") {
+      window.addEventListener("resize", update);
+      return () => {
+        window.removeEventListener("resize", update);
+      };
+    }
+  }, []);
 
   useEffect(() => {
     setCoverFailed(false);
@@ -366,15 +400,29 @@ export default function GalleryCard({
         )}
         <Link
           href={href}
-          target="_blank"
-          rel="noopener noreferrer"
+          target={openInNewTab ? "_blank" : undefined}
+          rel={openInNewTab ? "noopener noreferrer" : undefined}
           prefetch={false}
+          onClick={(e) => {
+            if (
+              openInNewTab ||
+              e.metaKey ||
+              e.ctrlKey ||
+              e.shiftKey ||
+              e.altKey ||
+              e.button !== 0
+            ) {
+              return;
+            }
+            notifyBeforeFeedLeave();
+            markInAppNavigation();
+          }}
           className="min-w-0 flex-1 focus-visible:outline-none after:absolute after:inset-0 after:z-[1] after:rounded-xl focus-visible:after:outline-2 focus-visible:after:outline-foreground focus-visible:after:outline-offset-2"
         >
           <h2 className="truncate text-[13px] leading-snug text-foreground/90 transition-colors duration-150 group-hover:text-foreground">
             {parsed.primaryTitle}
           </h2>
-          <span className="sr-only">（在新标签页打开）</span>
+          {openInNewTab && <span className="sr-only">（在新标签页打开）</span>}
         </Link>
         <div className="flex shrink-0 items-center gap-1">
           <span className="text-[11px] tabular-nums text-subtle">

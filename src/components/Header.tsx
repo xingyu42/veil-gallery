@@ -30,9 +30,9 @@ import { useTheme } from "./ThemeProvider";
 const HEADER_SCROLL_THRESHOLD_PX = 8;
 
 const NAV_ITEMS = [
-  { href: "/", label: "发现" },
-  { href: "/popular", label: "热门" },
-  { href: "/tags", label: "标签" },
+  { href: "/", label: "发现", hideOnMobile: true },
+  { href: "/popular", label: "热门", hideOnMobile: true },
+  { href: "/tags", label: "标签", hideOnMobile: false },
 ] as const;
 
 export default function Header() {
@@ -201,7 +201,7 @@ export default function Header() {
                   key={item.href}
                   href={item.href}
                   aria-current={active ? "page" : undefined}
-                  className={`py-2 transition-colors duration-150 ease-[var(--ease-out)] sm:py-1 ${
+                  className={`${item.hideOnMobile ? "hidden md:inline-block" : "inline-block"} py-2 transition-colors duration-150 ease-[var(--ease-out)] sm:py-1 ${
                     active
                       ? "font-medium text-foreground"
                       : "text-muted hover:text-foreground"
@@ -265,15 +265,6 @@ export default function Header() {
         </form>
 
         <div className="ml-auto flex shrink-0 items-center justify-end gap-1 sm:gap-2 md:ml-0 md:justify-self-end">
-          <Link
-            href="/search"
-            aria-label="搜索"
-            title="搜索"
-            className="flex h-10 w-10 items-center justify-center rounded-full text-muted transition-colors duration-150 ease-[var(--ease-out)] hover:bg-surface hover:text-foreground sm:h-8 sm:w-8 md:hidden"
-          >
-            <Search className="h-4 w-4" strokeWidth={1.75} />
-          </Link>
-
           {authenticated && user ? (
             <DropdownMenu.Root modal={false}>
               <DropdownMenu.Trigger asChild>
