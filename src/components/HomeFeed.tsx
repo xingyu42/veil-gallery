@@ -4,7 +4,7 @@ import Link from "next/link";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Bookmark, ChevronDown } from "lucide-react";
 import InfiniteGalleries from "./InfiniteGalleries";
-import MasonryGrid from "./MasonryGrid";
+import MasonryGrid, { MASONRY_GRID_CLASS_BY_DENSITY } from "./MasonryGrid";
 import { useAuth } from "./AuthProvider";
 import { useInteractions } from "./InteractionsProvider";
 import {
@@ -36,19 +36,31 @@ interface Props {
   initialTab?: "feed" | "saved";
 }
 
+const SKELETON_ASPECT_RATIOS = [
+  "3 / 4",
+  "4 / 5",
+  "2 / 3",
+  "3 / 4",
+  "4 / 5",
+  "2 / 3",
+  "3 / 4",
+  "4 / 5",
+  "3 / 4",
+  "2 / 3",
+] as const;
+
 function MasonryLoadingSkeleton() {
-  const heights = [320, 240, 360, 280, 300, 260, 340, 290, 310, 250];
   return (
     <div
       role="status"
       aria-label="正在加载图集"
-      className="grid grid-cols-2 gap-2.5 sm:grid-cols-3 sm:gap-3.5 lg:grid-cols-4 lg:gap-4 xl:grid-cols-5"
+      className={`${MASONRY_GRID_CLASS_BY_DENSITY.default} gap-y-3.5 sm:gap-y-5`}
     >
-      {heights.map((h, idx) => (
+      {SKELETON_ASPECT_RATIOS.map((ratio, idx) => (
         <div
           key={idx}
-          style={{ height: `${h}px` }}
-          className="animate-pulse rounded-xl bg-placeholder"
+          style={{ aspectRatio: ratio }}
+          className="w-full animate-pulse rounded-xl bg-placeholder"
         />
       ))}
     </div>

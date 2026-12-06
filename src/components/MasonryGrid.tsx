@@ -64,7 +64,7 @@ const BREAKPOINT_QUERIES_BY_DENSITY: Record<
   ],
 };
 
-const GRID_CLASS_BY_DENSITY: Record<MasonryGridDensity, string> = {
+export const MASONRY_GRID_CLASS_BY_DENSITY: Record<MasonryGridDensity, string> = {
   default:
     "grid auto-cols-[minmax(0,1fr)] grid-cols-2 items-start gap-x-2.5 sm:grid-cols-3 sm:gap-x-3.5 lg:grid-cols-4 lg:gap-x-4 min-[1360px]:grid-cols-5",
   compact:
@@ -471,7 +471,7 @@ export default function MasonryGrid({
             }
           : undefined
       }
-      className={GRID_CLASS_BY_DENSITY[density]}
+      className={MASONRY_GRID_CLASS_BY_DENSITY[density]}
     >
       {placements.map(({ item, index, ratio, col, span }) => {
         const safeCol = Math.min(Math.max(0, col), activeCols - 1);

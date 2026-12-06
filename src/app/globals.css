@@ -103,6 +103,7 @@ body {
   min-height: 100vh;
   overflow-x: clip;
   caret-color: var(--foreground);
+  text-autospace: normal;
 }
 
 @supports (scrollbar-gutter: stable) {
@@ -145,6 +146,14 @@ button {
   button:not(:disabled),
   [role="button"]:not([aria-disabled="true"]) {
     cursor: pointer;
+  }
+}
+
+@media (max-width: 767px) {
+  input,
+  textarea,
+  select {
+    font-size: max(16px, 1em);
   }
 }
 

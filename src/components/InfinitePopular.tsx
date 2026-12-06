@@ -3,6 +3,11 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import MasonryGrid from "./MasonryGrid";
 import type { PopularPage } from "@/lib/gallery-views";
+import {
+  describeUpstreamError,
+  UPSTREAM_FORBIDDEN,
+  UPSTREAM_RATE_LIMIT,
+} from "@/lib/upstream-error-messages";
 
 export type PopularPageData = Pick<
   PopularPage,
@@ -10,6 +15,43 @@ export type PopularPageData = Pick<
 >;
 
 const FETCH_TIMEOUT_MS = 15_000;
+
+function isTimeoutError(error: unknown): boolean {
+  if (typeof error !== "object" || error === null) return false;
+  const name =
+    "name" in error
+      ? String((error as { name?: unknown }).name).toLowerCase()
+      : "";
+  const message =
+    "message" in error
+      ? String((error as { message?: unknown }).message).toLowerCase()
+      : "";
+  return (
+    name === "timeouterror" ||
+    name === "aborterror" ||
+    message.includes("timeout") ||
+    message.includes("aborted") ||
+    message.includes("timed out")
+  );
+}
+
+function isNetworkError(error: unknown): boolean {
+  if (typeof error !== "object" || error === null) return false;
+  const name =
+    "name" in error
+      ? String((error as { name?: unknown }).name).toLowerCase()
+      : "";
+  const message =
+    "message" in error
+      ? String((error as { message?: unknown }).message).toLowerCase()
+      : "";
+  return (
+    name === "typeerror" ||
+    /failed to fetch|load failed|network|econn|enotfound|offline|socket/i.test(
+      message
+    )
+  );
+}
 
 /**
  * Infinite scroll over /api/popular-galleries. Unlike InfiniteGalleries the
@@ -28,7 +70,7 @@ export default function InfinitePopular({
   const [items, setItems] = useState(initial.items);
   const [hasMore, setHasMore] = useState(initial.has_next);
   const [loading, setLoading] = useState(false);
-  const [error, setError] = useState(false);
+  const [error, setError] = useState<string | null>(null);
   const sentinelRef = useRef<HTMLDivElement>(null);
   const loadingRef = useRef(false);
   const offsetRef = useRef(initial.next_offset);
@@ -39,13 +81,25 @@ export default function InfinitePopular({
     if (loadingRef.current || !hasMoreRef.current) return;
     loadingRef.current = true;
     setLoading(true);
-    setError(false);
+    setError(null);
     try {
       const res = await fetch(
         `/api/popular-galleries?window=${window}&limit=${pageSize}&offset=${offsetRef.current}`,
         { signal: AbortSignal.timeout(FETCH_TIMEOUT_MS) }
       );
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      if (!res.ok) {
+        const body = (await res.json().catch(() => ({}))) as {
+          message?: string;
+          error?: string;
+        };
+        if (res.status === 429) {
+          throw new Error(UPSTREAM_RATE_LIMIT);
+        }
+        if (res.status === 403) {
+          throw new Error(UPSTREAM_FORBIDDEN);
+        }
+        throw new Error(body.message || body.error || `HTTP ${res.status}`);
+      }
       const data: PopularPageData = await res.json();
       const seen = seenRef.current;
       const fresh = data.items.filter((g) => !seen.has(g.id));
@@ -54,8 +108,22 @@ export default function InfinitePopular({
       offsetRef.current = data.next_offset;
       hasMoreRef.current = data.has_next;
       setHasMore(data.has_next);
-    } catch {
-      setError(true);
+    } catch (caught) {
+      if (isTimeoutError(caught)) {
+        setError("请求超时，请稍后重试");
+      } else if (isNetworkError(caught)) {
+        setError("网络异常，请检查网络后重试");
+      } else {
+        const raw = caught instanceof Error ? caught.message : "";
+        setError(
+          describeUpstreamError(
+            raw,
+            "当前访问较繁忙，请稍后再试",
+            "当前访问受限，请稍后再试",
+            "榜单加载失败，请稍后重试"
+          )
+        );
+      }
     } finally {
       setLoading(false);
       loadingRef.current = false;
@@ -64,7 +132,7 @@ export default function InfinitePopular({
 
   useEffect(() => {
     const el = sentinelRef.current;
-    if (!el) return;
+    if (!el || !hasMore || error) return;
     const obs = new IntersectionObserver(
       (entries) => {
         if (entries[0]?.isIntersecting) void loadMore();
@@ -73,7 +141,7 @@ export default function InfinitePopular({
     );
     obs.observe(el);
     return () => obs.disconnect();
-  }, [loadMore]);
+  }, [error, hasMore, items.length, loadMore]);
 
   return (
     <div>
@@ -98,7 +166,7 @@ export default function InfinitePopular({
           role="alert"
           className="py-4 text-center text-sm text-status-danger"
         >
-          加载失败
+          {error}
           <button
             type="button"
             onClick={() => void loadMore()}

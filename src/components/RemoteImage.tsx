@@ -160,6 +160,17 @@ export default function RemoteImage({
     );
   }
 
+  const imgClassName = [
+    fill ? "relative" : "",
+    /\btransition(?:-opacity|-all)?\b/.test(className)
+      ? ""
+      : "transition-opacity duration-150 ease-[var(--ease-out)]",
+    className,
+    !loaded ? "opacity-0" : "",
+  ]
+    .filter(Boolean)
+    .join(" ");
+
   return (
     <div
       className={
@@ -184,7 +195,7 @@ export default function RemoteImage({
         ref={imgRef}
         src={src}
         alt={alt}
-        className={`${fill ? "relative " : ""}${className}${!fill && !loaded ? " opacity-0" : ""}`}
+        className={imgClassName}
         loading={priority ? "eager" : "lazy"}
         fetchPriority={priority ? "high" : "auto"}
         decoding="async"
