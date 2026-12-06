@@ -1,8 +1,15 @@
-import { adminNotFoundResponse } from "@/lib/admin-auth";
+import { adminNotFoundResponse, requireAdminContext } from "@/lib/admin-auth";
+import { readSessionTokenFromRequest } from "@/lib/auth-session";
 
 export const runtime = "nodejs";
 
-function handleAdminCatchAll(req: Request) {
+async function handleAdminCatchAll(req: Request) {
+  if (readSessionTokenFromRequest(req)) {
+    const ctx = await requireAdminContext(req);
+    if (!ctx.ok) {
+      return ctx.response;
+    }
+  }
   return adminNotFoundResponse(req);
 }
 

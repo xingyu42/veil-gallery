@@ -261,6 +261,49 @@ describe("POST /api/me/email/request-code", () => {
       error: "新邮箱不能与当前邮箱相同",
     });
     expect(mocks.sendVerificationCodeEmail).not.toHaveBeenCalled();
+
+    // Rebind password verification is rate-limited per account (429) BEFORE querying DB when hasEmail is true
+    (db.query as ReturnType<typeof vi.fn>).mockClear();
+    mocks.getSession.mockResolvedValueOnce({
+      user: { ...MEMBER_UNBOUND, hasEmail: true, emailMasked: "ol***@qq.com" },
+      tokenHash: "sess-hash-21",
+      refreshedCookieValue: null,
+    });
+    mocks.checkMeSensitivePasswordRateLimit.mockResolvedValueOnce({
+      allowed: false,
+      limit: 10,
+      remaining: 0,
+      resetMs: 31_000,
+    });
+    const limitedBeforeDb = await requestCodePOST(
+      makeJsonReq("http://localhost:3000/api/me/email/request-code", "POST", {
+        email: "new@gmail.com",
+        currentPassword: "WrongPassword!",
+      })
+    );
+    expect(limitedBeforeDb.status).toBe(429);
+    expect(limitedBeforeDb.headers.get("Retry-After")).toBe("31");
+    await expect(limitedBeforeDb.json()).resolves.toEqual({
+      error: "密码校验尝试过多，请稍后再试",
+    });
+    expect(mocks.checkMeSensitivePasswordRateLimit).toHaveBeenCalledWith(21);
+    expect(db.query).not.toHaveBeenCalled();
+
+    // Even with stale session cache (hasEmail: false), rebind still rate-limits BEFORE scrypt
+    mocks.checkMeSensitivePasswordRateLimit.mockResolvedValueOnce({
+      allowed: false,
+      limit: 10,
+      remaining: 0,
+      resetMs: 25_000,
+    });
+    const limitedAfterDbLookup = await requestCodePOST(
+      makeJsonReq("http://localhost:3000/api/me/email/request-code", "POST", {
+        email: "new@gmail.com",
+        currentPassword: "WrongPassword!",
+      })
+    );
+    expect(limitedAfterDbLookup.status).toBe(429);
+    expect(limitedAfterDbLookup.headers.get("Retry-After")).toBe("25");
   });
 
   it("checks rate limits before querying target email conflicts, blocks 409 conflicts, and issues 10-min hashed bind_email code", async () => {

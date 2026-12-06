@@ -29,6 +29,7 @@ vi.mock("next/cache", () => ({
 
 import {
   filterHiddenGalleryItems,
+  GALLERY_HIDDEN_READY_KEY,
   GALLERY_HIDDEN_SET_KEY,
   GALLERY_VISIBILITY_TTL_S,
   galleryVisibilityKey,
@@ -46,6 +47,7 @@ beforeEach(() => {
 describe("gallery-hidden", () => {
   it("exports constants and rejects invalid gallery IDs without querying Redis or DB", async () => {
     expect(GALLERY_HIDDEN_SET_KEY).toBe("gallery:hidden");
+    expect(GALLERY_HIDDEN_READY_KEY).toBe("gallery:hidden:ready");
     expect(GALLERY_VISIBILITY_TTL_S).toBe(300);
     expect(galleryVisibilityKey(447)).toBe("gallery:vis:447");
 
@@ -136,27 +138,31 @@ describe("gallery-hidden", () => {
     warnSpy.mockRestore();
   });
 
-  it("hideGallery overwrites gallery:vis:{id} with EX 300, sets TTL on gallery:hidden (retrying once on failure), removes popular, and invalidates all catalog caches", async () => {
+  it("hideGallery deletes gallery:vis:{id}, re-reads DB, syncs gallery:hidden permanently with ready marker (no EXPIRE, retrying once), removes popular, and invalidates all catalog caches", async () => {
     const queries: Array<{ sql: string; params: unknown[] }> = [];
     const db: DbClient = {
       query: vi.fn(async (sql: string, params: unknown[] = []): Promise<DbRow[]> => {
         queries.push({ sql, params });
+        if (/SELECT\s+hidden_at\s+FROM\s+galleries/i.test(sql)) {
+          return [{ hidden_at: "2026-12-06T00:00:00.000Z" }];
+        }
         return [];
       }),
     };
     const redis = {
-      set: vi
+      del: vi.fn().mockResolvedValue(1),
+      set: vi.fn().mockResolvedValue("OK"),
+      sadd: vi
         .fn()
         .mockRejectedValueOnce(new Error("transient redis error"))
-        .mockResolvedValue("OK"),
-      sadd: vi.fn().mockResolvedValue(1),
+        .mockResolvedValue(1),
       expire: vi.fn().mockResolvedValue(1),
     };
     mocks.getRedis.mockReturnValue(redis);
 
     await hideGallery(db, 447);
 
-    expect(queries).toHaveLength(1);
+    expect(queries).toHaveLength(2);
     expect(queries[0]!.sql).toMatch(
       /INSERT\s+INTO\s+galleries\s*\(\s*id,\s*title,\s*search_title,\s*uploaded_images,\s*cover_image_id,\s*updated_at,\s*hidden_at\s*\)/i
     );
@@ -167,14 +173,17 @@ describe("gallery-hidden", () => {
       /ON\s+CONFLICT\s*\(\s*id\s*\)\s+DO\s+UPDATE\s+SET\s+hidden_at\s*=\s*COALESCE\(\s*galleries\.hidden_at,\s*NOW\(\)\s*\)/i
     );
     expect(queries[0]!.params).toEqual([447, "Gallery #447"]);
+    expect(queries[1]!.sql).toMatch(
+      /SELECT\s+hidden_at\s+FROM\s+galleries\s+WHERE\s+id\s*=\s*\$1\s+LIMIT\s+1/i
+    );
+    expect(queries[1]!.params).toEqual([447]);
 
-    // Retried once and succeeded on second attempt
-    expect(redis.set).toHaveBeenCalledTimes(2);
-    expect(redis.set).toHaveBeenLastCalledWith("gallery:vis:447", "hidden", {
-      ex: 300,
-    });
-    expect(redis.sadd).toHaveBeenCalledWith("gallery:hidden", "447");
-    expect(redis.expire).toHaveBeenCalledWith("gallery:hidden", 300);
+    // Retried once and succeeded on second attempt; never calls expire on gallery:hidden
+    expect(redis.del).toHaveBeenCalledWith("gallery:vis:447");
+    expect(redis.sadd).toHaveBeenCalledTimes(2);
+    expect(redis.sadd).toHaveBeenLastCalledWith("gallery:hidden", "447");
+    expect(redis.set).toHaveBeenCalledWith(GALLERY_HIDDEN_READY_KEY, "1");
+    expect(redis.expire).not.toHaveBeenCalled();
     expect(mocks.removeGalleryFromPopular).toHaveBeenCalledWith(
       447,
       "all_windows"
@@ -222,16 +231,22 @@ describe("gallery-hidden", () => {
     warnSpy.mockRestore();
   });
 
-  it("unhideGallery clears hidden_at, overwrites gallery:vis:{id} to visible, updates gallery:hidden with TTL, and invalidates all catalog caches", async () => {
+  it("unhideGallery clears hidden_at, deletes gallery:vis:{id} without blindly setting visible, re-reads DB to prevent out-of-order ISR poisoning, and syncs gallery:hidden without TTL", async () => {
     const queries: Array<{ sql: string; params: unknown[] }> = [];
+    let dbHiddenAt: string | null = null;
     const db: DbClient = {
       query: vi.fn(async (sql: string, params: unknown[] = []): Promise<DbRow[]> => {
         queries.push({ sql, params });
+        if (/SELECT\s+hidden_at\s+FROM\s+galleries/i.test(sql)) {
+          return [{ hidden_at: dbHiddenAt }];
+        }
         return [];
       }),
     };
     const redis = {
+      del: vi.fn().mockResolvedValue(1),
       set: vi.fn().mockResolvedValue("OK"),
+      sadd: vi.fn().mockResolvedValue(1),
       srem: vi.fn().mockResolvedValue(1),
       expire: vi.fn().mockResolvedValue(1),
     };
@@ -239,16 +254,23 @@ describe("gallery-hidden", () => {
 
     await unhideGallery(db, 447);
 
-    expect(queries).toHaveLength(1);
+    expect(queries).toHaveLength(2);
     expect(queries[0]!.sql).toMatch(
       /UPDATE\s+galleries\s+SET\s+hidden_at\s*=\s*NULL\s+WHERE\s+id\s*=\s*\$1\s+RETURNING\s+id/i
     );
     expect(queries[0]!.params).toEqual([447]);
-    expect(redis.set).toHaveBeenCalledWith("gallery:vis:447", "visible", {
-      ex: 300,
-    });
+    expect(queries[1]!.sql).toMatch(
+      /SELECT\s+hidden_at\s+FROM\s+galleries\s+WHERE\s+id\s*=\s*\$1\s+LIMIT\s+1/i
+    );
+    expect(redis.del).toHaveBeenCalledWith("gallery:vis:447");
     expect(redis.srem).toHaveBeenCalledWith("gallery:hidden", "447");
-    expect(redis.expire).toHaveBeenCalledWith("gallery:hidden", 300);
+    expect(redis.set).toHaveBeenCalledWith(GALLERY_HIDDEN_READY_KEY, "1");
+    expect(redis.set).not.toHaveBeenCalledWith(
+      "gallery:vis:447",
+      "visible",
+      expect.anything()
+    );
+    expect(redis.expire).not.toHaveBeenCalled();
     expect(mocks.revalidateTag).toHaveBeenCalledWith(PUBLIC_CATALOG_CACHE_TAG);
     expect(mocks.revalidatePath).toHaveBeenCalledWith("/gallery/447");
     expect(mocks.revalidatePath).toHaveBeenCalledWith("/");
@@ -258,8 +280,24 @@ describe("gallery-hidden", () => {
       "/api/gallery/447/images"
     );
 
+    // Out-of-order race: concurrent hideGallery won in DB before unhideGallery's Redis sync runs ->
+    // re-read sees hidden_at != null, so unhideGallery reinforces SADD and never writes "visible".
+    vi.clearAllMocks();
+    dbHiddenAt = "2026-12-06T01:00:00.000Z";
+    await unhideGallery(db, 447);
+    expect(redis.del).toHaveBeenCalledWith("gallery:vis:447");
+    expect(redis.sadd).toHaveBeenCalledWith("gallery:hidden", "447");
+    expect(redis.srem).not.toHaveBeenCalled();
+    expect(redis.set).toHaveBeenCalledWith(GALLERY_HIDDEN_READY_KEY, "1");
+    expect(redis.set).not.toHaveBeenCalledWith(
+      "gallery:vis:447",
+      "visible",
+      expect.anything()
+    );
+
     // Transactional audit mode embeds admin_audit_logs insert & trim in one CTE
     queries.length = 0;
+    mocks.getRedis.mockReturnValue(null);
     await unhideGallery(db, 447, {
       audit: {
         actorUserId: 1,
@@ -338,7 +376,32 @@ describe("gallery-hidden", () => {
     });
     expect(bothFailed).toEqual({ ok: false, items: [] });
 
-    // 5. Neither DB nor Redis configured -> passes through items
+    // 5. Cold/uninitialized Redis (no vis keys, no hidden set, no ready marker) -> strict mode fails closed
+    const coldRedis = {
+      mget: vi.fn().mockResolvedValue([null, null, null]),
+      smismember: vi.fn().mockResolvedValue([0, 0, 0]),
+      exists: vi.fn().mockResolvedValue(0),
+    };
+    mocks.getRedis.mockReturnValue(coldRedis);
+    const coldStrict = await filterHiddenGalleryItems(sampleItems, {
+      db: brokenDb,
+      strict: true,
+    });
+    expect(coldStrict).toEqual({ ok: false, items: [] });
+    expect(coldRedis.exists).toHaveBeenCalledWith(
+      GALLERY_HIDDEN_READY_KEY,
+      GALLERY_HIDDEN_SET_KEY
+    );
+
+    // 6. Initialized empty Redis (gallery:hidden:ready marker present) -> strict mode trusts empty set
+    coldRedis.exists.mockResolvedValueOnce(1);
+    const readyEmpty = await filterHiddenGalleryItems(sampleItems, {
+      db: brokenDb,
+      strict: true,
+    });
+    expect(readyEmpty).toEqual({ ok: true, items: sampleItems });
+
+    // 7. Neither DB nor Redis configured -> passes through items
     mocks.getDb.mockReturnValue(null);
     mocks.getRedis.mockReturnValue(null);
     const unconfigured = await filterHiddenGalleryItems(sampleItems, {

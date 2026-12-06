@@ -264,7 +264,9 @@ describe("POST /api/auth/password-reset/request", () => {
     expect(issueQuery!.sql).toMatch(
       /WITH\s+locked_user\s+AS\s*\(\s*SELECT\s+id\s+FROM\s+users\s+WHERE\s+id\s*=\s*\$1\s+FOR\s+UPDATE/i
     );
-    expect(issueQuery!.sql).toMatch(/SELECT\s+\$2,\s*id,\s*\$3,\s*\$4,\s*\$5::timestamptz\s+FROM\s+locked_user/i);
+    expect(issueQuery!.sql).toMatch(
+      /SELECT\s+\$2,\s*locked_user\.id,\s*\$3,\s*\$4,\s*\$5::timestamptz\s+FROM\s+locked_user\s+CROSS\s+JOIN\s*\(\s*SELECT\s+COUNT\(\*\)\s+AS\s+invalidated_count\s+FROM\s+inv\s*\)\s+AS\s+_inv_done/i
+    );
     expect(mocks.sendVerificationCodeEmail).toHaveBeenCalledWith({
       to: "Bound@qq.com",
       purpose: "reset_password",

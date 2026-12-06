@@ -2,7 +2,10 @@ import { NextRequest, NextResponse } from "next/server";
 import { getClientIp } from "@/lib/auth-csrf";
 import { isGalleryHidden } from "@/lib/gallery-hidden";
 import { recordGalleryView } from "@/lib/gallery-views";
-import { checkGalleryViewRateLimit } from "@/lib/rate-limit";
+import {
+  checkGalleryViewIpRateLimit,
+  checkGalleryViewRateLimit,
+} from "@/lib/rate-limit";
 
 export const runtime = "nodejs";
 
@@ -44,6 +47,12 @@ export async function POST(req: NextRequest) {
   }
 
   const ip = getClientIp(req);
+  const ipLimit = await checkGalleryViewIpRateLimit(ip);
+  if (!ipLimit.allowed) {
+    console.info(`[gallery-views] skip:ip-rate ip=${ip} id=${id}`);
+    return new NextResponse(null, { status: 204, headers: NO_STORE });
+  }
+
   const limit = await checkGalleryViewRateLimit(ip, id);
   if (!limit.allowed) {
     console.info(`[gallery-views] skip:rate ip=${ip} id=${id}`);

@@ -366,8 +366,18 @@ describe("POST /api/me/history/[galleryId]", () => {
     expect(unauth.headers.get("Cache-Control")).toBe("private, no-store");
   });
 
-  it("short-circuits with 204 when user.historyPaused is true without touching rate limit, DB, or enrichment", async () => {
-    const db: DbClient = { query: vi.fn() };
+  it("does not short-circuit on stale cached user.historyPaused and relies on the authoritative FOR SHARE DB CTE", async () => {
+    const queries: Array<{ sql: string; params: unknown[] }> = [];
+    let dbAllowsRecording = true;
+    const db: DbClient = {
+      query: vi.fn(async (sql: string, params: unknown[] = []): Promise<DbRow[]> => {
+        queries.push({ sql, params });
+        if (/INSERT\s+INTO\s+user_view_history/i.test(sql)) {
+          return [{ recorded: dbAllowsRecording }];
+        }
+        return [];
+      }),
+    };
     mocks.getDb.mockReturnValue(db);
     mocks.getSession.mockResolvedValue({
       user: makeMember({ historyPaused: true }),
@@ -375,16 +385,32 @@ describe("POST /api/me/history/[galleryId]", () => {
       refreshedCookieValue: null,
     });
 
-    const res = await POST_ITEM(makeItemHistoryRequest("POST", "447"), {
+    // Cached historyPaused=true, but DB resumed -> records history & enriches
+    const resumedRes = await POST_ITEM(makeItemHistoryRequest("POST", "447"), {
       params: Promise.resolve({ galleryId: "447" }),
     });
+    expect(resumedRes.status).toBe(204);
+    expect(resumedRes.headers.get("Cache-Control")).toBe("private, no-store");
+    expect(mocks.checkMeInteractRateLimit).toHaveBeenCalledWith(21);
+    expect(queries.some((q) => /history_paused\s*=\s*FALSE[\s\S]*FOR\s+SHARE/i.test(q.sql))).toBe(
+      true
+    );
+    expect(mocks.scheduleMissingGalleryEnrichment).toHaveBeenCalledWith(db, 447);
 
-    expect(res.status).toBe(204);
-    expect(res.headers.get("Cache-Control")).toBe("private, no-store");
-    expect(mocks.checkMeInteractRateLimit).not.toHaveBeenCalled();
-    expect(db.query).not.toHaveBeenCalled();
+    // DB confirms history_paused=true (recorded: false) -> returns 204 without trimming or enriching
+    queries.length = 0;
+    mocks.scheduleMissingGalleryEnrichment.mockClear();
+    dbAllowsRecording = false;
+    const pausedRes = await POST_ITEM(makeItemHistoryRequest("POST", "448"), {
+      params: Promise.resolve({ galleryId: "448" }),
+    });
+    expect(pausedRes.status).toBe(204);
+    expect(queries).toHaveLength(1);
     expect(mocks.scheduleMissingGalleryEnrichment).not.toHaveBeenCalled();
 
+    // Invalid galleryId still fails fast with 400 before rate limit or DB
+    mocks.checkMeInteractRateLimit.mockClear();
+    queries.length = 0;
     for (const badId of ["0", "abc", "-1"]) {
       const badPausedRes = await POST_ITEM(makeItemHistoryRequest("POST", badId), {
         params: Promise.resolve({ galleryId: badId }),
@@ -393,7 +419,7 @@ describe("POST /api/me/history/[galleryId]", () => {
       expect(badPausedRes.headers.get("Cache-Control")).toBe("private, no-store");
     }
     expect(mocks.checkMeInteractRateLimit).not.toHaveBeenCalled();
-    expect(db.query).not.toHaveBeenCalled();
+    expect(queries).toHaveLength(0);
   });
 
   it("enforces checkMeInteractRateLimit (429 + Retry-After) and validates positive integer galleryId (400)", async () => {

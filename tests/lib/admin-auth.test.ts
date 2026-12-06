@@ -288,7 +288,8 @@ describe("admin-auth", () => {
       error: "Method Not Allowed",
     });
 
-    // Catch-all /api/admin/[...slug] returns identical stealth 404 for all 7 HTTP methods with no Allow header
+    // Catch-all /api/admin/[...slug] returns identical stealth 404 for all 7 HTTP methods with zero IO for visitors
+    mocks.getSession.mockClear();
     const methods = [
       "GET",
       "POST",
@@ -313,5 +314,35 @@ describe("admin-auth", () => {
         await expect(res.json()).resolves.toEqual({ error: "Not Found" });
       }
     }
+    expect(mocks.getSession).not.toHaveBeenCalled();
+
+    // Catch-all with a non-empty vg_session cookie runs requireAdminContext for timing/503 parity
+    mocks.getSession.mockResolvedValueOnce({
+      user: MEMBER_USER,
+      tokenHash: "member-hash",
+      refreshedCookieValue: null,
+    });
+    const cookieMemberRes = await adminCatchAllRoute.GET(
+      new NextRequest("http://localhost:3000/api/admin/nonexistent/path", {
+        method: "GET",
+        headers: { cookie: `${SESSION_COOKIE_NAME}=member-tok` },
+      })
+    );
+    expect(cookieMemberRes.status).toBe(404);
+    expect(mocks.getSession).toHaveBeenCalledTimes(1);
+    expect(mocks.getSession).toHaveBeenLastCalledWith(expect.any(Request), {
+      authoritative: true,
+    });
+
+    // Catch-all with cookie returns 503 on DB outage (matching known /api/admin/* routes)
+    mocks.getSession.mockRejectedValueOnce(new AccountDbUnavailableError());
+    const cookieOutageRes = await adminCatchAllRoute.GET(
+      new NextRequest("http://localhost:3000/api/admin/nonexistent/path", {
+        method: "GET",
+        headers: { cookie: `${SESSION_COOKIE_NAME}=member-tok` },
+      })
+    );
+    expect(cookieOutageRes.status).toBe(503);
+    expect(cookieOutageRes.headers.get("Cache-Control")).toBe("private, no-store");
   });
 });

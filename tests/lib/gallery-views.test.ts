@@ -539,12 +539,16 @@ describe("like counts & composite popularity score", () => {
       category: null,
       imageCount: 10,
     });
-    await applyGalleryLikeScore(7, 447);
+    await applyGalleryLikeScore(7, 447, undefined, {
+      createdAt: "2026-12-06T01:00:00.000Z",
+    });
 
     // Gallery 448: only 1 like (+5) -> rollback -> 0 -> ZREM removed
-    await applyGalleryLikeScore(7, 448);
+    await applyGalleryLikeScore(7, 448, undefined, {
+      createdAt: "2026-12-06T01:30:00.000Z",
+    });
 
-    // Gallery 449: only 2 views (+2), no like -> rollback shouldn't go negative -> ZREM
+    // Gallery 449: only 2 views (+2), legacy like (15m ago >= 300s) without receipt -> rollback shouldn't go negative -> ZREM
     await recordGalleryView({
       id: 449,
       title: "T2",
@@ -617,7 +621,7 @@ describe("like counts & composite popularity score", () => {
 
     // If Member 7 unlikes AGAIN on Day 2, locked day:2026-12-06 must NOT be subtracted from member 99's score!
     await rollbackGalleryLikeScores([
-      { userId: 7, galleryId: 447, createdAt: "2026-12-06T01:05:00.000Z" },
+      { userId: 7, galleryId: 447, createdAt: "2026-12-06T01:00:00.000Z" },
     ]);
     expect(redis.zsets.get("gallery:pv:day:2026-12-06")?.get("447")).toBe(5);
     expect(redis.zsets.get("gallery:pv:week:2026-W49")?.get("447")).toBe(5);
@@ -737,6 +741,67 @@ describe("like counts & composite popularity score", () => {
     expect(redis.zsets.get("gallery:pv:day:2026-12-06")?.get("449")).toBe(2);
     expect(redis.kv.has("gallery:like:applied:8:449")).toBe(false);
     expect(redis.kv.has("gallery:likes:449")).toBe(false);
+  });
+
+  it("skips ZSET -5 for recent likes without an applied receipt and ignores mismatched newer re-like receipts", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-12-06T02:00:00.000Z")); // 2026-12-06 10:00 +08
+
+    const redis = statefulRedis();
+    mocks.getRedis.mockReturnValue(redis);
+
+    const {
+      applyGalleryLikeScore,
+      recordGalleryView,
+      rollbackGalleryLikeScores,
+    } = await import("@/lib/gallery-views");
+
+    // Seed 10 organic PV views on gallery 550
+    for (let i = 0; i < 10; i += 1) {
+      await recordGalleryView({
+        id: 550,
+        title: "Popular Target",
+        coverId: 5501,
+        category: "Cat",
+        imageCount: 20,
+      });
+    }
+    await redis.set("gallery:likes:550", 1, { ex: 300 });
+    expect(redis.zsets.get("gallery:pv")?.get("550")).toBe(10);
+
+    // 1. Concurrent DELETE wins before PUT writes receipt (created 2s ago < 300s, no applied receipt):
+    //    must write revoked watermark, clear likes cache, and NOT subtract -5 from organic PV!
+    await rollbackGalleryLikeScores([
+      { userId: 12, galleryId: 550, createdAt: "2026-12-06T01:59:58.000Z" },
+    ]);
+    expect(redis.zsets.get("gallery:pv")?.get("550")).toBe(10);
+    expect(redis.zsets.get("gallery:pv:day:2026-12-06")?.get("550")).toBe(10);
+    expect(redis.kv.has("gallery:likes:550")).toBe(false);
+    expect(redis.kv.get("gallery:like:revoked:12:550")).toBe(
+      String(Date.parse("2026-12-06T01:59:58.000Z"))
+    );
+
+    // Delayed PUT apply arriving afterwards is blocked by the revoked watermark
+    await applyGalleryLikeScore(12, 550, undefined, {
+      createdAt: "2026-12-06T01:59:58.000Z",
+    });
+    expect(redis.zsets.get("gallery:pv")?.get("550")).toBe(10);
+
+    // 2. Rapid re-like PUT #2 writes a newer receipt (02:00:00Z, +5 -> 15),
+    //    then a delayed DELETE #1 for an older like (01:59:55Z) runs:
+    //    must NOT delete PUT #2's receipt or deduct PUT #2's +5 score!
+    await applyGalleryLikeScore(12, 550, undefined, {
+      createdAt: "2026-12-06T02:00:00.000Z",
+    });
+    expect(redis.zsets.get("gallery:pv")?.get("550")).toBe(15);
+    const newerReceiptBefore = redis.kv.get("gallery:like:applied:12:550");
+    expect(newerReceiptBefore).toBeDefined();
+
+    await rollbackGalleryLikeScores([
+      { userId: 12, galleryId: 550, createdAt: "2026-12-06T01:59:55.000Z" },
+    ]);
+    expect(redis.zsets.get("gallery:pv")?.get("550")).toBe(15);
+    expect(redis.kv.get("gallery:like:applied:12:550")).toBe(newerReceiptBefore);
   });
 });
 

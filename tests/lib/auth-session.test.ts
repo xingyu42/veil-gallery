@@ -218,6 +218,7 @@ describe("auth-session", () => {
 
     const res = await getSession(makeReq(token));
     expect(queries[0]).toMatch(/u\.disabled_at\s+IS\s+NULL/i);
+    expect(queries[0]).toMatch(/s\.session_version\s*=\s*u\.session_version/i);
     expect(queries[0]).toMatch(/u\.role/i);
     expect(queries[0]).toMatch(/u\.must_change_password/i);
     expect(res.user).toEqual(makeUser());
@@ -394,7 +395,9 @@ describe("auth-session", () => {
     expect(created.tokenHash).toBe(hashSessionToken(created.token));
     expect(queries[0]!.sql).toMatch(/WITH\s+locked_user\s+AS/i);
     expect(queries[0]!.sql).toMatch(/FOR\s+UPDATE/i);
-    expect(queries[0]!.sql).toMatch(/INSERT\s+INTO\s+user_sessions/i);
+    expect(queries[0]!.sql).toMatch(
+      /INSERT\s+INTO\s+user_sessions\s*\(\s*token_hash,\s*user_id,\s*expires_at,\s*session_version\s*\)[\s\S]*SELECT\s+\$1,\s*id,\s*\$3::timestamptz,\s*session_version[\s\S]*RETURNING\s+token_hash,\s*expires_at,\s*session_version/i
+    );
     expect(queries[0]!.params[0]).toBe(created.tokenHash);
     expect(queries[0]!.params).not.toContain(created.token);
     expect(redis.set).toHaveBeenCalledWith(
@@ -456,7 +459,9 @@ describe("auth-session", () => {
 
     await revokeOtherUserSessions(db, 7, "keep-hash");
     expect(db.query).toHaveBeenCalledWith(
-      expect.stringMatching(/DELETE\s+FROM\s+user_sessions[\s\S]*token_hash\s*<>\s*\$2/i),
+      expect.stringMatching(
+        /UPDATE\s+user_sessions[\s\S]*SET\s+session_version\s*=\s*\(\s*SELECT\s+session_version\s+FROM\s+bumped_user\s*\)[\s\S]*token_hash\s*=\s*\$2[\s\S]*DELETE\s+FROM\s+user_sessions[\s\S]*token_hash\s*<>\s*\$2/i
+      ),
       [7, "keep-hash"]
     );
     expect(redis.del).toHaveBeenCalledWith("auth:sess:keep-hash");

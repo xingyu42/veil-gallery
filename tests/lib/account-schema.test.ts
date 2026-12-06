@@ -46,6 +46,12 @@ describe("account-schema", () => {
       );
     }
     expect(joined).toMatch(/\bsession_version\s+BIGINT\s+NOT\s+NULL\s+DEFAULT\s+1\b/i);
+    expect(joined).toMatch(
+      /CREATE\s+TABLE\s+IF\s+NOT\s+EXISTS\s+user_sessions\s*\([\s\S]*\bsession_version\s+BIGINT\s+NOT\s+NULL\s+DEFAULT\s+1\b[\s\S]*\)/i
+    );
+    expect(joined).toMatch(
+      /ALTER\s+TABLE\s+user_sessions\s+ADD\s+COLUMN\s+IF\s+NOT\s+EXISTS\s+session_version\s+BIGINT\s+NOT\s+NULL\s+DEFAULT\s+1/i
+    );
 
     for (const idx of [
       "users_created_at_idx",
@@ -84,10 +90,22 @@ describe("account-schema", () => {
     const disabledIdxCreateIdx = executedSql.findIndex((sql) =>
       /CREATE\s+INDEX\s+IF\s+NOT\s+EXISTS\s+users_disabled_at_idx\b/i.test(sql)
     );
+    const dedupeCodesIdx = executedSql.findIndex((sql) =>
+      /UPDATE\s+verification_codes\s+vc[\s\S]*ROW_NUMBER\(\)\s+OVER\s*\(\s*PARTITION\s+BY\s+user_id,\s*purpose/i.test(
+        sql
+      )
+    );
+    const activeCodeUidxCreateIdx = executedSql.findIndex((sql) =>
+      /CREATE\s+UNIQUE\s+INDEX\s+IF\s+NOT\s+EXISTS\s+verification_codes_active_user_purpose_uidx\b/i.test(
+        sql
+      )
+    );
     expect(roleAlterIdx).toBeGreaterThan(-1);
     expect(roleIdxCreateIdx).toBeGreaterThan(roleAlterIdx);
     expect(disabledAlterIdx).toBeGreaterThan(-1);
     expect(disabledIdxCreateIdx).toBeGreaterThan(disabledAlterIdx);
+    expect(dedupeCodesIdx).toBeGreaterThan(-1);
+    expect(activeCodeUidxCreateIdx).toBeGreaterThan(dedupeCodesIdx);
 
     // Never modifies galleries table or adds FK to galleries
     expect(joined).not.toMatch(/ALTER\s+TABLE\s+galleries/i);

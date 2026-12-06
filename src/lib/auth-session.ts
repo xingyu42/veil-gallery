@@ -610,6 +610,7 @@ export async function resolveSessionByToken(
        WHERE s.token_hash = $1
          AND s.expires_at > NOW()
          AND u.disabled_at IS NULL
+         AND s.session_version = u.session_version
        LIMIT 1`,
       [tokenHash]
     );
@@ -713,17 +714,16 @@ export async function createSession(
        FOR UPDATE
      ),
      inserted_session AS (
-       INSERT INTO user_sessions (token_hash, user_id, expires_at)
-       SELECT $1, id, $3::timestamptz
+       INSERT INTO user_sessions (token_hash, user_id, expires_at, session_version)
+       SELECT $1, id, $3::timestamptz, session_version
        FROM locked_user
-       RETURNING token_hash, expires_at
+       RETURNING token_hash, expires_at, session_version
      )
      SELECT
        i.token_hash,
        i.expires_at,
-       u.session_version
-     FROM inserted_session i
-     JOIN locked_user u ON TRUE`,
+       i.session_version
+     FROM inserted_session i`,
     [tokenHash, user.id, expiresAt, expectedPasswordHash, expectedSessionVersion]
   );
 
@@ -832,6 +832,14 @@ export async function revokeOtherUserSessions(
            updated_at = NOW()
        WHERE id = $1
        RETURNING session_version
+     ),
+     upgraded_kept_session AS (
+       UPDATE user_sessions
+       SET session_version = (SELECT session_version FROM bumped_user)
+       WHERE user_id = $1
+         AND token_hash = $2
+         AND EXISTS (SELECT 1 FROM bumped_user)
+       RETURNING token_hash
      ),
      deleted_sessions AS (
        DELETE FROM user_sessions

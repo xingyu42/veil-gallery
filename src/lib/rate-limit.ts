@@ -24,6 +24,10 @@ const IMAGE_WINDOW = "300 s";
 const VIEW_LIMIT = 1;
 const VIEW_WINDOW = "300 s";
 
+/** Overall gallery view beacon budget per IP (shields DB from rotating-ID spam). */
+const VIEW_IP_LIMIT = 30;
+const VIEW_IP_WINDOW = "60 s";
+
 const AUTH_REGISTER_LIMIT = 5;
 const AUTH_REGISTER_WINDOW = "3600 s";
 
@@ -238,6 +242,25 @@ export async function consumeUpstreamRateLimit(
   region: string = currentRegion()
 ): Promise<RateLimitResult> {
   return consume(checkUpstreamRateLimit, region);
+}
+
+/**
+ * Gallery detail view beacon overall IP budget: 30 / 60s per client IP.
+ * Non-throwing; caller treats !allowed as skip (still HTTP 204) before touching Neon.
+ */
+export async function checkGalleryViewIpRateLimit(
+  ip: string
+): Promise<RateLimitResult> {
+  return runLimit(
+    getBucketLimiter(
+      "view-ip",
+      VIEW_IP_LIMIT,
+      VIEW_IP_WINDOW,
+      "rl:view-ip"
+    ),
+    safeIp(ip),
+    VIEW_IP_LIMIT
+  );
 }
 
 /**

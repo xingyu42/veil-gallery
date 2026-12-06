@@ -28,7 +28,7 @@ export { isPgUniqueViolation };
 /**
  * Enforce per-account rate limit (10 / 900s) before querying Postgres or running scrypt
  * on sensitive current-password mutations (`POST /api/me/password`, `DELETE /api/me/account`,
- * `DELETE /api/me/email`).
+ * `DELETE /api/me/email`, `POST /api/me/email/request-code` rebind).
  */
 export async function guardSensitivePasswordRateLimit(
   userId: number
@@ -124,10 +124,12 @@ export async function issueVerificationCode(
          AND purpose = $2
          AND consumed_at IS NULL
          AND EXISTS (SELECT 1 FROM locked_user)
+       RETURNING id
      )
      INSERT INTO verification_codes (purpose, user_id, target_email_lower, code_hash, expires_at)
-     SELECT $2, id, $3, $4, $5::timestamptz
+     SELECT $2, locked_user.id, $3, $4, $5::timestamptz
      FROM locked_user
+     CROSS JOIN (SELECT COUNT(*) AS invalidated_count FROM inv) AS _inv_done
      RETURNING id`,
     [input.userId, input.purpose, input.emailLower, codeHash, expiresAt]
   );

@@ -129,6 +129,7 @@ export async function POST(req: NextRequest) {
                WHERE s.token_hash = $4
                  AND s.user_id = u.id
                  AND s.expires_at > NOW()
+                 AND s.session_version = u.session_version
              )
            )
          FOR UPDATE
@@ -141,6 +142,14 @@ export async function POST(req: NextRequest) {
              updated_at = NOW()
          WHERE id IN (SELECT id FROM locked_user)
          RETURNING id, session_version
+       ),
+       upgraded_current_session AS (
+         UPDATE user_sessions
+         SET session_version = (SELECT session_version FROM updated_user)
+         WHERE token_hash = $4
+           AND user_id = $1
+           AND EXISTS (SELECT 1 FROM updated_user)
+         RETURNING token_hash
        ),
        deleted_sessions AS (
          DELETE FROM user_sessions

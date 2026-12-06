@@ -219,8 +219,12 @@ describe("POST /api/me/password", () => {
     const cteQuery = queries.find((q) => /WITH\s+locked_user\s+AS/i.test(q.sql));
     expect(cteQuery).toBeDefined();
     expect(cteQuery!.sql).toMatch(/u\.password_hash\s*=\s*\$2[\s\S]*FOR\s+UPDATE/i);
+    expect(cteQuery!.sql).toMatch(/s\.session_version\s*=\s*u\.session_version/i);
     expect(cteQuery!.sql).toMatch(/must_change_password\s*=\s*FALSE/i);
     expect(cteQuery!.sql).toMatch(/session_version\s*=\s*session_version\s*\+\s*1/i);
+    expect(cteQuery!.sql).toMatch(
+      /upgraded_current_session\s+AS\s*\([\s\S]*UPDATE\s+user_sessions[\s\S]*SET\s+session_version\s*=\s*\(\s*SELECT\s+session_version\s+FROM\s+updated_user\s*\)[\s\S]*WHERE\s+token_hash\s*=\s*\$4[\s\S]*AND\s+user_id\s*=\s*\$1[\s\S]*AND\s+EXISTS\s*\(\s*SELECT\s+1\s+FROM\s+updated_user\s*\)[\s\S]*RETURNING\s+token_hash\s*\)/i
+    );
     expect(cteQuery!.sql).toMatch(/DELETE\s+FROM\s+user_sessions[\s\S]*token_hash\s*<>\s*\$4/i);
     expect(cteQuery!.params).toEqual([31, oldHash, updatedHash, currentHash]);
 

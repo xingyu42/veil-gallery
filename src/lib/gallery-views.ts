@@ -767,6 +767,37 @@ export async function rollbackGalleryLikeScores(
       }
 
       const receipt = parseAppliedLikeReceipt(rawApplied);
+      if (
+        receipt &&
+        hasValidCreated &&
+        receipt.createdAtMs > 0 &&
+        receipt.createdAtMs !== createdAtMs
+      ) {
+        // Receipt belongs to a different like (e.g. a rapid subsequent re-like);
+        // keep that receipt intact and do not subtract its score.
+        const p = redis.pipeline();
+        p.del(likesCacheKey(entry.galleryId));
+        await p.exec();
+        continue;
+      }
+
+      if (rawApplied === null || rawApplied === undefined) {
+        const isRecentLike =
+          hasValidCreated && Date.now() - createdAtMs < LIKE_REVOKED_TTL_S * 1000;
+        if (isRecentLike) {
+          // Recent like without an applied receipt means applyGalleryLikeScore has not
+          // committed yet (or is racing in-flight); keep the revoked watermark to block
+          // any delayed apply and skip ZSET -5 so existing PV scores are never eroded.
+          const p = redis.pipeline();
+          if (!recordWindowLock) {
+            p.del(lockKey);
+          }
+          p.del(likesCacheKey(entry.galleryId));
+          await p.exec();
+          continue;
+        }
+      }
+
       const lockedKeys = await readWindowLocks(redis, lockKey);
       let addedLock = false;
       const p = redis.pipeline();

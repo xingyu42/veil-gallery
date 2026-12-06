@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
   isGalleryHidden: vi.fn(),
+  checkGalleryViewIpRateLimit: vi.fn(),
   checkGalleryViewRateLimit: vi.fn(),
   recordGalleryView: vi.fn(),
 }));
@@ -12,6 +13,7 @@ vi.mock("@/lib/gallery-hidden", () => ({
 }));
 
 vi.mock("@/lib/rate-limit", () => ({
+  checkGalleryViewIpRateLimit: mocks.checkGalleryViewIpRateLimit,
   checkGalleryViewRateLimit: mocks.checkGalleryViewRateLimit,
 }));
 
@@ -35,6 +37,7 @@ function makeReq(
 beforeEach(() => {
   vi.clearAllMocks();
   mocks.isGalleryHidden.mockResolvedValue(false);
+  mocks.checkGalleryViewIpRateLimit.mockResolvedValue({ allowed: true });
   mocks.checkGalleryViewRateLimit.mockResolvedValue({ allowed: true });
   mocks.recordGalleryView.mockResolvedValue(undefined);
 });
@@ -49,8 +52,37 @@ describe("POST /api/view/gallery", () => {
 
     const badId = await POST(makeReq({ id: 0, title: "x" }));
     expect(badId.status).toBe(400);
+    expect(mocks.checkGalleryViewIpRateLimit).not.toHaveBeenCalled();
     expect(mocks.checkGalleryViewRateLimit).not.toHaveBeenCalled();
     expect(mocks.isGalleryHidden).not.toHaveBeenCalled();
+  });
+
+  it("enforces per-IP view budget BEFORE per-gallery dedupe, isGalleryHidden, or recording view", async () => {
+    const infoSpy = vi.spyOn(console, "info").mockImplementation(() => {});
+    mocks.checkGalleryViewIpRateLimit.mockResolvedValueOnce({ allowed: false });
+
+    const res = await POST(
+      makeReq(
+        {
+          id: 999,
+          title: "Rotated Gallery",
+          coverId: 9001,
+          category: "Cat",
+          imageCount: 70,
+        },
+        { "x-real-ip": "198.51.100.7" }
+      )
+    );
+    infoSpy.mockRestore();
+
+    expect(res.status).toBe(204);
+    expect(res.headers.get("Cache-Control")).toBe("no-store");
+    expect(mocks.checkGalleryViewIpRateLimit).toHaveBeenCalledWith(
+      "198.51.100.7"
+    );
+    expect(mocks.checkGalleryViewRateLimit).not.toHaveBeenCalled();
+    expect(mocks.isGalleryHidden).not.toHaveBeenCalled();
+    expect(mocks.recordGalleryView).not.toHaveBeenCalled();
   });
 
   it("rate-limits BEFORE querying isGalleryHidden or recording view", async () => {

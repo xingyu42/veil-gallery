@@ -13,6 +13,7 @@ import { clearSessionCookie } from "@/lib/auth-session";
 import {
   checkCurrentPasswordMatch,
   guardEmailSendRateLimits,
+  guardSensitivePasswordRateLimit,
   invalidateVerificationCodeById,
   issueVerificationCode,
 } from "@/lib/auth-verification";
@@ -59,6 +60,15 @@ export async function POST(req: NextRequest) {
     return rateLimitError;
   }
 
+  let sensitivePasswordRateLimitChecked = false;
+  if (ctx.user.hasEmail) {
+    const passwordRateLimitErr = await guardSensitivePasswordRateLimit(ctx.user.id);
+    if (passwordRateLimitErr) {
+      return passwordRateLimitErr;
+    }
+    sensitivePasswordRateLimitChecked = true;
+  }
+
   const dbResult = requireAccountDb();
   if (!dbResult.ok) return dbResult.response;
   const { db } = dbResult;
@@ -84,6 +94,13 @@ export async function POST(req: NextRequest) {
 
   // Rebind guard: already-bound accounts must verify currentPassword and choose a different email.
   if (currentUser.email_lower !== null && currentUser.email_lower !== undefined) {
+    if (!sensitivePasswordRateLimitChecked) {
+      const passwordRateLimitErr = await guardSensitivePasswordRateLimit(ctx.user.id);
+      if (passwordRateLimitErr) {
+        return passwordRateLimitErr;
+      }
+    }
+
     const passwordErr = await checkCurrentPasswordMatch(
       body.currentPassword,
       typeof currentUser.password_hash === "string"

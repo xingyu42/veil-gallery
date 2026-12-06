@@ -32,10 +32,32 @@ const CREATE_USER_SESSIONS_TABLE_SQL = `
 CREATE TABLE IF NOT EXISTS user_sessions (
   token_hash TEXT PRIMARY KEY,
   user_id BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  session_version BIGINT NOT NULL DEFAULT 1,
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   last_seen_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   expires_at TIMESTAMPTZ NOT NULL
 );
+`;
+
+const ALTER_USER_SESSIONS_COLUMNS_SQL = [
+  `ALTER TABLE user_sessions ADD COLUMN IF NOT EXISTS session_version BIGINT NOT NULL DEFAULT 1`,
+];
+
+const DEDUPE_ACTIVE_VERIFICATION_CODES_SQL = `
+UPDATE verification_codes vc
+SET consumed_at = NOW()
+FROM (
+  SELECT id
+  FROM (
+    SELECT id,
+           ROW_NUMBER() OVER (PARTITION BY user_id, purpose ORDER BY created_at DESC, id DESC) AS rn
+    FROM verification_codes
+    WHERE consumed_at IS NULL
+  ) ranked
+  WHERE rn > 1
+) dup
+WHERE vc.id = dup.id
+  AND vc.consumed_at IS NULL
 `;
 
 const CREATE_VERIFICATION_CODES_TABLE_SQL = `
@@ -125,6 +147,12 @@ export async function ensureAccountSchema(db: DbClient): Promise<void> {
   for (const sql of ALTER_USERS_COLUMNS_SQL) {
     await db.query(sql);
   }
+
+  for (const sql of ALTER_USER_SESSIONS_COLUMNS_SQL) {
+    await db.query(sql);
+  }
+
+  await db.query(DEDUPE_ACTIVE_VERIFICATION_CODES_SQL);
 
   for (const sql of CREATE_ACCOUNT_INDEXES_SQL) {
     await db.query(sql);

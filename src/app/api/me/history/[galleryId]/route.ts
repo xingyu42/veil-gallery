@@ -39,12 +39,6 @@ export async function POST(
     return authJson({ error: "无效的图集编号" }, 400);
   }
 
-  if (ctx.user.historyPaused) {
-    return ctx.withRefreshedCookie(
-      new NextResponse(null, { status: 204, headers: PRIVATE_NO_STORE_HEADERS })
-    );
-  }
-
   const rl = await checkMeInteractRateLimit(ctx.user.id);
   if (!rl.allowed) {
     return authRateLimitResponse(rl, "操作过于频繁，请稍后再试");
