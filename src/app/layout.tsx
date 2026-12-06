@@ -19,6 +19,9 @@ const themeInitScript = `
       if (stored === "light" || stored === "dark") {
         theme = stored;
       }
+      if (localStorage.getItem("veil-auth-hint") === "1") {
+        root.setAttribute("data-auth-hint", "1");
+      }
     } catch {
       theme = "dark";
     }

@@ -1,9 +1,8 @@
 "use client";
 
-import * as Dialog from "@radix-ui/react-dialog";
 import * as Switch from "@radix-ui/react-switch";
 import * as Tabs from "@radix-ui/react-tabs";
-import { Bookmark, Heart, History, Loader2, Trash2, User, X } from "lucide-react";
+import { Bookmark, Heart, History, Loader2, Trash2, User } from "lucide-react";
 import Link from "next/link";
 import {
   type ReactNode,
@@ -28,6 +27,7 @@ import {
   updateHistoryPaused,
 } from "@/lib/me-client";
 import { useMeCollection } from "@/lib/use-me-collection";
+import ModalDialog, { ModalDialogClose } from "./ModalDialog";
 import { useAuth } from "./AuthProvider";
 import type { GalleryCardAction } from "./GalleryCard";
 import { useInteractions } from "./InteractionsProvider";
@@ -201,64 +201,44 @@ export function ClearHistoryDialog({
   onConfirm: () => void;
 }) {
   return (
-    <Dialog.Root open={open} onOpenChange={onOpenChange}>
-      <Dialog.Portal>
-        <Dialog.Overlay className="fixed inset-0 z-50 bg-black/70 backdrop-blur-xs" />
-        <Dialog.Content className="fixed left-1/2 top-1/2 z-50 w-[calc(100%-2rem)] max-w-sm -translate-x-1/2 -translate-y-1/2 rounded-xl border border-border bg-background p-6 text-foreground outline-none">
-          <div className="flex items-start justify-between gap-3">
-            <div>
-              <Dialog.Title className="text-base font-semibold tracking-tight text-foreground">
-                清空观看历史
-              </Dialog.Title>
-              <Dialog.Description className="mt-1.5 text-xs leading-relaxed text-muted">
-                确认清空全部观看历史记录？清空后无法恢复。
-              </Dialog.Description>
-            </div>
-            <Dialog.Close asChild>
-              <button
-                type="button"
-                aria-label="关闭窗口"
-                className="-mr-1 -mt-1 flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-muted transition-colors duration-150 ease-[var(--ease-out)] hover:bg-surface hover:text-foreground"
-              >
-                <X className="h-4 w-4" strokeWidth={1.75} aria-hidden="true" />
-              </button>
-            </Dialog.Close>
-          </div>
+    <ModalDialog
+      open={open}
+      onOpenChange={onOpenChange}
+      title="清空观看历史"
+      description="确认清空全部观看历史记录？清空后无法恢复。"
+    >
+      {error && (
+        <div
+          role="alert"
+          className="mt-3 rounded-lg border border-status-danger/30 bg-status-danger/10 px-3 py-2 text-xs text-status-danger"
+        >
+          {error}
+        </div>
+      )}
 
-          {error && (
-            <div
-              role="alert"
-              className="mt-3 rounded-lg border border-status-danger/30 bg-status-danger/10 px-3 py-2 text-xs text-status-danger"
-            >
-              {error}
-            </div>
+      <div className="mt-5 flex items-center justify-end gap-2">
+        <ModalDialogClose asChild>
+          <button
+            type="button"
+            disabled={clearing}
+            className="rounded-full bg-surface px-4 py-2 text-xs font-medium text-foreground transition-colors duration-150 ease-[var(--ease-out)] hover:bg-surface-hover disabled:opacity-60"
+          >
+            取消
+          </button>
+        </ModalDialogClose>
+        <button
+          type="button"
+          disabled={clearing}
+          onClick={onConfirm}
+          className="inline-flex items-center gap-1.5 rounded-full bg-status-danger/15 px-4 py-2 text-xs font-medium text-status-danger transition-colors duration-150 ease-[var(--ease-out)] hover:bg-status-danger/25 disabled:opacity-60"
+        >
+          {clearing && (
+            <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
           )}
-
-          <div className="mt-5 flex items-center justify-end gap-2">
-            <Dialog.Close asChild>
-              <button
-                type="button"
-                disabled={clearing}
-                className="rounded-full bg-surface px-4 py-2 text-xs font-medium text-foreground transition-colors duration-150 ease-[var(--ease-out)] hover:bg-surface-hover disabled:opacity-60"
-              >
-                取消
-              </button>
-            </Dialog.Close>
-            <button
-              type="button"
-              disabled={clearing}
-              onClick={onConfirm}
-              className="inline-flex items-center gap-1.5 rounded-full bg-status-danger/15 px-4 py-2 text-xs font-medium text-status-danger transition-colors duration-150 ease-[var(--ease-out)] hover:bg-status-danger/25 disabled:opacity-60"
-            >
-              {clearing && (
-                <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
-              )}
-              <span>确认清空</span>
-            </button>
-          </div>
-        </Dialog.Content>
-      </Dialog.Portal>
-    </Dialog.Root>
+          <span>确认清空</span>
+        </button>
+      </div>
+    </ModalDialog>
   );
 }
 

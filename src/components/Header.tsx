@@ -17,6 +17,7 @@ import {
   Sun,
   User,
 } from "lucide-react";
+import { saveAdminReturnPath } from "@/lib/admin-client";
 import { useAuth } from "./AuthProvider";
 import { useTheme } from "./ThemeProvider";
 
@@ -55,6 +56,12 @@ export default function Header() {
     };
   }, [pathname]);
 
+  useEffect(() => {
+    if (user?.role === "admin") {
+      saveAdminReturnPath();
+    }
+  }, [pathname, user?.role]);
+
   const handleSearchSubmit = (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault();
     const trimmed = query.trim();
@@ -73,44 +80,46 @@ export default function Header() {
 
   return (
     <header className="sticky top-0 z-50 border-b border-border bg-header backdrop-blur-xl">
-      <div className="mx-auto flex min-h-14 max-w-[1800px] flex-wrap items-center gap-x-3 gap-y-1.5 px-3 py-2 sm:flex-nowrap sm:gap-5 sm:px-6 sm:py-0">
-        <Link
-          href="/"
-          className="shrink-0 py-1 text-base font-semibold tracking-tight text-foreground transition-opacity duration-150 ease-[var(--ease-out)] hover:opacity-80"
-        >
-          Veil
-        </Link>
+      <div className="mx-auto flex min-h-14 max-w-[1800px] flex-wrap items-center gap-x-3 gap-y-1.5 px-3 py-2 sm:flex-nowrap sm:gap-5 sm:px-6 sm:py-0 md:grid md:grid-cols-[1fr_minmax(0,28rem)_1fr]">
+        <div className="flex shrink-0 items-center gap-x-3.5 sm:gap-5">
+          <Link
+            href="/"
+            className="shrink-0 py-1 text-base font-semibold tracking-tight text-foreground transition-opacity duration-150 ease-[var(--ease-out)] hover:opacity-80"
+          >
+            Veil
+          </Link>
 
-        <nav
-          aria-label="主导航"
-          className="flex shrink-0 flex-wrap items-center gap-x-3.5 gap-y-1 text-sm sm:flex-nowrap sm:gap-5"
-        >
-          {NAV_ITEMS.map((item) => {
-            const active =
-              item.href === "/"
-                ? pathname === "/"
-                : pathname.startsWith(item.href);
-            return (
-              <Link
-                key={item.href}
-                href={item.href}
-                aria-current={active ? "page" : undefined}
-                className={`py-2 transition-colors duration-150 ease-[var(--ease-out)] sm:py-1 ${
-                  active
-                    ? "font-medium text-foreground"
-                    : "text-muted hover:text-foreground"
-                }`}
-              >
-                {item.label}
-              </Link>
-            );
-          })}
-        </nav>
+          <nav
+            aria-label="主导航"
+            className="flex shrink-0 flex-wrap items-center gap-x-3.5 gap-y-1 text-sm sm:flex-nowrap sm:gap-5"
+          >
+            {NAV_ITEMS.map((item) => {
+              const active =
+                item.href === "/"
+                  ? pathname === "/"
+                  : pathname.startsWith(item.href);
+              return (
+                <Link
+                  key={item.href}
+                  href={item.href}
+                  aria-current={active ? "page" : undefined}
+                  className={`py-2 transition-colors duration-150 ease-[var(--ease-out)] sm:py-1 ${
+                    active
+                      ? "font-medium text-foreground"
+                      : "text-muted hover:text-foreground"
+                  }`}
+                >
+                  {item.label}
+                </Link>
+              );
+            })}
+          </nav>
+        </div>
 
         <form
           onSubmit={handleSearchSubmit}
           role="search"
-          className="hidden min-w-0 flex-1 justify-center md:flex"
+          className="hidden w-full min-w-0 justify-center md:flex"
         >
           <div className="relative flex w-full max-w-md items-center">
             <Search
@@ -129,7 +138,7 @@ export default function Header() {
           </div>
         </form>
 
-        <div className="ml-auto flex shrink-0 items-center gap-1 sm:gap-2">
+        <div className="ml-auto flex shrink-0 items-center justify-end gap-1 sm:gap-2 md:ml-0 md:justify-self-end">
           <Link
             href="/search"
             aria-label="搜索"
@@ -140,12 +149,12 @@ export default function Header() {
           </Link>
 
           {authenticated && user ? (
-            <DropdownMenu.Root>
+            <DropdownMenu.Root modal={false}>
               <DropdownMenu.Trigger asChild>
                 <button
                   type="button"
                   aria-label="账号菜单"
-                  className="inline-flex h-10 items-center gap-1.5 rounded-full bg-surface px-3 text-xs font-medium text-foreground transition-colors duration-150 ease-[var(--ease-out)] hover:bg-surface-hover active:scale-95 sm:h-8 sm:px-2.5"
+                  className="group inline-flex h-10 items-center gap-1.5 rounded-full bg-surface px-3 text-xs font-medium text-foreground transition-colors duration-150 ease-[var(--ease-out)] hover:bg-surface-hover data-[state=open]:bg-surface-hover sm:h-8 sm:px-2.5"
                 >
                   <User
                     className="h-3.5 w-3.5 shrink-0 text-muted"
@@ -156,7 +165,7 @@ export default function Header() {
                     {user.username}
                   </span>
                   <ChevronDown
-                    className="h-3 w-3 shrink-0 text-muted"
+                    className="h-3 w-3 shrink-0 text-muted transition-transform duration-150 ease-[var(--ease-out)] group-data-[state=open]:rotate-180 group-data-[state=open]:text-foreground"
                     strokeWidth={1.75}
                     aria-hidden="true"
                   />
@@ -167,7 +176,8 @@ export default function Header() {
                 <DropdownMenu.Content
                   align="end"
                   sideOffset={6}
-                  className="z-50 min-w-[168px] overflow-hidden rounded-xl border border-border bg-surface/95 p-1.5 text-foreground backdrop-blur-xl"
+                  collisionPadding={12}
+                  className="veil-dropdown-content z-50 min-w-[168px] overflow-hidden rounded-xl border border-border bg-surface p-1.5 text-foreground shadow-lg shadow-black/20"
                 >
                   <DropdownMenu.Item asChild>
                     <Link
@@ -229,6 +239,7 @@ export default function Header() {
                     <DropdownMenu.Item asChild>
                       <Link
                         href="/admin"
+                        onClick={() => saveAdminReturnPath()}
                         className="flex cursor-pointer select-none items-center gap-2 rounded-lg px-2.5 py-2 text-xs text-foreground outline-none transition-colors data-[highlighted]:bg-surface-hover"
                       >
                         <Shield
@@ -270,7 +281,7 @@ export default function Header() {
             <button
               type="button"
               onClick={() => openAuthModal("login")}
-              className="inline-flex h-10 shrink-0 items-center rounded-full bg-surface px-3.5 text-xs font-medium text-foreground transition-colors duration-150 ease-[var(--ease-out)] hover:bg-surface-hover active:scale-95 sm:h-8"
+              className="auth-login-fallback inline-flex h-10 shrink-0 items-center rounded-full bg-surface px-3.5 text-xs font-medium text-foreground transition-colors duration-150 ease-[var(--ease-out)] hover:bg-surface-hover active:scale-95 sm:h-8"
             >
               登录
             </button>

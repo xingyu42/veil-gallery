@@ -141,22 +141,41 @@ describe("Auth UI & SSR boundaries", () => {
       resolve(process.cwd(), "src/components/AuthModal.tsx"),
       "utf8"
     );
-    expect(modalSrc).toContain("@radix-ui/react-dialog");
+    expect(modalSrc).toContain("ModalDialog");
     expect(modalSrc).toContain("@radix-ui/react-tabs");
     expect(modalSrc).toContain("UNBOUND_EMAIL_WARNING");
     expect(UNBOUND_EMAIL_WARNING).toBe(
       "无需绑定邮箱即可注册；未绑定邮箱将无法找回密码，可在登录后前往账号设置补充"
     );
 
+    const dialogWrapperSrc = readFileSync(
+      resolve(process.cwd(), "src/components/ModalDialog.tsx"),
+      "utf8"
+    );
+    expect(dialogWrapperSrc).toContain("@radix-ui/react-dialog");
+
     const headerSrc = readFileSync(
       resolve(process.cwd(), "src/components/Header.tsx"),
       "utf8"
     );
     expect(headerSrc).toContain("@radix-ui/react-dropdown-menu");
+    expect(headerSrc).toContain("<DropdownMenu.Root modal={false}>");
     expect(headerSrc).toContain("/me?tab=bookmarks");
     expect(headerSrc).toContain("/me?tab=likes");
     expect(headerSrc).toContain("/me?tab=history");
     expect(headerSrc).toContain("/me?tab=settings");
+
+    const globalsCss = readFileSync(
+      resolve(process.cwd(), "src/app/globals.css"),
+      "utf8"
+    );
+    const htmlRuleMatch = globalsCss.match(/\nhtml\s*\{([^}]*)\}/);
+    expect(htmlRuleMatch?.[1]).toBeDefined();
+    expect(htmlRuleMatch?.[1]).not.toMatch(/overflow(?:-x|-y)?\s*:/);
+    expect(globalsCss).toMatch(/\nbody\s*\{[^}]*overflow-x:\s*clip;/);
+    expect(globalsCss).toMatch(
+      /html\s+body\[data-scroll-locked\]\s*\{[^}]*margin-right:\s*0\s*!important;/
+    );
 
     const layoutSrc = readFileSync(
       resolve(process.cwd(), "src/app/layout.tsx"),

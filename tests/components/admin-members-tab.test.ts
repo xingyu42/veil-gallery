@@ -276,7 +276,7 @@ describe("AdminMembersTab & AdminConsole integration", () => {
     );
     expect(src.startsWith('"use client";')).toBe(true);
     expect(src).toContain("@radix-ui/react-switch");
-    expect(src).toContain("@radix-ui/react-dialog");
+    expect(src).toContain("ModalDialog");
     expect(src).not.toContain("rounded-xl");
     expect(src).not.toContain("focus:outline-none");
     expect(src).not.toContain(" · ");

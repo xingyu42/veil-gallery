@@ -1,6 +1,5 @@
 "use client";
 
-import * as Dialog from "@radix-ui/react-dialog";
 import * as Tabs from "@radix-ui/react-tabs";
 import {
   Activity,
@@ -38,7 +37,11 @@ import {
   normalizeAdminTab,
   validatePassword,
 } from "@/lib/account-types";
-import { formatUtc8DateTime, requestAdminJson } from "@/lib/admin-client";
+import {
+  formatUtc8DateTime,
+  requestAdminJson,
+  resolveAdminReturnPath,
+} from "@/lib/admin-client";
 import { changeMePassword } from "@/lib/me-client";
 import AdminCatalogTab from "./AdminCatalogTab";
 import AdminMembersTab from "./AdminMembersTab";
@@ -49,6 +52,7 @@ import {
   AdminMemberHealthCard,
 } from "./AdminOverviewCharts";
 import AdminStatusPill from "./AdminStatusPill";
+import ModalDialog, { ModalDialogClose } from "./ModalDialog";
 import { useAuth } from "./AuthProvider";
 import PasswordInput from "./PasswordInput";
 import { useTheme } from "./ThemeProvider";
@@ -123,112 +127,90 @@ export function AdminInitialPasswordDialog({
   const newPwId = useId();
 
   return (
-    <Dialog.Root
+    <ModalDialog
       open={open}
       onOpenChange={(nextOpen) => {
         if (!nextOpen && !submitting) onClose();
       }}
+      title="修改初始管理员密码"
+      description="当前仍在使用初始一次性密码，请立即更新为高强度个人密码；修改完成后其他设备上的登录将自动失效。"
+      variant="admin"
+      closeDisabled={submitting}
     >
-      <Dialog.Portal>
-        <Dialog.Overlay className="fixed inset-0 z-50 bg-black/70 backdrop-blur-xs" />
-        <Dialog.Content className="fixed left-1/2 top-1/2 z-50 w-[calc(100%-2rem)] max-w-md -translate-x-1/2 -translate-y-1/2 rounded-lg border border-border bg-background p-6 text-foreground outline-none">
-          <div className="flex items-start justify-between gap-3">
-            <div>
-              <Dialog.Title className="text-base font-semibold tracking-tight text-foreground">
-                修改初始管理员密码
-              </Dialog.Title>
-              <Dialog.Description className="mt-1.5 text-xs leading-relaxed text-muted">
-                当前仍在使用初始一次性密码，请立即更新为高强度个人密码；修改完成后其他设备上的登录将自动失效。
-              </Dialog.Description>
-            </div>
-            <Dialog.Close asChild>
-              <button
-                type="button"
-                aria-label="关闭窗口"
-                disabled={submitting}
-                className="-mr-1 -mt-1 flex h-8 w-8 shrink-0 items-center justify-center rounded-md text-muted transition-colors duration-150 ease-[var(--ease-out)] hover:bg-surface hover:text-foreground disabled:opacity-60"
-              >
-                <X className="h-4 w-4" strokeWidth={1.75} aria-hidden="true" />
-              </button>
-            </Dialog.Close>
+      <form onSubmit={onSubmit} className="mt-4 space-y-3.5" noValidate>
+        <div>
+          <label
+            htmlFor={currentPwId}
+            className="mb-1.5 block text-xs font-medium text-muted"
+          >
+            当前初始密码
+          </label>
+          <PasswordInput
+            id={currentPwId}
+            name="currentPassword"
+            value={currentPassword}
+            onChange={onCurrentPasswordChange}
+            placeholder="请输入当前密码"
+            autoComplete="current-password"
+            disabled={submitting}
+            tone="surface"
+          />
+        </div>
+
+        <div>
+          <label
+            htmlFor={newPwId}
+            className="mb-1.5 block text-xs font-medium text-muted"
+          >
+            新密码
+          </label>
+          <PasswordInput
+            id={newPwId}
+            name="newPassword"
+            value={newPassword}
+            onChange={onNewPasswordChange}
+            placeholder="8–128 位新密码"
+            autoComplete="new-password"
+            disabled={submitting}
+            tone="surface"
+          />
+        </div>
+
+        {error && (
+          <div
+            role="alert"
+            className="rounded-md border border-status-danger/30 bg-status-danger/10 px-3 py-2 text-xs text-status-danger"
+          >
+            {error}
           </div>
+        )}
 
-          <form onSubmit={onSubmit} className="mt-4 space-y-3.5" noValidate>
-            <div>
-              <label
-                htmlFor={currentPwId}
-                className="mb-1.5 block text-xs font-medium text-muted"
-              >
-                当前初始密码
-              </label>
-              <PasswordInput
-                id={currentPwId}
-                name="currentPassword"
-                value={currentPassword}
-                onChange={onCurrentPasswordChange}
-                placeholder="请输入当前密码"
-                autoComplete="current-password"
-                disabled={submitting}
-                tone="surface"
+        <div className="flex items-center justify-end gap-2 pt-1">
+          <ModalDialogClose asChild>
+            <button
+              type="button"
+              disabled={submitting}
+              className="inline-flex h-9 items-center justify-center rounded-md border border-border bg-surface px-3.5 text-xs font-medium text-foreground transition-colors duration-150 ease-[var(--ease-out)] hover:bg-surface-hover disabled:opacity-60"
+            >
+              取消
+            </button>
+          </ModalDialogClose>
+          <button
+            type="submit"
+            disabled={submitting}
+            className="inline-flex h-9 items-center justify-center gap-1.5 rounded-md bg-accent px-4 text-xs font-medium text-accent-foreground transition-opacity duration-150 ease-[var(--ease-out)] hover:opacity-90 active:scale-95 disabled:opacity-60"
+          >
+            {submitting && (
+              <Loader2
+                className="h-3.5 w-3.5 animate-spin"
+                aria-hidden="true"
               />
-            </div>
-
-            <div>
-              <label
-                htmlFor={newPwId}
-                className="mb-1.5 block text-xs font-medium text-muted"
-              >
-                新密码
-              </label>
-              <PasswordInput
-                id={newPwId}
-                name="newPassword"
-                value={newPassword}
-                onChange={onNewPasswordChange}
-                placeholder="8–128 位新密码"
-                autoComplete="new-password"
-                disabled={submitting}
-                tone="surface"
-              />
-            </div>
-
-            {error && (
-              <div
-                role="alert"
-                className="rounded-md border border-status-danger/30 bg-status-danger/10 px-3 py-2 text-xs text-status-danger"
-              >
-                {error}
-              </div>
             )}
-
-            <div className="flex items-center justify-end gap-2 pt-1">
-              <Dialog.Close asChild>
-                <button
-                  type="button"
-                  disabled={submitting}
-                  className="inline-flex h-9 items-center justify-center rounded-md border border-border bg-surface px-3.5 text-xs font-medium text-foreground transition-colors duration-150 ease-[var(--ease-out)] hover:bg-surface-hover disabled:opacity-60"
-                >
-                  取消
-                </button>
-              </Dialog.Close>
-              <button
-                type="submit"
-                disabled={submitting}
-                className="inline-flex h-9 items-center justify-center gap-1.5 rounded-md bg-accent px-4 text-xs font-medium text-accent-foreground transition-opacity duration-150 ease-[var(--ease-out)] hover:opacity-90 active:scale-95 disabled:opacity-60"
-              >
-                {submitting && (
-                  <Loader2
-                    className="h-3.5 w-3.5 animate-spin"
-                    aria-hidden="true"
-                  />
-                )}
-                <span>立即更新密码</span>
-              </button>
-            </div>
-          </form>
-        </Dialog.Content>
-      </Dialog.Portal>
-    </Dialog.Root>
+            <span>立即更新密码</span>
+          </button>
+        </div>
+      </form>
+    </ModalDialog>
   );
 }
 
@@ -814,6 +796,11 @@ export default function AdminConsole({
   const auditAbortRef = useRef<AbortController | null>(null);
   const [catalogRefreshKey, setCatalogRefreshKey] = useState(0);
   const [membersRefreshKey, setMembersRefreshKey] = useState(0);
+  const [returnHref, setReturnHref] = useState("/");
+
+  useEffect(() => {
+    setReturnHref(resolveAdminReturnPath());
+  }, []);
 
   useEffect(() => {
     setActiveTab(initialTab);
@@ -978,7 +965,7 @@ export default function AdminConsole({
 
             <div className="flex items-center gap-1.5">
               <Link
-                href="/"
+                href={returnHref}
                 className="inline-flex h-7 items-center rounded-md px-2 text-xs text-muted transition-colors duration-150 ease-[var(--ease-out)] hover:bg-surface-hover hover:text-foreground"
               >
                 返回前台

@@ -1,6 +1,5 @@
 "use client";
 
-import * as Dialog from "@radix-ui/react-dialog";
 import * as Switch from "@radix-ui/react-switch";
 import {
   CheckCircle2,
@@ -26,6 +25,7 @@ import {
 import { formatUtc8DateTime, requestAdminJson } from "@/lib/admin-client";
 import AdminStatusPill from "./AdminStatusPill";
 import { useAuth } from "./AuthProvider";
+import ModalDialog, { ModalDialogClose } from "./ModalDialog";
 
 const MEMBERS_PAGE_SIZE = 24;
 
@@ -72,113 +72,95 @@ export function BanMemberDialog({
   };
 
   return (
-    <Dialog.Root
+    <ModalDialog
       open={member !== null}
       onOpenChange={(open) => {
         if (!open && !submitting) onClose();
       }}
+      title="停用成员账号"
+      description={
+        <>
+          停用成员{" "}
+          <span className="font-medium text-foreground">
+            {member?.username ?? ""}
+          </span>{" "}
+          后，将立即退出其所有在线设备并禁止重新登录。
+        </>
+      }
+      variant="admin"
+      closeDisabled={submitting}
     >
-      <Dialog.Portal>
-        <Dialog.Overlay className="fixed inset-0 z-50 bg-black/70 backdrop-blur-xs" />
-        <Dialog.Content className="fixed left-1/2 top-1/2 z-50 w-[calc(100%-2rem)] max-w-md -translate-x-1/2 -translate-y-1/2 rounded-lg border border-border bg-background p-5 text-foreground">
-          <div className="flex items-start justify-between gap-3">
-            <div>
-              <Dialog.Title className="text-sm font-semibold tracking-tight text-foreground">
-                停用成员账号
-              </Dialog.Title>
-              <Dialog.Description className="mt-1.5 text-xs leading-relaxed text-muted">
-                停用成员{" "}
-                <span className="font-medium text-foreground">
-                  {member?.username ?? ""}
-                </span>{" "}
-                后，将立即退出其所有在线设备并禁止重新登录。
-              </Dialog.Description>
-            </div>
-            <Dialog.Close asChild>
-              <button
-                type="button"
-                aria-label="关闭窗口"
-                disabled={submitting}
-                className="-mr-1 -mt-1 flex h-8 w-8 shrink-0 items-center justify-center rounded-md text-muted transition-colors duration-150 ease-[var(--ease-out)] hover:bg-surface hover:text-foreground disabled:opacity-60"
-              >
-                <X className="h-4 w-4" strokeWidth={1.75} aria-hidden="true" />
-              </button>
-            </Dialog.Close>
+      <form onSubmit={handleSubmit} className="mt-4 space-y-3.5" noValidate>
+        <div>
+          <label
+            htmlFor={reasonId}
+            className="mb-1.5 block text-xs font-medium text-muted"
+          >
+            停用原因（可选）
+          </label>
+          <input
+            id={reasonId}
+            name="reason"
+            type="text"
+            maxLength={200}
+            value={reason}
+            onChange={(e) => setReason(e.target.value)}
+            placeholder="例如：异常批量注册或刷赞"
+            disabled={submitting}
+            className="h-9 w-full rounded-md border border-border bg-background px-3 text-xs text-foreground placeholder:text-subtle transition-colors duration-150 ease-[var(--ease-out)] hover:border-foreground/20 focus:border-foreground/30 disabled:opacity-60"
+          />
+        </div>
+
+        <label
+          htmlFor={rollbackCheckId}
+          className="flex cursor-pointer items-start gap-2.5 rounded-md border border-border bg-surface/60 px-3 py-2.5 text-xs leading-relaxed text-foreground"
+        >
+          <input
+            id={rollbackCheckId}
+            type="checkbox"
+            checked={rollbackLikes}
+            disabled={submitting}
+            onChange={(e) => setRollbackLikes(e.target.checked)}
+            className="mt-0.5 h-3.5 w-3.5 shrink-0 accent-current"
+          />
+          <span>一并撤销该账号的公开点赞并扣减榜单热度</span>
+        </label>
+
+        {error && (
+          <div
+            role="alert"
+            className="rounded-md border border-status-danger/30 bg-status-danger/10 px-3 py-2 text-xs text-status-danger"
+          >
+            {error}
           </div>
+        )}
 
-          <form onSubmit={handleSubmit} className="mt-4 space-y-3.5" noValidate>
-            <div>
-              <label
-                htmlFor={reasonId}
-                className="mb-1.5 block text-xs font-medium text-muted"
-              >
-                停用原因（可选）
-              </label>
-              <input
-                id={reasonId}
-                name="reason"
-                type="text"
-                maxLength={200}
-                value={reason}
-                onChange={(e) => setReason(e.target.value)}
-                placeholder="例如：异常批量注册或刷赞"
-                disabled={submitting}
-                className="h-9 w-full rounded-md border border-border bg-background px-3 text-xs text-foreground placeholder:text-subtle transition-colors duration-150 ease-[var(--ease-out)] hover:border-foreground/20 focus:border-foreground/30 disabled:opacity-60"
-              />
-            </div>
-
-            <label
-              htmlFor={rollbackCheckId}
-              className="flex cursor-pointer items-start gap-2.5 rounded-md border border-border bg-surface/60 px-3 py-2.5 text-xs leading-relaxed text-foreground"
+        <div className="flex items-center justify-end gap-2 pt-1">
+          <ModalDialogClose asChild>
+            <button
+              type="button"
+              disabled={submitting}
+              className="inline-flex h-9 items-center justify-center rounded-md border border-border bg-surface px-3.5 text-xs font-medium text-foreground transition-colors duration-150 ease-[var(--ease-out)] hover:bg-surface-hover disabled:opacity-60"
             >
-              <input
-                id={rollbackCheckId}
-                type="checkbox"
-                checked={rollbackLikes}
-                disabled={submitting}
-                onChange={(e) => setRollbackLikes(e.target.checked)}
-                className="mt-0.5 h-3.5 w-3.5 shrink-0 accent-current"
+              取消
+            </button>
+          </ModalDialogClose>
+          <button
+            type="submit"
+            disabled={submitting}
+            className="inline-flex h-9 items-center justify-center gap-1.5 rounded-md border border-status-danger/30 bg-status-danger/15 px-3.5 text-xs font-medium text-status-danger transition-colors duration-150 ease-[var(--ease-out)] hover:bg-status-danger/25 disabled:opacity-60"
+          >
+            {submitting && (
+              <Loader2
+                className="h-3.5 w-3.5 animate-spin"
+                aria-hidden="true"
               />
-              <span>一并撤销该账号的公开点赞并扣减榜单热度</span>
-            </label>
-
-            {error && (
-              <div
-                role="alert"
-                className="rounded-md border border-status-danger/30 bg-status-danger/10 px-3 py-2 text-xs text-status-danger"
-              >
-                {error}
-              </div>
             )}
-
-            <div className="flex items-center justify-end gap-2 pt-1">
-              <Dialog.Close asChild>
-                <button
-                  type="button"
-                  disabled={submitting}
-                  className="inline-flex h-9 items-center justify-center rounded-md border border-border bg-surface px-3.5 text-xs font-medium text-foreground transition-colors duration-150 ease-[var(--ease-out)] hover:bg-surface-hover disabled:opacity-60"
-                >
-                  取消
-                </button>
-              </Dialog.Close>
-              <button
-                type="submit"
-                disabled={submitting}
-                className="inline-flex h-9 items-center justify-center gap-1.5 rounded-md border border-status-danger/30 bg-status-danger/15 px-3.5 text-xs font-medium text-status-danger transition-colors duration-150 ease-[var(--ease-out)] hover:bg-status-danger/25 disabled:opacity-60"
-              >
-                {submitting && (
-                  <Loader2
-                    className="h-3.5 w-3.5 animate-spin"
-                    aria-hidden="true"
-                  />
-                )}
-                <span>确认停用</span>
-              </button>
-            </div>
-          </form>
-        </Dialog.Content>
-      </Dialog.Portal>
-    </Dialog.Root>
+            <span>确认停用</span>
+          </button>
+        </div>
+      </form>
+    </ModalDialog>
   );
 }
 
@@ -196,77 +178,59 @@ export function DeleteMemberDialog({
   onConfirm: () => void;
 }) {
   return (
-    <Dialog.Root
+    <ModalDialog
       open={member !== null}
       onOpenChange={(open) => {
         if (!open && !submitting) onClose();
       }}
+      title="永久删除成员账号"
+      description={
+        <>
+          此操作不可撤销。将永久删除成员{" "}
+          <span className="font-medium text-foreground">
+            {member?.username ?? ""}
+          </span>{" "}
+          的账号及全部收藏、观看历史、在线会话，并撤销该账号的公开点赞与榜单热度贡献。
+        </>
+      }
+      variant="admin"
+      closeDisabled={submitting}
     >
-      <Dialog.Portal>
-        <Dialog.Overlay className="fixed inset-0 z-50 bg-black/70 backdrop-blur-xs" />
-        <Dialog.Content className="fixed left-1/2 top-1/2 z-50 w-[calc(100%-2rem)] max-w-md -translate-x-1/2 -translate-y-1/2 rounded-lg border border-border bg-background p-5 text-foreground">
-          <div className="flex items-start justify-between gap-3">
-            <div>
-              <Dialog.Title className="text-sm font-semibold tracking-tight text-foreground">
-                永久删除成员账号
-              </Dialog.Title>
-              <Dialog.Description className="mt-1.5 text-xs leading-relaxed text-muted">
-                此操作不可撤销。将永久删除成员{" "}
-                <span className="font-medium text-foreground">
-                  {member?.username ?? ""}
-                </span>{" "}
-                的账号及全部收藏、观看历史、在线会话，并撤销该账号的公开点赞与榜单热度贡献。
-              </Dialog.Description>
-            </div>
-            <Dialog.Close asChild>
-              <button
-                type="button"
-                aria-label="关闭窗口"
-                disabled={submitting}
-                className="-mr-1 -mt-1 flex h-8 w-8 shrink-0 items-center justify-center rounded-md text-muted transition-colors duration-150 ease-[var(--ease-out)] hover:bg-surface hover:text-foreground disabled:opacity-60"
-              >
-                <X className="h-4 w-4" strokeWidth={1.75} aria-hidden="true" />
-              </button>
-            </Dialog.Close>
-          </div>
+      {error && (
+        <div
+          role="alert"
+          className="mt-3 rounded-md border border-status-danger/30 bg-status-danger/10 px-3 py-2 text-xs text-status-danger"
+        >
+          {error}
+        </div>
+      )}
 
-          {error && (
-            <div
-              role="alert"
-              className="mt-3 rounded-md border border-status-danger/30 bg-status-danger/10 px-3 py-2 text-xs text-status-danger"
-            >
-              {error}
-            </div>
+      <div className="mt-5 flex items-center justify-end gap-2">
+        <ModalDialogClose asChild>
+          <button
+            type="button"
+            disabled={submitting}
+            className="inline-flex h-9 items-center justify-center rounded-md border border-border bg-surface px-3.5 text-xs font-medium text-foreground transition-colors duration-150 ease-[var(--ease-out)] hover:bg-surface-hover disabled:opacity-60"
+          >
+            取消
+          </button>
+        </ModalDialogClose>
+        <button
+          type="button"
+          disabled={submitting}
+          onClick={onConfirm}
+          className="inline-flex h-9 items-center justify-center gap-1.5 rounded-md border border-status-danger/30 bg-status-danger/15 px-3.5 text-xs font-medium text-status-danger transition-colors duration-150 ease-[var(--ease-out)] hover:bg-status-danger/25 disabled:opacity-60"
+        >
+          {submitting && (
+            <Loader2
+              className="h-3.5 w-3.5 animate-spin"
+              aria-hidden="true"
+            />
           )}
-
-          <div className="mt-5 flex items-center justify-end gap-2">
-            <Dialog.Close asChild>
-              <button
-                type="button"
-                disabled={submitting}
-                className="inline-flex h-9 items-center justify-center rounded-md border border-border bg-surface px-3.5 text-xs font-medium text-foreground transition-colors duration-150 ease-[var(--ease-out)] hover:bg-surface-hover disabled:opacity-60"
-              >
-                取消
-              </button>
-            </Dialog.Close>
-            <button
-              type="button"
-              disabled={submitting}
-              onClick={onConfirm}
-              className="inline-flex h-9 items-center justify-center gap-1.5 rounded-md border border-status-danger/30 bg-status-danger/15 px-3.5 text-xs font-medium text-status-danger transition-colors duration-150 ease-[var(--ease-out)] hover:bg-status-danger/25 disabled:opacity-60"
-            >
-              {submitting && (
-                <Loader2
-                  className="h-3.5 w-3.5 animate-spin"
-                  aria-hidden="true"
-                />
-              )}
-              <span>确认删除</span>
-            </button>
-          </div>
-        </Dialog.Content>
-      </Dialog.Portal>
-    </Dialog.Root>
+          <span>确认删除</span>
+        </button>
+      </div>
+    </ModalDialog>
   );
 }
 

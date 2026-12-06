@@ -90,10 +90,11 @@ export default function SelectDropdown({
           <Select.Content
             position="popper"
             sideOffset={6}
+            collisionPadding={12}
             onPointerDownOutside={() => {
               lastClosedAtRef.current = Date.now();
             }}
-            className="z-50 max-h-72 min-w-[var(--radix-select-trigger-width)] overflow-hidden rounded-xl border border-border bg-surface/95 text-foreground backdrop-blur-xl"
+            className="veil-dropdown-content z-50 max-h-72 min-w-[var(--radix-select-trigger-width)] overflow-hidden rounded-xl border border-border bg-surface text-foreground shadow-lg shadow-black/20"
           >
             <Select.Viewport className="max-h-72 p-1.5">
               {options.map((option) => (

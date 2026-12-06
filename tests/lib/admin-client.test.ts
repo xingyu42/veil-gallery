@@ -1,6 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ACCOUNT_UNAVAILABLE_MESSAGE } from "@/lib/account-types";
-import { formatUtc8DateTime, requestAdminJson } from "@/lib/admin-client";
+import {
+  ADMIN_RETURN_STORAGE_KEY,
+  formatUtc8DateTime,
+  requestAdminJson,
+  resolveAdminReturnPath,
+  sanitizeAdminReturnPath,
+  saveAdminReturnPath,
+} from "@/lib/admin-client";
 
 const originalFetch = globalThis.fetch;
 
@@ -76,5 +83,97 @@ describe("admin-client", () => {
       ok: false,
       error: ACCOUNT_UNAVAILABLE_MESSAGE,
     });
+  });
+
+  it("sanitizes admin return paths and blocks open redirects or /admin loops", () => {
+    expect(sanitizeAdminReturnPath("/gallery/13980")).toBe("/gallery/13980");
+    expect(sanitizeAdminReturnPath("/search?q=Sophia&category=MetArt#top")).toBe(
+      "/search?q=Sophia&category=MetArt#top"
+    );
+    expect(sanitizeAdminReturnPath("/")).toBe("/");
+    expect(sanitizeAdminReturnPath("/me?tab=bookmarks")).toBe(
+      "/me?tab=bookmarks"
+    );
+
+    expect(sanitizeAdminReturnPath("/admin")).toBeNull();
+    expect(sanitizeAdminReturnPath("/admin?tab=catalog")).toBeNull();
+    expect(sanitizeAdminReturnPath("/admin/settings")).toBeNull();
+    expect(sanitizeAdminReturnPath("//evil.com/phish")).toBeNull();
+    expect(sanitizeAdminReturnPath("/\\evil.com/phish")).toBeNull();
+    expect(sanitizeAdminReturnPath("https://evil.com/gallery/1")).toBeNull();
+    expect(sanitizeAdminReturnPath("javascript:alert(1)")).toBeNull();
+    expect(sanitizeAdminReturnPath("/gallery/1\nfoo")).toBeNull();
+    expect(sanitizeAdminReturnPath("")).toBeNull();
+    expect(sanitizeAdminReturnPath(null)).toBeNull();
+  });
+
+  it("saves and resolves return path from sessionStorage, falls back to same-origin referrer, and defaults to /", () => {
+    const origWindow = globalThis.window;
+    const origDocument = globalThis.document;
+    const store = new Map<string, string>();
+    const sessionStorageMock = {
+      getItem: (k: string) => store.get(k) ?? null,
+      setItem: (k: string, v: string) => {
+        store.set(k, v);
+      },
+      removeItem: (k: string) => {
+        store.delete(k);
+      },
+    };
+
+    try {
+      (globalThis as Record<string, unknown>).window = {
+        location: {
+          origin: "https://veil.example.com",
+          pathname: "/gallery/13980",
+          search: "?from=feed",
+          hash: "#top",
+        },
+        sessionStorage: sessionStorageMock,
+      };
+      (globalThis as Record<string, unknown>).document = { referrer: "" };
+
+      // 1. Saves current storefront location and ignores /admin overwrites
+      saveAdminReturnPath();
+      expect(store.get(ADMIN_RETURN_STORAGE_KEY)).toBe(
+        "/gallery/13980?from=feed#top"
+      );
+      saveAdminReturnPath("/admin?tab=members");
+      expect(store.get(ADMIN_RETURN_STORAGE_KEY)).toBe(
+        "/gallery/13980?from=feed#top"
+      );
+      expect(resolveAdminReturnPath()).toBe("/gallery/13980?from=feed#top");
+
+      // 2. Falls back to same-origin non-admin referrer when storage is empty (e.g. opened in new tab)
+      store.clear();
+      (globalThis as Record<string, unknown>).document = {
+        referrer: "https://veil.example.com/search?q=MetArt",
+      };
+      expect(resolveAdminReturnPath()).toBe("/search?q=MetArt");
+      expect(store.get(ADMIN_RETURN_STORAGE_KEY)).toBe("/search?q=MetArt");
+
+      // 3. Rejects cross-origin or /admin referrer and falls back to "/"
+      store.clear();
+      (globalThis as Record<string, unknown>).document = {
+        referrer: "https://other.example.com/gallery/1",
+      };
+      expect(resolveAdminReturnPath()).toBe("/");
+
+      (globalThis as Record<string, unknown>).document = {
+        referrer: "https://veil.example.com/admin?tab=audit",
+      };
+      expect(resolveAdminReturnPath()).toBe("/");
+    } finally {
+      if (origWindow === undefined) {
+        delete (globalThis as Record<string, unknown>).window;
+      } else {
+        (globalThis as Record<string, unknown>).window = origWindow;
+      }
+      if (origDocument === undefined) {
+        delete (globalThis as Record<string, unknown>).document;
+      } else {
+        (globalThis as Record<string, unknown>).document = origDocument;
+      }
+    }
   });
 });

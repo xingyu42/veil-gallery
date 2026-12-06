@@ -6,6 +6,7 @@ import {
   useContext,
   useEffect,
   useId,
+  useLayoutEffect,
   useRef,
   useState,
 } from "react";
@@ -24,6 +25,72 @@ interface EngagementPayload {
   authenticated?: unknown;
   bookmarked?: unknown;
   liked?: unknown;
+}
+
+interface EngagementCacheEntry {
+  likeCount: number;
+  liked: boolean;
+  bookmarked: boolean;
+  userId: number | null;
+}
+
+const ENGAGEMENT_CACHE_KEY = "vg:engagement-cache";
+const ENGAGEMENT_CACHE_MAX = 50;
+
+const useIsomorphicLayoutEffect =
+  typeof window !== "undefined" ? useLayoutEffect : useEffect;
+
+function readEngagementCache(galleryId: number): EngagementCacheEntry | null {
+  if (typeof window === "undefined") return null;
+  try {
+    const raw = window.sessionStorage.getItem(ENGAGEMENT_CACHE_KEY);
+    if (!raw) return null;
+    const map = JSON.parse(raw) as Record<string, unknown> | null;
+    const entry = map?.[String(galleryId)] as Partial<EngagementCacheEntry> | null;
+    if (
+      !entry ||
+      typeof entry !== "object" ||
+      typeof entry.likeCount !== "number" ||
+      !Number.isFinite(entry.likeCount)
+    ) {
+      return null;
+    }
+    return {
+      likeCount: Math.max(0, Math.floor(entry.likeCount)),
+      liked: Boolean(entry.liked),
+      bookmarked: Boolean(entry.bookmarked),
+      userId:
+        typeof entry.userId === "number" && Number.isSafeInteger(entry.userId)
+          ? entry.userId
+          : null,
+    };
+  } catch {
+    return null;
+  }
+}
+
+function writeEngagementCache(
+  galleryId: number,
+  entry: EngagementCacheEntry
+): void {
+  if (typeof window === "undefined") return;
+  try {
+    const raw = window.sessionStorage.getItem(ENGAGEMENT_CACHE_KEY);
+    const map =
+      raw && typeof raw === "string"
+        ? (JSON.parse(raw) as Record<string, EngagementCacheEntry>)
+        : {};
+    const key = String(galleryId);
+    delete map[key];
+    map[key] = entry;
+    const keys = Object.keys(map);
+    if (keys.length > ENGAGEMENT_CACHE_MAX) {
+      for (const staleKey of keys.slice(0, keys.length - ENGAGEMENT_CACHE_MAX)) {
+        delete map[staleKey];
+      }
+    }
+    window.sessionStorage.setItem(ENGAGEMENT_CACHE_KEY, JSON.stringify(map));
+  } catch {}
 }
 
 function computeOptimisticLikeCount(
@@ -61,6 +128,7 @@ export default function GalleryEngagementBar({
   const {
     user,
     authenticated,
+    loading: authLoading,
     openAuthModal,
     refreshSession,
     registerPendingActionHandler,
@@ -86,6 +154,10 @@ export default function GalleryEngagementBar({
   activeUserIdRef.current = user?.id ?? null;
   const hasInteractionsProviderRef = useRef(false);
   hasInteractionsProviderRef.current = interactions !== null;
+  const lastFetchedAuthRef = useRef<boolean | null>(null);
+  const lastFetchedUserIdRef = useRef<number | null>(null);
+  const engagementAbortRef = useRef<AbortController | null>(null);
+  const [reloadNonce, setReloadNonce] = useState(0);
 
   const emitInteractionChange = useCallback(
     (detail: InteractionChangeEventDetail) => {
@@ -127,34 +199,64 @@ export default function GalleryEngagementBar({
     [instanceId, interactions]
   );
 
+  const persistCacheSnapshot = useCallback(
+    (nextLiked: boolean, nextBookmarked: boolean, nextCount: number | null) => {
+      if (nextCount === null) return;
+      writeEngagementCache(galleryId, {
+        likeCount: nextCount,
+        liked: nextLiked,
+        bookmarked: nextBookmarked,
+        userId: activeUserIdRef.current,
+      });
+    },
+    [galleryId]
+  );
+
   const commitLikedState = useCallback(
     (nextLiked: boolean, nextCount: number | null) => {
       likedRef.current = nextLiked;
       likeCountRef.current = nextCount;
       setLiked(nextLiked);
       setLikeCount(nextCount);
+      persistCacheSnapshot(nextLiked, bookmarkedRef.current, nextCount);
     },
-    []
+    [persistCacheSnapshot]
   );
 
-  const commitBookmarkedState = useCallback((nextBookmarked: boolean) => {
-    bookmarkedRef.current = nextBookmarked;
-    setBookmarked(nextBookmarked);
-  }, []);
+  const commitBookmarkedState = useCallback(
+    (nextBookmarked: boolean) => {
+      bookmarkedRef.current = nextBookmarked;
+      setBookmarked(nextBookmarked);
+      persistCacheSnapshot(likedRef.current, nextBookmarked, likeCountRef.current);
+    },
+    [persistCacheSnapshot]
+  );
 
-  useEffect(() => {
-    if (!authenticated) {
+  useIsomorphicLayoutEffect(() => {
+    if (lastFetchedAuthRef.current !== null) return;
+    const cached = readEngagementCache(galleryId);
+    if (!cached) return;
+    if (likeCountRef.current === null) {
+      likeCountRef.current = cached.likeCount;
+      setLikeCount(cached.likeCount);
+    }
+    const currentUserId = user?.id ?? null;
+    if (currentUserId !== null && cached.userId === currentUserId) {
       if (!likeBusyRef.current) {
-        likedRef.current = false;
-        setLiked(false);
+        likedRef.current = cached.liked;
+        setLiked(cached.liked);
       }
       if (!bookmarkBusyRef.current) {
-        bookmarkedRef.current = false;
-        setBookmarked(false);
+        bookmarkedRef.current = cached.bookmarked;
+        setBookmarked(cached.bookmarked);
       }
     }
+  }, [galleryId, user?.id]);
 
+  useEffect(() => {
     const controller = new AbortController();
+    engagementAbortRef.current?.abort();
+    engagementAbortRef.current = controller;
     const startLikeSeq = likeSeqRef.current;
     const startBookmarkSeq = bookmarkSeqRef.current;
 
@@ -171,12 +273,18 @@ export default function GalleryEngagementBar({
         const data = (await res.json()) as EngagementPayload;
         if (controller.signal.aborted) return;
 
+        const serverAuthenticated = Boolean(data.authenticated);
+        lastFetchedAuthRef.current = serverAuthenticated;
+        lastFetchedUserIdRef.current = serverAuthenticated
+          ? activeUserIdRef.current
+          : null;
+
         if (!likeBusyRef.current && startLikeSeq === likeSeqRef.current) {
           const parsedCount =
             typeof data.likeCount === "number" && Number.isFinite(data.likeCount)
               ? Math.max(0, Math.floor(data.likeCount))
               : 0;
-          const nextLiked = Boolean(data.authenticated && data.liked);
+          const nextLiked = Boolean(serverAuthenticated && data.liked);
           commitLikedState(nextLiked, parsedCount);
         }
 
@@ -184,7 +292,7 @@ export default function GalleryEngagementBar({
           !bookmarkBusyRef.current &&
           startBookmarkSeq === bookmarkSeqRef.current
         ) {
-          commitBookmarkedState(Boolean(data.authenticated && data.bookmarked));
+          commitBookmarkedState(Boolean(serverAuthenticated && data.bookmarked));
         }
       } catch (err) {
         if (err instanceof Error && err.name === "AbortError") return;
@@ -194,7 +302,52 @@ export default function GalleryEngagementBar({
     return () => {
       controller.abort();
     };
-  }, [authenticated, commitBookmarkedState, commitLikedState, galleryId]);
+  }, [commitBookmarkedState, commitLikedState, galleryId, reloadNonce]);
+
+  useEffect(() => {
+    if (authLoading) return;
+    if (!authenticated) {
+      if (!likeBusyRef.current && likedRef.current) {
+        commitLikedState(false, likeCountRef.current);
+      }
+      if (!bookmarkBusyRef.current && bookmarkedRef.current) {
+        commitBookmarkedState(false);
+      }
+    }
+    const currentUserId = authenticated && user ? user.id : null;
+    if (lastFetchedAuthRef.current === null) return;
+    if (
+      authenticated &&
+      lastFetchedAuthRef.current === true &&
+      lastFetchedUserIdRef.current === null &&
+      currentUserId !== null
+    ) {
+      lastFetchedUserIdRef.current = currentUserId;
+      persistCacheSnapshot(
+        likedRef.current,
+        bookmarkedRef.current,
+        likeCountRef.current
+      );
+      return;
+    }
+    if (
+      lastFetchedAuthRef.current !== authenticated ||
+      (authenticated &&
+        lastFetchedUserIdRef.current !== null &&
+        lastFetchedUserIdRef.current !== currentUserId)
+    ) {
+      lastFetchedAuthRef.current = authenticated;
+      lastFetchedUserIdRef.current = currentUserId;
+      setReloadNonce((n) => n + 1);
+    }
+  }, [
+    authLoading,
+    authenticated,
+    commitBookmarkedState,
+    commitLikedState,
+    persistCacheSnapshot,
+    user,
+  ]);
 
   useEffect(() => {
     const applyExternalChange = (raw: unknown) => {

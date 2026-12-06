@@ -15,3 +15,5 @@ Single-context layout (`GLOSSARY.md` and `docs/adr/` at the repo root). See `doc
 ## UI components
 
 For interactive UI controls and icons, prefer mature, popular, actively maintained component libraries that fit the existing stack (e.g. Radix UI primitives, Lucide icons) over hand-rolled implementations.
+
+For dialogs and select menus, reuse the shared thin wrappers (`src/components/ModalDialog.tsx`, `src/components/SelectDropdown.tsx`) and verify interactive changes against `docs/agents/ui-acceptance-checklist.md`.

@@ -5,6 +5,7 @@ import {
   useCallback,
   useContext,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -47,6 +48,80 @@ export interface AuthContextValue {
 }
 
 const AUTH_SYNC_CHANNEL = "veil-auth-sync";
+const AUTH_HINT_STORAGE_KEY = "veil-auth-hint";
+const AUTH_SNAPSHOT_STORAGE_KEY = "veil-auth-snapshot";
+
+const useIsomorphicLayoutEffect =
+  typeof window !== "undefined" ? useLayoutEffect : useEffect;
+
+interface AuthUiSnapshot {
+  user: AuthUser;
+  emailEnabled: boolean;
+  registrationPaused: boolean;
+}
+
+function readAuthSnapshot(): AuthUiSnapshot | null {
+  if (typeof window === "undefined") return null;
+  try {
+    if (localStorage.getItem(AUTH_HINT_STORAGE_KEY) !== "1") return null;
+    const raw = localStorage.getItem(AUTH_SNAPSHOT_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<AuthUiSnapshot> | null;
+    const u = parsed?.user;
+    if (
+      !u ||
+      typeof u !== "object" ||
+      typeof u.id !== "number" ||
+      !Number.isSafeInteger(u.id) ||
+      u.id <= 0 ||
+      typeof u.username !== "string" ||
+      !u.username
+    ) {
+      return null;
+    }
+    return {
+      user: {
+        id: u.id,
+        username: u.username,
+        role: u.role === "admin" ? "admin" : "member",
+        mustChangePassword: Boolean(u.mustChangePassword),
+        hasEmail: Boolean(u.hasEmail),
+        emailMasked: typeof u.emailMasked === "string" ? u.emailMasked : null,
+        historyPaused: Boolean(u.historyPaused),
+        createdAt: typeof u.createdAt === "string" ? u.createdAt : "",
+      },
+      emailEnabled: Boolean(parsed?.emailEnabled),
+      registrationPaused: Boolean(parsed?.registrationPaused),
+    };
+  } catch {
+    return null;
+  }
+}
+
+function persistAuthSnapshot(
+  nextUser: AuthUser | null,
+  flags?: { emailEnabled?: boolean; registrationPaused?: boolean }
+): void {
+  if (typeof window === "undefined") return;
+  try {
+    if (!nextUser) {
+      localStorage.removeItem(AUTH_HINT_STORAGE_KEY);
+      localStorage.removeItem(AUTH_SNAPSHOT_STORAGE_KEY);
+      document.documentElement.removeAttribute("data-auth-hint");
+      return;
+    }
+    const existing = readAuthSnapshot();
+    const snapshot: AuthUiSnapshot = {
+      user: nextUser,
+      emailEnabled: flags?.emailEnabled ?? existing?.emailEnabled ?? false,
+      registrationPaused:
+        flags?.registrationPaused ?? existing?.registrationPaused ?? false,
+    };
+    localStorage.setItem(AUTH_HINT_STORAGE_KEY, "1");
+    localStorage.setItem(AUTH_SNAPSHOT_STORAGE_KEY, JSON.stringify(snapshot));
+    document.documentElement.setAttribute("data-auth-hint", "1");
+  } catch {}
+}
 
 export const AuthContext = createContext<AuthContextValue | null>(null);
 
@@ -91,6 +166,14 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const pendingActionRef = useRef<PendingInteractionAction | null>(null);
   const pendingHandlersRef = useRef(new Set<PendingActionHandler>());
 
+  useIsomorphicLayoutEffect(() => {
+    const cached = readAuthSnapshot();
+    if (!cached) return;
+    setUser(cached.user);
+    setEmailEnabled(cached.emailEnabled);
+    setRegistrationPaused(cached.registrationPaused);
+  }, []);
+
   const refreshSession = useCallback(async (): Promise<AuthUser | null> => {
     try {
       const res = await fetch("/api/auth/me", {
@@ -102,10 +185,16 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         return null;
       }
       const data = (await res.json()) as Partial<AuthMeResponse>;
-      setEmailEnabled(Boolean(data.emailEnabled));
-      setRegistrationPaused(Boolean(data.registrationPaused));
+      const nextEmailEnabled = Boolean(data.emailEnabled);
+      const nextRegistrationPaused = Boolean(data.registrationPaused);
+      setEmailEnabled(nextEmailEnabled);
+      setRegistrationPaused(nextRegistrationPaused);
       const nextUser = data.authenticated && data.user ? data.user : null;
       setUser(nextUser);
+      persistAuthSnapshot(nextUser, {
+        emailEnabled: nextEmailEnabled,
+        registrationPaused: nextRegistrationPaused,
+      });
       return nextUser;
     } catch {
       return null;
@@ -154,6 +243,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const setAuthenticatedUser = useCallback((nextUser: AuthUser | null) => {
     setUser(nextUser);
+    persistAuthSnapshot(nextUser);
     notifyAuthTabsChanged();
   }, []);
 
@@ -167,6 +257,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         return false;
       }
       setUser(null);
+      persistAuthSnapshot(null);
       notifyAuthTabsChanged();
       return true;
     } catch {
@@ -186,6 +277,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const completeAuthSuccess = useCallback(async (nextUser: AuthUser) => {
     setUser(nextUser);
+    persistAuthSnapshot(nextUser);
     setAuthModalOpen(false);
     const queued = pendingActionRef.current;
     pendingActionRef.current = null;

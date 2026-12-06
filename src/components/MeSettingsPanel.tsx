@@ -1,11 +1,9 @@
 "use client";
 
-import * as Dialog from "@radix-ui/react-dialog";
 import {
   CheckCircle2,
   Loader2,
   LogOut,
-  X,
 } from "lucide-react";
 import { type FormEvent, useEffect, useId, useState } from "react";
 import {
@@ -22,6 +20,7 @@ import {
   verifyBindEmailCode,
 } from "@/lib/me-client";
 import { useAuth } from "./AuthProvider";
+import ModalDialog, { ModalDialogClose } from "./ModalDialog";
 import PasswordInput from "./PasswordInput";
 
 function formatJoinDate(iso: string): string {
@@ -233,84 +232,64 @@ export function UnbindEmailDialog({
   };
 
   return (
-    <Dialog.Root open={open} onOpenChange={onOpenChange}>
-      <Dialog.Portal>
-        <Dialog.Overlay className="fixed inset-0 z-50 bg-black/70 backdrop-blur-xs" />
-        <Dialog.Content className="fixed left-1/2 top-1/2 z-50 w-[calc(100%-2rem)] max-w-sm -translate-x-1/2 -translate-y-1/2 rounded-xl border border-border bg-background p-6 text-foreground outline-none">
-          <div className="flex items-start justify-between gap-3">
-            <div>
-              <Dialog.Title className="text-base font-semibold tracking-tight text-foreground">
-                解绑邮箱
-              </Dialog.Title>
-              <Dialog.Description className="mt-1.5 text-xs leading-relaxed text-muted">
-                解绑后若忘记密码将无法通过邮箱找回，确定解绑当前邮箱吗？
-              </Dialog.Description>
-            </div>
-            <Dialog.Close asChild>
-              <button
-                type="button"
-                aria-label="关闭窗口"
-                className="-mr-1 -mt-1 flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-muted transition-colors duration-150 ease-[var(--ease-out)] hover:bg-surface hover:text-foreground"
-              >
-                <X className="h-4 w-4" strokeWidth={1.75} aria-hidden="true" />
-              </button>
-            </Dialog.Close>
+    <ModalDialog
+      open={open}
+      onOpenChange={onOpenChange}
+      title="解绑邮箱"
+      description="解绑后若忘记密码将无法通过邮箱找回，确定解绑当前邮箱吗？"
+    >
+      <form onSubmit={handleSubmit} className="mt-4 space-y-3.5" noValidate>
+        <div>
+          <label
+            htmlFor={passwordInputId}
+            className="mb-1.5 block text-xs font-medium text-muted"
+          >
+            当前密码
+          </label>
+          <PasswordInput
+            id={passwordInputId}
+            name="currentPassword"
+            value={currentPassword}
+            onChange={setCurrentPassword}
+            placeholder="请输入当前密码确认解绑"
+            autoComplete="current-password"
+            disabled={submitting}
+            tone="surface"
+          />
+        </div>
+
+        {error && (
+          <div
+            role="alert"
+            className="rounded-lg border border-status-danger/30 bg-status-danger/10 px-3 py-2 text-xs text-status-danger"
+          >
+            {error}
           </div>
+        )}
 
-          <form onSubmit={handleSubmit} className="mt-4 space-y-3.5" noValidate>
-            <div>
-              <label
-                htmlFor={passwordInputId}
-                className="mb-1.5 block text-xs font-medium text-muted"
-              >
-                当前密码
-              </label>
-              <PasswordInput
-                id={passwordInputId}
-                name="currentPassword"
-                value={currentPassword}
-                onChange={setCurrentPassword}
-                placeholder="请输入当前密码确认解绑"
-                autoComplete="current-password"
-                disabled={submitting}
-                tone="surface"
-              />
-            </div>
-
-            {error && (
-              <div
-                role="alert"
-                className="rounded-lg border border-status-danger/30 bg-status-danger/10 px-3 py-2 text-xs text-status-danger"
-              >
-                {error}
-              </div>
+        <div className="flex items-center justify-end gap-2 pt-1">
+          <ModalDialogClose asChild>
+            <button
+              type="button"
+              disabled={submitting}
+              className="inline-flex h-9 items-center justify-center rounded-full border border-border bg-surface px-4 text-xs font-medium text-foreground transition-colors duration-150 ease-[var(--ease-out)] hover:bg-surface-hover disabled:opacity-60"
+            >
+              取消
+            </button>
+          </ModalDialogClose>
+          <button
+            type="submit"
+            disabled={submitting || !currentPassword}
+            className="inline-flex h-9 items-center justify-center gap-1.5 rounded-full bg-accent px-4 text-xs font-medium text-accent-foreground transition-opacity duration-150 ease-[var(--ease-out)] hover:opacity-90 disabled:opacity-50"
+          >
+            {submitting && (
+              <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
             )}
-
-            <div className="flex items-center justify-end gap-2 pt-1">
-              <Dialog.Close asChild>
-                <button
-                  type="button"
-                  disabled={submitting}
-                  className="inline-flex h-9 items-center justify-center rounded-full border border-border bg-surface px-4 text-xs font-medium text-foreground transition-colors duration-150 ease-[var(--ease-out)] hover:bg-surface-hover disabled:opacity-60"
-                >
-                  取消
-                </button>
-              </Dialog.Close>
-              <button
-                type="submit"
-                disabled={submitting || !currentPassword}
-                className="inline-flex h-9 items-center justify-center gap-1.5 rounded-full bg-accent px-4 text-xs font-medium text-accent-foreground transition-opacity duration-150 ease-[var(--ease-out)] hover:opacity-90 disabled:opacity-50"
-              >
-                {submitting && (
-                  <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
-                )}
-                <span>确认解绑</span>
-              </button>
-            </div>
-          </form>
-        </Dialog.Content>
-      </Dialog.Portal>
-    </Dialog.Root>
+            <span>确认解绑</span>
+          </button>
+        </div>
+      </form>
+    </ModalDialog>
   );
 }
 
@@ -374,99 +353,79 @@ export function DeleteAccountDialog({
   };
 
   return (
-    <Dialog.Root open={open} onOpenChange={onOpenChange}>
-      <Dialog.Portal>
-        <Dialog.Overlay className="fixed inset-0 z-50 bg-black/70 backdrop-blur-xs" />
-        <Dialog.Content className="fixed left-1/2 top-1/2 z-50 w-[calc(100%-2rem)] max-w-sm -translate-x-1/2 -translate-y-1/2 rounded-xl border border-border bg-background p-6 text-foreground outline-none">
-          <div className="flex items-start justify-between gap-3">
-            <div>
-              <Dialog.Title className="text-base font-semibold tracking-tight text-foreground">
-                确认注销账号
-              </Dialog.Title>
-              <Dialog.Description className="mt-1.5 text-xs leading-relaxed text-muted">
-                此操作不可撤销。注销后将永久删除你的账号、全部收藏、观看历史以及赞过的图集记录，并撤回你对图集公开点赞数与热门榜的热度贡献。
-              </Dialog.Description>
-            </div>
-            <Dialog.Close asChild>
-              <button
-                type="button"
-                aria-label="关闭窗口"
-                className="-mr-1 -mt-1 flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-muted transition-colors duration-150 ease-[var(--ease-out)] hover:bg-surface hover:text-foreground"
-              >
-                <X className="h-4 w-4" strokeWidth={1.75} aria-hidden="true" />
-              </button>
-            </Dialog.Close>
+    <ModalDialog
+      open={open}
+      onOpenChange={onOpenChange}
+      title="确认注销账号"
+      description="此操作不可撤销。注销后将永久删除你的账号、全部收藏、观看历史以及赞过的图集记录，并撤回你对图集公开点赞数与热门榜的热度贡献。"
+    >
+      <form onSubmit={handleSubmit} className="mt-4 space-y-3.5" noValidate>
+        <label
+          htmlFor={confirmCheckId}
+          className="flex cursor-pointer items-start gap-2 rounded-lg bg-surface px-3 py-2.5 text-xs leading-relaxed text-foreground"
+        >
+          <input
+            id={confirmCheckId}
+            type="checkbox"
+            checked={acknowledged}
+            disabled={submitting}
+            onChange={(e) => setAcknowledged(e.target.checked)}
+            className="mt-0.5 h-3.5 w-3.5 shrink-0 accent-current"
+          />
+          <span>我已了解以上数据将永久清除且无法恢复</span>
+        </label>
+
+        <div>
+          <label
+            htmlFor={passwordInputId}
+            className="mb-1.5 block text-xs font-medium text-muted"
+          >
+            当前密码
+          </label>
+          <PasswordInput
+            id={passwordInputId}
+            name="currentPassword"
+            value={currentPassword}
+            onChange={setCurrentPassword}
+            placeholder="请输入当前密码确认注销"
+            autoComplete="current-password"
+            disabled={submitting}
+            tone="surface"
+          />
+        </div>
+
+        {error && (
+          <div
+            role="alert"
+            className="rounded-lg border border-status-danger/30 bg-status-danger/10 px-3 py-2 text-xs text-status-danger"
+          >
+            {error}
           </div>
+        )}
 
-          <form onSubmit={handleSubmit} className="mt-4 space-y-3.5" noValidate>
-            <label
-              htmlFor={confirmCheckId}
-              className="flex cursor-pointer items-start gap-2 rounded-lg bg-surface px-3 py-2.5 text-xs leading-relaxed text-foreground"
+        <div className="flex items-center justify-end gap-2 pt-1">
+          <ModalDialogClose asChild>
+            <button
+              type="button"
+              disabled={submitting}
+              className="inline-flex h-9 items-center justify-center rounded-full border border-border bg-surface px-4 text-xs font-medium text-foreground transition-colors duration-150 ease-[var(--ease-out)] hover:bg-surface-hover disabled:opacity-60"
             >
-              <input
-                id={confirmCheckId}
-                type="checkbox"
-                checked={acknowledged}
-                disabled={submitting}
-                onChange={(e) => setAcknowledged(e.target.checked)}
-                className="mt-0.5 h-3.5 w-3.5 shrink-0 accent-current"
-              />
-              <span>我已了解以上数据将永久清除且无法恢复</span>
-            </label>
-
-            <div>
-              <label
-                htmlFor={passwordInputId}
-                className="mb-1.5 block text-xs font-medium text-muted"
-              >
-                当前密码
-              </label>
-              <PasswordInput
-                id={passwordInputId}
-                name="currentPassword"
-                value={currentPassword}
-                onChange={setCurrentPassword}
-                placeholder="请输入当前密码确认注销"
-                autoComplete="current-password"
-                disabled={submitting}
-                tone="surface"
-              />
-            </div>
-
-            {error && (
-              <div
-                role="alert"
-                className="rounded-lg border border-status-danger/30 bg-status-danger/10 px-3 py-2 text-xs text-status-danger"
-              >
-                {error}
-              </div>
+              取消
+            </button>
+          </ModalDialogClose>
+          <button
+            type="submit"
+            disabled={submitting || !acknowledged || !currentPassword}
+            className="inline-flex h-9 items-center justify-center gap-1.5 rounded-full bg-status-danger/15 px-4 text-xs font-medium text-status-danger transition-colors duration-150 ease-[var(--ease-out)] hover:bg-status-danger/25 disabled:opacity-50"
+          >
+            {submitting && (
+              <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
             )}
-
-            <div className="flex items-center justify-end gap-2 pt-1">
-              <Dialog.Close asChild>
-                <button
-                  type="button"
-                  disabled={submitting}
-                  className="inline-flex h-9 items-center justify-center rounded-full border border-border bg-surface px-4 text-xs font-medium text-foreground transition-colors duration-150 ease-[var(--ease-out)] hover:bg-surface-hover disabled:opacity-60"
-                >
-                  取消
-                </button>
-              </Dialog.Close>
-              <button
-                type="submit"
-                disabled={submitting || !acknowledged || !currentPassword}
-                className="inline-flex h-9 items-center justify-center gap-1.5 rounded-full bg-status-danger/15 px-4 text-xs font-medium text-status-danger transition-colors duration-150 ease-[var(--ease-out)] hover:bg-status-danger/25 disabled:opacity-50"
-              >
-                {submitting && (
-                  <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
-                )}
-                <span>永久注销账号</span>
-              </button>
-            </div>
-          </form>
-        </Dialog.Content>
-      </Dialog.Portal>
-    </Dialog.Root>
+            <span>永久注销账号</span>
+          </button>
+        </div>
+      </form>
+    </ModalDialog>
   );
 }
 

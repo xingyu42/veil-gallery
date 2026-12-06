@@ -296,7 +296,7 @@ describe("AdminCatalogTab", () => {
       resolve(process.cwd(), "src/components/AdminCatalogTab.tsx"),
       "utf8"
     );
-    expect(src).toContain("@radix-ui/react-dialog");
+    expect(src).toContain("ModalDialog");
     expect(src).toContain("/api/admin/galleries");
     expect(src).toContain("/api/admin/popular");
     expect(src).not.toMatch(/\bsetInterval\b/);

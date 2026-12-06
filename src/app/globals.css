@@ -88,7 +88,6 @@ html.light {
 html {
   background-color: var(--background);
   color-scheme: dark;
-  overflow-x: clip;
   scrollbar-gutter: stable;
   scrollbar-width: thin;
   scrollbar-color: var(--scrollbar-thumb) transparent;
@@ -104,6 +103,12 @@ body {
   min-height: 100vh;
   overflow-x: clip;
   caret-color: var(--foreground);
+}
+
+@supports (scrollbar-gutter: stable) {
+  html body[data-scroll-locked] {
+    margin-right: 0 !important;
+  }
 }
 
 ::selection {
@@ -157,6 +162,11 @@ html.light .theme-icon-light {
   display: block;
 }
 
+html[data-auth-hint="1"] .auth-login-fallback {
+  visibility: hidden;
+  pointer-events: none;
+}
+
 .keep-white,
 .keep-white * {
   color: #fff !important;
@@ -165,6 +175,110 @@ html.light .theme-icon-light {
 body:has([data-admin-shell]) > header,
 body:has([data-admin-shell]) > footer {
   display: none;
+}
+
+@keyframes veil-dropdown-in {
+  from {
+    opacity: 0;
+    transform: translateY(-4px) scale(0.96);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes veil-dropdown-out {
+  from {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+  to {
+    opacity: 0;
+    transform: translateY(-2px) scale(0.97);
+  }
+}
+
+@keyframes veil-fade-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes veil-fade-out {
+  from {
+    opacity: 1;
+  }
+  to {
+    opacity: 0;
+  }
+}
+
+.veil-dropdown-content {
+  transform-origin: var(
+    --radix-dropdown-menu-content-transform-origin,
+    var(--radix-select-content-transform-origin, top right)
+  );
+}
+
+.veil-dropdown-content[data-state="open"] {
+  animation: veil-dropdown-in 160ms var(--ease-out) both;
+}
+
+.veil-dropdown-content[data-state="closed"] {
+  pointer-events: none;
+  animation: veil-dropdown-out 110ms var(--ease-out) both;
+}
+
+@keyframes veil-dialog-in {
+  from {
+    opacity: 0;
+    transform: translate(-50%, -50%) scale(0.96);
+  }
+  to {
+    opacity: 1;
+    transform: translate(-50%, -50%) scale(1);
+  }
+}
+
+@keyframes veil-dialog-out {
+  from {
+    opacity: 1;
+    transform: translate(-50%, -50%) scale(1);
+  }
+  to {
+    opacity: 0;
+    transform: translate(-50%, -50%) scale(0.97);
+  }
+}
+
+.veil-dialog-overlay[data-state="open"] {
+  animation: veil-fade-in 180ms var(--ease-out) both;
+}
+
+.veil-dialog-overlay[data-state="closed"] {
+  pointer-events: none;
+  animation: veil-fade-out 140ms var(--ease-out) both;
+}
+
+.veil-dialog-content {
+  position: fixed;
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  transform-origin: center;
+}
+
+.veil-dialog-content[data-state="open"] {
+  animation: veil-dialog-in 200ms var(--ease-out) both;
+}
+
+.veil-dialog-content[data-state="closed"] {
+  pointer-events: none;
+  animation: veil-dialog-out 140ms var(--ease-out) both;
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -177,5 +291,15 @@ body:has([data-admin-shell]) > footer {
   .animate-spin {
     animation: none !important;
     opacity: 0.55;
+  }
+  .veil-dropdown-content[data-state="open"],
+  .veil-dialog-overlay[data-state="open"],
+  .veil-dialog-content[data-state="open"] {
+    animation: veil-fade-in 120ms ease both;
+  }
+  .veil-dropdown-content[data-state="closed"],
+  .veil-dialog-overlay[data-state="closed"],
+  .veil-dialog-content[data-state="closed"] {
+    animation: veil-fade-out 100ms ease both;
   }
 }

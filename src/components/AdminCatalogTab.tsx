@@ -1,13 +1,11 @@
 "use client";
 
-import * as Dialog from "@radix-ui/react-dialog";
 import {
   CheckCircle2,
   Flame,
   Layers,
   Loader2,
   Search,
-  X,
 } from "lucide-react";
 import Link from "next/link";
 import {
@@ -29,6 +27,7 @@ import type {
 } from "@/lib/account-types";
 import { requestAdminJson } from "@/lib/admin-client";
 import AdminStatusPill from "./AdminStatusPill";
+import ModalDialog, { ModalDialogClose } from "./ModalDialog";
 
 const GALLERY_PAGE_SIZE = 24;
 const POPULAR_LIMIT = 50;
@@ -103,90 +102,72 @@ export function AdminHideGalleryDialog({
 }) {
   const reasonInputId = useId();
   return (
-    <Dialog.Root open={target !== null} onOpenChange={onOpenChange}>
-      <Dialog.Portal>
-        <Dialog.Overlay className="fixed inset-0 z-50 bg-black/70 backdrop-blur-xs" />
-        <Dialog.Content className="fixed left-1/2 top-1/2 z-50 w-[calc(100%-2rem)] max-w-md -translate-x-1/2 -translate-y-1/2 rounded-lg border border-border bg-background p-6 text-foreground outline-none">
-          <div className="flex items-start justify-between gap-3">
-            <div>
-              <Dialog.Title className="text-base font-semibold tracking-tight text-foreground">
-                {target ? `屏蔽图集 #${target.id}` : "屏蔽图集"}
-              </Dialog.Title>
-              <Dialog.Description className="mt-1.5 text-xs leading-relaxed text-muted">
-                屏蔽后将立即从首页、搜索、热门榜单、个人列表及详情页隐藏，且后续同步会自动保留屏蔽状态。
-              </Dialog.Description>
-            </div>
-            <Dialog.Close asChild>
-              <button
-                type="button"
-                aria-label="关闭弹窗"
-                disabled={submitting}
-                className="-mr-1 -mt-1 flex h-8 w-8 shrink-0 items-center justify-center rounded-md text-muted transition-colors duration-150 ease-[var(--ease-out)] hover:bg-surface hover:text-foreground disabled:opacity-60"
-              >
-                <X className="h-4 w-4" strokeWidth={1.75} aria-hidden="true" />
-              </button>
-            </Dialog.Close>
-          </div>
+    <ModalDialog
+      open={target !== null}
+      onOpenChange={onOpenChange}
+      title={target ? `屏蔽图集 #${target.id}` : "屏蔽图集"}
+      description="屏蔽后将立即从首页、搜索、热门榜单、个人列表及详情页隐藏，且后续同步会自动保留屏蔽状态。"
+      variant="admin"
+      closeLabel="关闭弹窗"
+      closeDisabled={submitting}
+    >
+      {target && (
+        <p className="mt-3 truncate rounded-md border border-border/70 bg-surface px-3 py-2 text-xs text-foreground">
+          {target.title}
+        </p>
+      )}
 
-          {target && (
-            <p className="mt-3 truncate rounded-md border border-border/70 bg-surface px-3 py-2 text-xs text-foreground">
-              {target.title}
-            </p>
+      <div className="mt-4">
+        <label
+          htmlFor={reasonInputId}
+          className="mb-1.5 block text-xs font-medium text-muted"
+        >
+          屏蔽原因（可选）
+        </label>
+        <input
+          id={reasonInputId}
+          type="text"
+          value={reason}
+          onChange={(e) => onReasonChange(e.target.value)}
+          maxLength={200}
+          disabled={submitting}
+          placeholder="例如：缺图、坏图或内容不适"
+          className="h-9 w-full rounded-md border border-border bg-surface px-3 text-xs text-foreground placeholder:text-subtle transition-colors duration-150 ease-[var(--ease-out)] hover:bg-surface-hover focus:border-foreground/40 focus:bg-surface-hover disabled:opacity-60"
+        />
+      </div>
+
+      {error && (
+        <div
+          role="alert"
+          className="mt-3 rounded-md border border-status-danger/30 bg-status-danger/10 px-3 py-2 text-xs text-status-danger"
+        >
+          {error}
+        </div>
+      )}
+
+      <div className="mt-5 flex items-center justify-end gap-2">
+        <ModalDialogClose asChild>
+          <button
+            type="button"
+            disabled={submitting}
+            className="inline-flex h-9 items-center justify-center rounded-md border border-border bg-surface px-3.5 text-xs font-medium text-foreground transition-colors duration-150 ease-[var(--ease-out)] hover:bg-surface-hover disabled:opacity-60"
+          >
+            取消
+          </button>
+        </ModalDialogClose>
+        <button
+          type="button"
+          disabled={submitting}
+          onClick={onConfirm}
+          className="inline-flex h-9 items-center justify-center gap-1.5 rounded-md border border-status-danger/30 bg-status-danger/15 px-3.5 text-xs font-medium text-status-danger transition-colors duration-150 ease-[var(--ease-out)] hover:bg-status-danger/25 disabled:opacity-60"
+        >
+          {submitting && (
+            <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
           )}
-
-          <div className="mt-4">
-            <label
-              htmlFor={reasonInputId}
-              className="mb-1.5 block text-xs font-medium text-muted"
-            >
-              屏蔽原因（可选）
-            </label>
-            <input
-              id={reasonInputId}
-              type="text"
-              value={reason}
-              onChange={(e) => onReasonChange(e.target.value)}
-              maxLength={200}
-              disabled={submitting}
-              placeholder="例如：缺图、坏图或内容不适"
-              className="h-9 w-full rounded-md border border-border bg-surface px-3 text-xs text-foreground placeholder:text-subtle transition-colors duration-150 ease-[var(--ease-out)] hover:bg-surface-hover focus:border-foreground/40 focus:bg-surface-hover disabled:opacity-60"
-            />
-          </div>
-
-          {error && (
-            <div
-              role="alert"
-              className="mt-3 rounded-md border border-status-danger/30 bg-status-danger/10 px-3 py-2 text-xs text-status-danger"
-            >
-              {error}
-            </div>
-          )}
-
-          <div className="mt-5 flex items-center justify-end gap-2">
-            <Dialog.Close asChild>
-              <button
-                type="button"
-                disabled={submitting}
-                className="inline-flex h-9 items-center justify-center rounded-md border border-border bg-surface px-3.5 text-xs font-medium text-foreground transition-colors duration-150 ease-[var(--ease-out)] hover:bg-surface-hover disabled:opacity-60"
-              >
-                取消
-              </button>
-            </Dialog.Close>
-            <button
-              type="button"
-              disabled={submitting}
-              onClick={onConfirm}
-              className="inline-flex h-9 items-center justify-center gap-1.5 rounded-md border border-status-danger/30 bg-status-danger/15 px-3.5 text-xs font-medium text-status-danger transition-colors duration-150 ease-[var(--ease-out)] hover:bg-status-danger/25 disabled:opacity-60"
-            >
-              {submitting && (
-                <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
-              )}
-              <span>确认屏蔽</span>
-            </button>
-          </div>
-        </Dialog.Content>
-      </Dialog.Portal>
-    </Dialog.Root>
+          <span>确认屏蔽</span>
+        </button>
+      </div>
+    </ModalDialog>
   );
 }
 
@@ -207,82 +188,64 @@ export function AdminRemovePopularDialog({
 }) {
   const currentLabel = POPULAR_WINDOW_LABELS[activeWindow];
   return (
-    <Dialog.Root open={target !== null} onOpenChange={onOpenChange}>
-      <Dialog.Portal>
-        <Dialog.Overlay className="fixed inset-0 z-50 bg-black/70 backdrop-blur-xs" />
-        <Dialog.Content className="fixed left-1/2 top-1/2 z-50 w-[calc(100%-2rem)] max-w-md -translate-x-1/2 -translate-y-1/2 rounded-lg border border-border bg-background p-6 text-foreground outline-none">
-          <div className="flex items-start justify-between gap-3">
-            <div>
-              <Dialog.Title className="text-base font-semibold tracking-tight text-foreground">
-                {target ? `移出热门榜单 #${target.galleryId}` : "移出热门榜单"}
-              </Dialog.Title>
-              <Dialog.Description className="mt-1.5 text-xs leading-relaxed text-muted">
-                选择仅将此图集移出当前「{currentLabel}」，或一次性从全部四个时间窗口榜单中移除（不影响图集本身展示）。
-              </Dialog.Description>
-            </div>
-            <Dialog.Close asChild>
-              <button
-                type="button"
-                aria-label="关闭弹窗"
-                disabled={submitting}
-                className="-mr-1 -mt-1 flex h-8 w-8 shrink-0 items-center justify-center rounded-md text-muted transition-colors duration-150 ease-[var(--ease-out)] hover:bg-surface hover:text-foreground disabled:opacity-60"
-              >
-                <X className="h-4 w-4" strokeWidth={1.75} aria-hidden="true" />
-              </button>
-            </Dialog.Close>
-          </div>
+    <ModalDialog
+      open={target !== null}
+      onOpenChange={onOpenChange}
+      title={target ? `移出热门榜单 #${target.galleryId}` : "移出热门榜单"}
+      description={`选择仅将此图集移出当前「${currentLabel}」，或一次性从全部四个时间窗口榜单中移除（不影响图集本身展示）。`}
+      variant="admin"
+      closeLabel="关闭弹窗"
+      closeDisabled={submitting}
+    >
+      {target && (
+        <p className="mt-3 truncate rounded-md border border-border/70 bg-surface px-3 py-2 text-xs text-foreground">
+          {target.title}
+        </p>
+      )}
 
-          {target && (
-            <p className="mt-3 truncate rounded-md border border-border/70 bg-surface px-3 py-2 text-xs text-foreground">
-              {target.title}
-            </p>
+      {error && (
+        <div
+          role="alert"
+          className="mt-3 rounded-md border border-status-danger/30 bg-status-danger/10 px-3 py-2 text-xs text-status-danger"
+        >
+          {error}
+        </div>
+      )}
+
+      <div className="mt-5 flex flex-wrap items-center justify-end gap-2">
+        <ModalDialogClose asChild>
+          <button
+            type="button"
+            disabled={submitting}
+            className="inline-flex h-9 items-center justify-center rounded-md border border-border bg-surface px-3.5 text-xs font-medium text-foreground transition-colors duration-150 ease-[var(--ease-out)] hover:bg-surface-hover disabled:opacity-60"
+          >
+            取消
+          </button>
+        </ModalDialogClose>
+        <button
+          type="button"
+          disabled={submitting}
+          onClick={() => onConfirm(activeWindow)}
+          className="inline-flex h-9 items-center justify-center gap-1.5 rounded-md border border-border bg-surface px-3.5 text-xs font-medium text-foreground transition-colors duration-150 ease-[var(--ease-out)] hover:bg-surface-hover disabled:opacity-60"
+        >
+          {submitting && (
+            <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
           )}
-
-          {error && (
-            <div
-              role="alert"
-              className="mt-3 rounded-md border border-status-danger/30 bg-status-danger/10 px-3 py-2 text-xs text-status-danger"
-            >
-              {error}
-            </div>
+          <span>仅移出{currentLabel}</span>
+        </button>
+        <button
+          type="button"
+          disabled={submitting}
+          onClick={() => onConfirm("all_windows")}
+          className="inline-flex h-9 items-center justify-center gap-1.5 rounded-md border border-status-danger/30 bg-status-danger/15 px-3.5 text-xs font-medium text-status-danger transition-colors duration-150 ease-[var(--ease-out)] hover:bg-status-danger/25 disabled:opacity-60"
+        >
+          {submitting && (
+            <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
           )}
-
-          <div className="mt-5 flex flex-wrap items-center justify-end gap-2">
-            <Dialog.Close asChild>
-              <button
-                type="button"
-                disabled={submitting}
-                className="inline-flex h-9 items-center justify-center rounded-md border border-border bg-surface px-3.5 text-xs font-medium text-foreground transition-colors duration-150 ease-[var(--ease-out)] hover:bg-surface-hover disabled:opacity-60"
-              >
-                取消
-              </button>
-            </Dialog.Close>
-            <button
-              type="button"
-              disabled={submitting}
-              onClick={() => onConfirm(activeWindow)}
-              className="inline-flex h-9 items-center justify-center gap-1.5 rounded-md border border-border bg-surface px-3.5 text-xs font-medium text-foreground transition-colors duration-150 ease-[var(--ease-out)] hover:bg-surface-hover disabled:opacity-60"
-            >
-              {submitting && (
-                <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
-              )}
-              <span>仅移出{currentLabel}</span>
-            </button>
-            <button
-              type="button"
-              disabled={submitting}
-              onClick={() => onConfirm("all_windows")}
-              className="inline-flex h-9 items-center justify-center gap-1.5 rounded-md border border-status-danger/30 bg-status-danger/15 px-3.5 text-xs font-medium text-status-danger transition-colors duration-150 ease-[var(--ease-out)] hover:bg-status-danger/25 disabled:opacity-60"
-            >
-              {submitting && (
-                <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
-              )}
-              <span>移出全部四个榜单</span>
-            </button>
-          </div>
-        </Dialog.Content>
-      </Dialog.Portal>
-    </Dialog.Root>
+          <span>移出全部四个榜单</span>
+        </button>
+      </div>
+    </ModalDialog>
   );
 }
 

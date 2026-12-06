@@ -89,15 +89,18 @@ vi.mock("@radix-ui/react-dropdown-menu", () => ({
     children,
     align: _align,
     sideOffset: _sideOffset,
+    collisionPadding: _collisionPadding,
     ...rest
   }: {
     children?: ReactNode;
     align?: string;
     sideOffset?: number;
+    collisionPadding?: number;
     [key: string]: unknown;
   }) => {
     void _align;
     void _sideOffset;
+    void _collisionPadding;
     return createElement("div", { role: "menu", ...rest }, children);
   },
   Item: ({
@@ -478,12 +481,20 @@ describe("AdminPage (/admin), AdminConsole & Header stealth link", () => {
       "utf8"
     );
     expect(consoleSrc).toContain("@radix-ui/react-tabs");
-    expect(consoleSrc).toContain("@radix-ui/react-dialog");
+    expect(consoleSrc).toContain("ModalDialog");
     expect(consoleSrc).toContain("/api/admin/overview");
     expect(consoleSrc).toContain("/api/admin/audit-logs");
+    expect(consoleSrc).toContain("resolveAdminReturnPath");
+    expect(consoleSrc).toContain("href={returnHref}");
     expect(consoleSrc).not.toMatch(/\bsetInterval\b/);
     expect(consoleSrc).not.toMatch(/\bfocus:outline-none\b/);
     expect(consoleSrc).not.toContain("rounded-xl");
     expect(consoleSrc).not.toContain(" · ");
+
+    const headerSrc = readFileSync(
+      resolve(process.cwd(), "src/components/Header.tsx"),
+      "utf8"
+    );
+    expect(headerSrc).toContain("saveAdminReturnPath");
   });
 });

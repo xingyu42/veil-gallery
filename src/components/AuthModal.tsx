@@ -1,13 +1,11 @@
 "use client";
 
-import * as Dialog from "@radix-ui/react-dialog";
 import * as Tabs from "@radix-ui/react-tabs";
 import {
   ArrowLeft,
   CheckCircle2,
   Info,
   Loader2,
-  X,
 } from "lucide-react";
 import { type FormEvent, useEffect, useId, useState } from "react";
 import {
@@ -21,6 +19,7 @@ import {
 } from "@/lib/account-types";
 import { safeAccountErrorCopy } from "@/lib/interactions-client";
 import { useAuth } from "./AuthProvider";
+import ModalDialog from "./ModalDialog";
 import PasswordInput from "./PasswordInput";
 
 async function parseJsonResponse<T>(res: Response): Promise<T | null> {
@@ -278,47 +277,26 @@ export default function AuthModal() {
   const isResetView = viewMode === "reset" && emailEnabled && !isRegister;
 
   return (
-    <Dialog.Root
+    <ModalDialog
       open={authModalOpen}
       onOpenChange={(open) => {
         if (!open) closeAuthModal();
       }}
+      title={
+        isResetView ? "重置密码" : isRegister ? "注册账号" : "登录 Veil"
+      }
+      description={
+        isResetView
+          ? resetStep === 1
+            ? "输入账号已绑定的邮箱，获取 6 位验证码"
+            : "输入邮箱收到的 6 位验证码并设置新密码"
+          : pendingAction
+            ? `登录后将自动为你${pendingAction.type === "like" ? "点赞" : "收藏"}该图集`
+            : isRegister
+              ? "创建个人账号，同步收藏、喜欢与观看历史"
+              : "使用用户名与密码登录你的账号"
+      }
     >
-      <Dialog.Portal>
-        <Dialog.Overlay className="fixed inset-0 z-50 bg-black/70 backdrop-blur-xs" />
-        <Dialog.Content className="fixed left-1/2 top-1/2 z-50 w-[calc(100%-2rem)] max-w-sm -translate-x-1/2 -translate-y-1/2 rounded-xl border border-border bg-background p-6 text-foreground outline-none">
-          <div className="flex items-start justify-between gap-3">
-            <div>
-              <Dialog.Title className="text-base font-semibold tracking-tight text-foreground">
-                {isResetView
-                  ? "重置密码"
-                  : isRegister
-                    ? "注册账号"
-                    : "登录 Veil"}
-              </Dialog.Title>
-              <Dialog.Description className="mt-1 text-xs text-muted">
-                {isResetView
-                  ? resetStep === 1
-                    ? "输入账号已绑定的邮箱，获取 6 位验证码"
-                    : "输入邮箱收到的 6 位验证码并设置新密码"
-                  : pendingAction
-                    ? `登录后将自动为你${pendingAction.type === "like" ? "点赞" : "收藏"}该图集`
-                    : isRegister
-                      ? "创建个人账号，同步收藏、喜欢与观看历史"
-                      : "使用用户名与密码登录你的账号"}
-              </Dialog.Description>
-            </div>
-
-            <Dialog.Close asChild>
-              <button
-                type="button"
-                aria-label="关闭窗口"
-                className="-mr-1 -mt-1 flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-muted transition-colors duration-150 ease-[var(--ease-out)] hover:bg-surface hover:text-foreground"
-              >
-                <X className="h-4 w-4" strokeWidth={1.75} aria-hidden="true" />
-              </button>
-            </Dialog.Close>
-          </div>
 
           {isResetView ? (
             <div className="mt-4 space-y-3.5">
@@ -621,8 +599,6 @@ export default function AuthModal() {
               </Tabs.Content>
             </Tabs.Root>
           )}
-        </Dialog.Content>
-      </Dialog.Portal>
-    </Dialog.Root>
+    </ModalDialog>
   );
 }
