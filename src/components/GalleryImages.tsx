@@ -501,7 +501,7 @@ export default function GalleryImages({ gallery }: Props) {
           onClick={() => setActiveIndex(clampedVisibleIndex)}
           title="从当前张打开灯箱"
           aria-label={`当前第 ${currentSortOrder} 张，共 ${total} 张，从此处打开灯箱`}
-          className="fixed right-[4.75rem] bottom-[max(1.25rem,env(safe-area-inset-bottom))] z-40 inline-flex h-11 cursor-pointer items-center gap-1.5 rounded-full border border-border bg-header px-3.5 text-xs font-medium tabular-nums text-foreground backdrop-blur-xl transition-colors duration-150 ease-[var(--ease-out)] hover:border-accent/60 hover:text-accent active:scale-95 motion-reduce:transition-none touch-manipulation animate-[veil-fade-in_160ms_var(--ease-out)_both] motion-reduce:animate-none sm:right-[5.25rem] sm:bottom-7"
+          className="fixed right-[4.75rem] bottom-[calc(4.5rem+env(safe-area-inset-bottom))] z-40 inline-flex h-11 cursor-pointer items-center gap-1.5 rounded-full border border-border bg-header px-3.5 text-xs font-medium tabular-nums text-foreground backdrop-blur-xl transition-colors duration-150 ease-[var(--ease-out)] hover:border-accent/60 hover:text-accent active:scale-95 motion-reduce:transition-none touch-manipulation animate-[veil-fade-in_160ms_var(--ease-out)_both] motion-reduce:animate-none sm:right-[5.25rem] md:bottom-7"
         >
           <Maximize2
             className="h-3.5 w-3.5 text-muted"

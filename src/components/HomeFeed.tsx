@@ -20,6 +20,10 @@ import {
   INTERACTION_CHANGE_EVENT,
   type InteractionChangeEventDetail,
 } from "@/lib/account-types";
+import {
+  buildDiscoverFeedCacheKey,
+  deleteFeedScrollSnapshot,
+} from "@/lib/feed-scroll-cache";
 import { useMeCollection } from "@/lib/use-me-collection";
 import type {
   CategoryItem,
@@ -271,6 +275,8 @@ export default function HomeFeed({
 
   const selectLatest = () => {
     cancelPendingSwitch();
+    deleteFeedScrollSnapshot(buildDiscoverFeedCacheKey(activeCategory));
+    deleteFeedScrollSnapshot(buildDiscoverFeedCacheKey(null));
     setCategoryPickerMode("closed");
     syncUrl("/");
     if (latestPage) {
@@ -300,6 +306,8 @@ export default function HomeFeed({
     ) {
       return;
     }
+    deleteFeedScrollSnapshot(buildDiscoverFeedCacheKey(activeCategory));
+    deleteFeedScrollSnapshot(buildDiscoverFeedCacheKey(name));
     setActiveTab("feed");
     setActiveCategory(name);
     syncUrl(`/?category=${encodeURIComponent(name)}`);
