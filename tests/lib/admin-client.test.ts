@@ -2,9 +2,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ACCOUNT_UNAVAILABLE_MESSAGE } from "@/lib/account-types";
 import {
   ADMIN_RETURN_STORAGE_KEY,
+  formatBatchSummary,
   formatUtc8DateTime,
   requestAdminJson,
   resolveAdminReturnPath,
+  runAdminBatch,
   sanitizeAdminReturnPath,
   saveAdminReturnPath,
 } from "@/lib/admin-client";
@@ -175,5 +177,73 @@ describe("admin-client", () => {
         (globalThis as Record<string, unknown>).document = origDocument;
       }
     }
+  });
+
+  it("runAdminBatch executes sequentially, reports progress, and aggregates succeeded/failed/skipped outcomes", async () => {
+    const order: number[] = [];
+    const progressCalls: Array<[number, number]> = [];
+
+    const result = await runAdminBatch(
+      [10, 20, 30, 40],
+      async (id) => {
+        order.push(id);
+        if (id === 20) return { ok: false, error: "无权限" };
+        if (id === 30) return { ok: true, skipped: true };
+        return { ok: true };
+      },
+      {
+        onProgress: (done, total) => progressCalls.push([done, total]),
+      }
+    );
+
+    expect(order).toEqual([10, 20, 30, 40]);
+    expect(progressCalls).toEqual([
+      [1, 4],
+      [2, 4],
+      [3, 4],
+      [4, 4],
+    ]);
+    expect(result.total).toBe(4);
+    expect(result.succeeded).toBe(2);
+    expect(result.failed).toBe(1);
+    expect(result.skipped).toBe(1);
+    expect(result.errors).toEqual([{ item: 20, error: "无权限" }]);
+  });
+
+  it("formatBatchSummary classifies full success, partial failure, total failure, and all-skipped outcomes", () => {
+    expect(
+      formatBatchSummary("屏蔽图集", { succeeded: 3, failed: 0, skipped: 0 })
+    ).toEqual({
+      tone: "success",
+      message: "已屏蔽图集 3 项",
+    });
+
+    expect(
+      formatBatchSummary("屏蔽图集", { succeeded: 2, failed: 0, skipped: 1 })
+    ).toEqual({
+      tone: "success",
+      message: "已屏蔽图集 2 项（跳过 1 项）",
+    });
+
+    expect(
+      formatBatchSummary("停用成员", { succeeded: 2, failed: 1, skipped: 1 })
+    ).toEqual({
+      tone: "warning",
+      message: "停用成员完成：成功 2 项，失败 1 项，跳过 1 项",
+    });
+
+    expect(
+      formatBatchSummary("刷新元数据", { succeeded: 0, failed: 2, skipped: 0 })
+    ).toEqual({
+      tone: "error",
+      message: "刷新元数据失败（共 2 项）",
+    });
+
+    expect(
+      formatBatchSummary("恢复展示", { succeeded: 0, failed: 0, skipped: 3 })
+    ).toEqual({
+      tone: "warning",
+      message: "未执行变更：所选 3 项均无需恢复展示",
+    });
   });
 });

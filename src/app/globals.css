@@ -231,7 +231,8 @@ body:has([data-admin-shell]) > footer {
   transition: background-color 150ms var(--ease-out);
 }
 
-.admin-sticky-row:hover {
+.admin-sticky-row:hover,
+.admin-sticky-row[data-selected="true"] {
   --admin-row-bg: var(--admin-table-row-hover-bg);
 }
 
@@ -369,6 +370,82 @@ body:has([data-admin-shell]) > footer {
   animation: veil-dialog-out 140ms var(--ease-out) both;
 }
 
+@keyframes veil-drawer-left-in {
+  from {
+    opacity: 0;
+    transform: translateX(-100%);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+@keyframes veil-drawer-left-out {
+  from {
+    opacity: 1;
+    transform: translateX(0);
+  }
+  to {
+    opacity: 0;
+    transform: translateX(-100%);
+  }
+}
+
+.veil-dialog-drawer-left {
+  position: fixed;
+  top: 0;
+  bottom: 0;
+  left: 0;
+}
+
+.veil-dialog-drawer-left[data-state="open"] {
+  animation: veil-drawer-left-in 200ms var(--ease-out) both;
+}
+
+.veil-dialog-drawer-left[data-state="closed"] {
+  pointer-events: none;
+  animation: veil-drawer-left-out 150ms var(--ease-out) both;
+}
+
+@keyframes veil-drawer-bottom-in {
+  from {
+    opacity: 0;
+    transform: translateY(100%);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes veil-drawer-bottom-out {
+  from {
+    opacity: 1;
+    transform: translateY(0);
+  }
+  to {
+    opacity: 0;
+    transform: translateY(100%);
+  }
+}
+
+.veil-dialog-drawer-bottom {
+  position: fixed;
+  right: 0;
+  bottom: 0;
+  left: 0;
+}
+
+.veil-dialog-drawer-bottom[data-state="open"] {
+  animation: veil-drawer-bottom-in 200ms var(--ease-out) both;
+}
+
+.veil-dialog-drawer-bottom[data-state="closed"] {
+  pointer-events: none;
+  animation: veil-drawer-bottom-out 150ms var(--ease-out) both;
+}
+
 .veil-lightbox-portal::before {
   content: "";
   position: absolute;
@@ -408,6 +485,14 @@ body:has([data-admin-shell]) > footer {
   transition: none;
 }
 
+.veil-toast,
+[data-sonner-toast].veil-toast {
+  background: var(--surface) !important;
+  color: var(--foreground) !important;
+  border: 1px solid var(--border) !important;
+  box-shadow: none !important;
+}
+
 @media (prefers-reduced-motion: reduce) {
   html {
     scroll-behavior: auto;
@@ -421,12 +506,16 @@ body:has([data-admin-shell]) > footer {
   }
   .veil-dropdown-content[data-state="open"],
   .veil-dialog-overlay[data-state="open"],
-  .veil-dialog-content[data-state="open"] {
+  .veil-dialog-content[data-state="open"],
+  .veil-dialog-drawer-left[data-state="open"],
+  .veil-dialog-drawer-bottom[data-state="open"] {
     animation: veil-fade-in 120ms ease both;
   }
   .veil-dropdown-content[data-state="closed"],
   .veil-dialog-overlay[data-state="closed"],
-  .veil-dialog-content[data-state="closed"] {
+  .veil-dialog-content[data-state="closed"],
+  .veil-dialog-drawer-left[data-state="closed"],
+  .veil-dialog-drawer-bottom[data-state="closed"] {
     animation: veil-fade-out 100ms ease both;
   }
   .admin-sticky-row > td,

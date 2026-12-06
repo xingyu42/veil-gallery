@@ -57,6 +57,7 @@ vi.mock("@radix-ui/react-dialog", () => ({
 }));
 
 import AdminCatalogTab, {
+  AdminBatchHideGalleriesDialog,
   AdminCatalogSection,
   AdminHideGalleryDialog,
   AdminPopularSection,
@@ -145,8 +146,12 @@ describe("AdminCatalogTab", () => {
         offset: 0,
         loading: false,
         error: null,
-        notice: "已刷新图集 #447 元数据",
         busyGalleryIds: new Set<number>([447]),
+        selectedIds: new Set<number>([447]),
+        allSelected: false,
+        someSelected: true,
+        onToggleItem: () => {},
+        onToggleAll: () => {},
         onFilterChange: () => {},
         onQueryInputChange: () => {},
         onSearchSubmit: () => {},
@@ -176,7 +181,9 @@ describe("AdminCatalogTab", () => {
     expect(html).toContain("上一页");
     expect(html).toContain("下一页");
     expect(html).toContain("共 30 条");
-    expect(html).toContain("已刷新图集 #447 元数据");
+    expect(html).toContain('aria-label="全选当前页图集"');
+    expect(html).toContain('aria-label="选择图集 #447"');
+    expect(html).toContain('aria-label="选择图集 #448"');
     expect(html).toContain("grid-cols-[1fr_72px]");
     expect(html).toContain("min-w-[860px]");
     expect(html).toContain("admin-sticky-table-wrap");
@@ -220,7 +227,6 @@ describe("AdminCatalogTab", () => {
         },
         loading: false,
         error: null,
-        notice: null,
         busyGalleryIds: new Set<number>(),
         onWindowChange: () => {},
         onRetry: () => {},
@@ -325,8 +331,13 @@ describe("AdminCatalogTab", () => {
       "utf8"
     );
     expect(src).toContain("ModalDialog");
+    expect(src).toContain("AdminBatchActionBar");
+    expect(src).toContain("useShiftRangeSelection");
+    expect(src).toContain('from "sonner"');
     expect(src).toContain("/api/admin/galleries");
     expect(src).toContain("/api/admin/popular");
+    expect(src).not.toContain("catalogNotice");
+    expect(src).not.toContain("popularNotice");
     expect(src).not.toMatch(/\bsetInterval\b/);
     expect(src).not.toMatch(/\bfocus:outline-none\b/);
     expect(src).not.toContain(" · ");
@@ -334,5 +345,27 @@ describe("AdminCatalogTab", () => {
 
     const sectionHtml = renderToStaticMarkup(createElement(AdminCatalogTab));
     expect(sectionHtml).not.toMatch(/<input[^>]*\bfocus:outline-none\b/);
+  });
+
+  it("renders AdminBatchHideGalleriesDialog via ModalDialog with eligible count, skipped count, and optional reason", () => {
+    const html = renderToStaticMarkup(
+      createElement(AdminBatchHideGalleriesDialog, {
+        open: true,
+        eligibleCount: 3,
+        skippedCount: 1,
+        reason: "批量清理坏图",
+        submitting: false,
+        error: null,
+        onReasonChange: () => {},
+        onOpenChange: () => {},
+        onConfirm: () => {},
+      })
+    );
+
+    expect(html).toContain('role="dialog"');
+    expect(html).toContain("批量屏蔽 3 套图集");
+    expect(html).toContain("已自动跳过 1 套已屏蔽图集");
+    expect(html).toContain('value="批量清理坏图"');
+    expect(html).toContain("确认批量屏蔽");
   });
 });

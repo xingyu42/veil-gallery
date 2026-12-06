@@ -125,12 +125,14 @@ import AdminPage, { metadata } from "@/app/admin/page";
 import AdminConsole, {
   AdminAuditSection,
   AdminInitialPasswordDialog,
+  AdminMobileNavDrawer,
   AdminOverviewSection,
   type AdminDrillDownTarget,
   buildAdminTabUrl,
 } from "@/components/AdminConsole";
 import { AuthContext, type AuthContextValue } from "@/components/AuthProvider";
 import Header from "@/components/Header";
+import ModalDialog from "@/components/ModalDialog";
 
 const resolvedMocks = await mocks;
 
@@ -676,5 +678,80 @@ describe("AdminPage (/admin), AdminConsole & Header stealth link", () => {
     expect(catalogFilteredHtml).toMatch(
       /<button[^>]*aria-pressed="false"[^>]*>全部<\/button>/
     );
+  });
+
+  it("supports ModalDialog placement='left' drawer, desktop collapsible sidebar, mobile hamburger drawer, and Toast migration in AdminConsole", () => {
+    const drawerHtml = renderToStaticMarkup(
+      createElement(
+        ModalDialog,
+        {
+          open: true,
+          onOpenChange: () => {},
+          title: "测试抽屉",
+          variant: "admin",
+          placement: "left",
+        },
+        createElement("div", null, "抽屉内容")
+      )
+    );
+    expect(drawerHtml).toContain('role="dialog"');
+    expect(drawerHtml).toContain('data-placement="left"');
+    expect(drawerHtml).toContain("veil-dialog-drawer-left");
+    expect(drawerHtml).toContain("抽屉内容");
+
+    const mobileDrawerHtml = renderToStaticMarkup(
+      createElement(AdminMobileNavDrawer, {
+        open: true,
+        activeTab: "catalog",
+        operatorUsername: "admin",
+        returnHref: "/popular",
+        overview: null,
+        onOpenChange: () => {},
+        onSelectTab: () => {},
+        onToggleTheme: () => {},
+      })
+    );
+    expect(mobileDrawerHtml).toContain('role="dialog"');
+    expect(mobileDrawerHtml).toContain('data-placement="left"');
+    expect(mobileDrawerHtml).toContain("概览");
+    expect(mobileDrawerHtml).toContain("成员与风控");
+    expect(mobileDrawerHtml).toContain("内容与榜单");
+    expect(mobileDrawerHtml).toContain("操作日志");
+    expect(mobileDrawerHtml).toContain('aria-current="page"');
+    expect(mobileDrawerHtml).toContain('href="/popular"');
+    expect(mobileDrawerHtml).toContain("返回前台");
+
+    const consoleHtml = renderToStaticMarkup(
+      createElement(AdminConsole, {
+        initialUser: ADMIN_USER,
+        initialTab: "overview",
+      })
+    );
+    expect(consoleHtml).toContain('data-sidebar-collapsed="false"');
+    expect(consoleHtml).toContain('aria-label="收起侧栏"');
+    expect(consoleHtml).toContain('aria-label="打开导航菜单"');
+    // Old cramped 4-column mobile tab bar is retired in favor of hamburger + left drawer
+    expect(consoleHtml).not.toContain("grid-cols-4 gap-1 px-3 py-1.5");
+
+    const consoleSrc = readFileSync(
+      resolve(process.cwd(), "src/components/AdminConsole.tsx"),
+      "utf8"
+    );
+    expect(consoleSrc).toContain("isSidebarToggleShortcut");
+    expect(consoleSrc).toContain("readAdminSidebarCollapsed");
+    expect(consoleSrc).toContain("writeAdminSidebarCollapsed");
+    expect(consoleSrc).toContain("lg:grid-cols-[64px_minmax(0,1fr)]");
+    expect(consoleSrc).toContain('placement="left"');
+    // Routine password-updated notice is migrated to sonner toast; no inline pwNotice banner
+    expect(consoleSrc).toContain('from "sonner"');
+    expect(consoleSrc).not.toContain("pwNotice");
+    // Mandatory initial password warning stays inline
+    expect(consoleSrc).toContain("请立即修改初始管理员密码");
+
+    const cssSrc = readFileSync(
+      resolve(process.cwd(), "src/app/globals.css"),
+      "utf8"
+    );
+    expect(cssSrc).toContain(".veil-dialog-drawer-left");
   });
 });

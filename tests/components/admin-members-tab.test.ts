@@ -45,9 +45,13 @@ vi.mock("@radix-ui/react-dialog", () => ({
 
 import AdminConsole from "@/components/AdminConsole";
 import AdminMembersTab, {
+  AdminBatchBanMembersDialog,
+  AdminBatchForceLogoutDialog,
   AdminMembersList,
   BanMemberDialog,
   DeleteMemberDialog,
+  partitionBatchBanTargets,
+  partitionBatchForceLogoutTargets,
 } from "@/components/AdminMembersTab";
 import { hasHorizontalOverflowRight } from "@/components/AdminStickyTableWrap";
 
@@ -294,10 +298,104 @@ describe("AdminMembersTab & AdminConsole integration", () => {
     expect(src.startsWith('"use client";')).toBe(true);
     expect(src).toContain("@radix-ui/react-switch");
     expect(src).toContain("ModalDialog");
+    expect(src).toContain("AdminBatchActionBar");
+    expect(src).toContain("useShiftRangeSelection");
+    expect(src).toContain('from "sonner"');
+    expect(src).not.toContain("actionNotice");
+    expect(src).not.toContain("actionError");
     expect(src).not.toContain("rounded-xl");
     expect(src).not.toContain("focus:outline-none");
     expect(src).not.toContain(" · ");
     expect(src).not.toMatch(/\bsetInterval\b/);
+  });
+
+  it("protects self and admin accounts in batch selection checkboxes and target partition helpers", () => {
+    const peerAdmin: AdminUserSummary = {
+      ...SAMPLE_MEMBERS[0]!,
+      id: 2,
+      username: "ops_lead",
+      role: "admin",
+    };
+    const members = [...SAMPLE_MEMBERS, peerAdmin];
+    const allSelected = new Set([1, 2, 12, 19]);
+
+    // Force-logout excludes self (id=1) but allows peer admin and regular members
+    const logoutTargets = partitionBatchForceLogoutTargets(members, allSelected, 1);
+    expect(logoutTargets.eligible.map((m) => m.id)).toEqual([12, 19, 2]);
+    expect(logoutTargets.skippedSelf).toBe(1);
+
+    // Ban excludes self (id=1), peer admin (id=2), and already disabled member (id=19)
+    const banTargets = partitionBatchBanTargets(members, allSelected, 1);
+    expect(banTargets.eligible.map((m) => m.id)).toEqual([12]);
+    expect(banTargets.skippedProtected).toBe(2);
+    expect(banTargets.skippedAlreadyDisabled).toBe(1);
+
+    const listHtml = renderToStaticMarkup(
+      createElement(AdminMembersList, {
+        data: {
+          items: members,
+          total: 4,
+          has_next: false,
+          next_offset: 4,
+        },
+        offset: 0,
+        pageSize: 24,
+        loading: false,
+        error: null,
+        selfId: 1,
+        pendingUserId: null,
+        selectedIds: new Set([12]),
+        allSelected: false,
+        someSelected: true,
+        onToggleItem: () => {},
+        onToggleAll: () => {},
+        onRetry: () => {},
+        onPageChange: () => {},
+        onForceLogout: () => {},
+        onOpenBan: () => {},
+        onUnban: () => {},
+        onOpenDelete: () => {},
+      })
+    );
+    expect(listHtml).toContain('aria-label="全选当前页成员"');
+    expect(listHtml).toMatch(
+      /<input[^>]*disabled=""[^>]*aria-label="admin（当前账号不可选）"/
+    );
+    expect(listHtml).toContain('aria-label="选择成员 Alice_01"');
+
+    const batchLogoutHtml = renderToStaticMarkup(
+      createElement(AdminBatchForceLogoutDialog, {
+        open: true,
+        targets: [SAMPLE_MEMBERS[1]!, peerAdmin],
+        submitting: false,
+        error: null,
+        onClose: () => {},
+        onConfirm: () => {},
+      })
+    );
+    expect(batchLogoutHtml).toContain('role="dialog"');
+    expect(batchLogoutHtml).toContain("批量强制下线 2 位成员");
+    expect(batchLogoutHtml).toContain("Alice_01");
+    expect(batchLogoutHtml).toContain("确认批量强退");
+
+    const batchBanHtml = renderToStaticMarkup(
+      createElement(AdminBatchBanMembersDialog, {
+        open: true,
+        targets: [SAMPLE_MEMBERS[1]!],
+        skippedProtected: 1,
+        skippedAlreadyDisabled: 1,
+        submitting: false,
+        error: null,
+        onClose: () => {},
+        onConfirm: () => {},
+      })
+    );
+    expect(batchBanHtml).toContain('role="dialog"');
+    expect(batchBanHtml).toContain("批量停用 1 位成员");
+    expect(batchBanHtml).toContain("已自动跳过 1 位受保护的管理员账号");
+    expect(batchBanHtml).toContain("1 位已停用账号");
+    expect(batchBanHtml).toContain("一并撤销所选账号的公开点赞并扣减榜单热度");
+    expect(batchBanHtml).toContain("确认批量停用");
   });
 
   it("applies initialFilter immediately when drilled down from Overview KPI", () => {
