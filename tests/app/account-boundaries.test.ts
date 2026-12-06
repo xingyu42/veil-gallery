@@ -177,6 +177,26 @@ describe("Account & Personal Library architectural boundaries", () => {
     }
   });
 
+  it("enforces Canonical Image URL across src/ with no ?r= cache-busting query", () => {
+    const cacheBustUrlRe = /\/api\/image\/[^"'\s`]*\?[^"'\s`]*\br=/;
+    const srcFiles = listFiles(resolve(ROOT, "src"));
+    for (const file of srcFiles) {
+      const src = readFileSync(file, "utf8");
+      const rel = relative(ROOT, file).replace(/\\/g, "/");
+      expect(
+        src,
+        `${rel} must not append ?r= cache-busting query to Canonical Image URL`
+      ).not.toMatch(cacheBustUrlRe);
+    }
+
+    const imageUrlSrc = readFileSync(
+      resolve(ROOT, "src/lib/image-url.ts"),
+      "utf8"
+    );
+    expect(imageUrlSrc).toContain("return `/api/image/${id}`;");
+    expect(imageUrlSrc).not.toContain("?r=");
+  });
+
   it("enforces zero upstream imports on /api/gallery/[id]/related and clean UI copy on RelatedGalleries", () => {
     const relatedRouteSrc = readFileSync(
       resolve(ROOT, "src/app/api/gallery/[id]/related/route.ts"),

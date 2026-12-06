@@ -11,6 +11,16 @@ const mocks = vi.hoisted(async () => {
     getRedis: vi.fn(),
     getGalleries: vi.fn(),
     getFeaturedTags: vi.fn(),
+    preload: vi.fn(),
+  };
+});
+
+vi.mock("react-dom", async (importOriginal) => {
+  const original = await importOriginal<typeof import("react-dom")>();
+  const m = await mocks;
+  return {
+    ...original,
+    preload: m.preload,
   };
 });
 
@@ -145,5 +155,122 @@ describe("HomePage (/)", () => {
     expect(failClosedHtml).toContain('data-item-ids=""');
     expect(failClosedHtml).toContain('data-initial-error="当前访问较繁忙，请稍后再试"');
     warnSpy.mockRestore();
+  });
+
+  it("preloads the first 4 Displayable Gallery covers with high priority Canonical Image URLs on feed render", async () => {
+    const items: GalleryListItem[] = [
+      {
+        id: 1,
+        title: "No cover",
+        series_number: null,
+        category: "Cosplay",
+        image_count: 10,
+        uploaded_images: 10,
+        status: "ready",
+        updated_at: "2026-10-05T00:00:00.000Z",
+        cover: null,
+      },
+      {
+        id: 2,
+        title: "Placeholder zero uploaded",
+        series_number: null,
+        category: "Cosplay",
+        image_count: 10,
+        uploaded_images: 0,
+        status: "pending",
+        updated_at: "2026-10-05T00:00:00.000Z",
+        cover: { image_id: 9002, width: 1200, height: 1600, orientation: "portrait" },
+      },
+      {
+        id: 3,
+        title: "Displayable 1",
+        series_number: null,
+        category: "Cosplay",
+        image_count: 20,
+        uploaded_images: 20,
+        status: "ready",
+        updated_at: "2026-10-05T00:00:00.000Z",
+        cover: { image_id: 9003, width: 1200, height: 1600, orientation: "portrait" },
+      },
+      {
+        id: 4,
+        title: "Displayable 2",
+        series_number: null,
+        category: "Cosplay",
+        image_count: 20,
+        uploaded_images: 20,
+        status: "ready",
+        updated_at: "2026-10-05T00:00:00.000Z",
+        cover: { image_id: 9004, width: 1200, height: 1600, orientation: "portrait" },
+      },
+      {
+        id: 5,
+        title: "Displayable 3",
+        series_number: null,
+        category: "Cosplay",
+        image_count: 20,
+        uploaded_images: 20,
+        status: "ready",
+        updated_at: "2026-10-05T00:00:00.000Z",
+        cover: { image_id: 9005, width: 1200, height: 1600, orientation: "portrait" },
+      },
+      {
+        id: 6,
+        title: "Displayable 4",
+        series_number: null,
+        category: "Cosplay",
+        image_count: 20,
+        uploaded_images: 20,
+        status: "ready",
+        updated_at: "2026-10-05T00:00:00.000Z",
+        cover: { image_id: 9006, width: 1200, height: 1600, orientation: "portrait" },
+      },
+      {
+        id: 7,
+        title: "Displayable 5 beyond LCP cap",
+        series_number: null,
+        category: "Cosplay",
+        image_count: 20,
+        uploaded_images: 20,
+        status: "ready",
+        updated_at: "2026-10-05T00:00:00.000Z",
+        cover: { image_id: 9007, width: 1200, height: 1600, orientation: "portrait" },
+      },
+    ];
+    m.getGalleries.mockResolvedValue({
+      items,
+      total: items.length,
+      limit: 24,
+      offset: 0,
+      has_next: false,
+      next_offset: items.length,
+    });
+    m.getRedis.mockReturnValue({
+      mget: vi.fn().mockResolvedValue(items.map(() => "visible")),
+    });
+
+    await HomePage({ searchParams: Promise.resolve({}) });
+
+    expect(m.preload).toHaveBeenCalledTimes(4);
+    expect(m.preload).toHaveBeenNthCalledWith(1, "/api/image/9003", {
+      as: "image",
+      fetchPriority: "high",
+    });
+    expect(m.preload).toHaveBeenNthCalledWith(2, "/api/image/9004", {
+      as: "image",
+      fetchPriority: "high",
+    });
+    expect(m.preload).toHaveBeenNthCalledWith(3, "/api/image/9005", {
+      as: "image",
+      fetchPriority: "high",
+    });
+    expect(m.preload).toHaveBeenNthCalledWith(4, "/api/image/9006", {
+      as: "image",
+      fetchPriority: "high",
+    });
+
+    m.preload.mockClear();
+    await HomePage({ searchParams: Promise.resolve({ tab: "saved" }) });
+    expect(m.preload).not.toHaveBeenCalled();
   });
 });

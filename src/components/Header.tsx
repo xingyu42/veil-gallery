@@ -21,6 +21,8 @@ import { saveAdminReturnPath } from "@/lib/admin-client";
 import { useAuth } from "./AuthProvider";
 import { useTheme } from "./ThemeProvider";
 
+const HEADER_SCROLL_THRESHOLD_PX = 8;
+
 const NAV_ITEMS = [
   { href: "/", label: "发现" },
   { href: "/popular", label: "热门" },
@@ -33,6 +35,40 @@ export default function Header() {
   const router = useRouter();
   const pathname = usePathname();
   const [query, setQuery] = useState("");
+  const [scrolled, setScrolled] = useState(false);
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    let pending = false;
+    let rafId: number | null = null;
+    const syncScroll = () => {
+      pending = false;
+      rafId = null;
+      const next = window.scrollY > HEADER_SCROLL_THRESHOLD_PX;
+      setScrolled((prev) => (prev === next ? prev : next));
+    };
+    const onScroll = () => {
+      if (pending) return;
+      pending = true;
+      if (typeof window.requestAnimationFrame === "function") {
+        const id = window.requestAnimationFrame(syncScroll);
+        if (pending) rafId = id;
+      } else {
+        syncScroll();
+      }
+    };
+    syncScroll();
+    window.addEventListener("scroll", onScroll, { passive: true });
+    return () => {
+      window.removeEventListener("scroll", onScroll);
+      if (
+        rafId !== null &&
+        typeof window.cancelAnimationFrame === "function"
+      ) {
+        window.cancelAnimationFrame(rafId);
+      }
+    };
+  }, []);
 
   useEffect(() => {
     if (typeof window === "undefined") return;
@@ -79,7 +115,12 @@ export default function Header() {
   };
 
   return (
-    <header className="sticky top-0 z-50 border-b border-border bg-header backdrop-blur-xl">
+    <header
+      data-scrolled={scrolled ? "true" : "false"}
+      className={`sticky top-0 z-50 border-b bg-header backdrop-blur-xl transition-colors duration-150 ease-[var(--ease-out)] ${
+        scrolled ? "border-border" : "border-transparent"
+      }`}
+    >
       <div className="mx-auto flex min-h-14 max-w-[1800px] flex-wrap items-center gap-x-3 gap-y-1.5 px-3 py-2 sm:flex-nowrap sm:gap-5 sm:px-6 sm:py-0 md:grid md:grid-cols-[1fr_minmax(0,28rem)_1fr]">
         <div className="flex shrink-0 items-center gap-x-3.5 sm:gap-5">
           <Link
@@ -177,7 +218,7 @@ export default function Header() {
                   align="end"
                   sideOffset={6}
                   collisionPadding={12}
-                  className="veil-dropdown-content z-50 min-w-[168px] overflow-hidden rounded-xl border border-border bg-surface p-1.5 text-foreground shadow-lg shadow-black/20"
+                  className="veil-dropdown-content z-50 min-w-[168px] overflow-hidden rounded-xl border border-border bg-surface p-1.5 text-foreground"
                 >
                   <DropdownMenu.Item asChild>
                     <Link

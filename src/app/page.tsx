@@ -1,8 +1,10 @@
+import { preload } from "react-dom";
 import HomeFeed from "@/components/HomeFeed";
 import { getFeaturedTags, getGalleries } from "@/lib/api";
 import { getDb, type DbClient } from "@/lib/db";
 import { sanitizeDbErrorMessage } from "@/lib/db-error";
 import { filterHiddenGalleryItems } from "@/lib/gallery-hidden";
+import { imageUrl } from "@/lib/image-url";
 import { withSearchCache } from "@/lib/search-cache";
 import {
   CATEGORY_FILTER_UNAVAILABLE_MESSAGE,
@@ -21,6 +23,8 @@ import type {
   Paginated,
 } from "@/lib/types";
 import { describeUpstreamError, getErrorMessage } from "@/lib/upstream-error";
+
+const LCP_PRELOAD_COUNT = 4;
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 180;
@@ -140,6 +144,25 @@ export default async function HomePage({ searchParams }: Props) {
       featuredTags = tagsRes.items;
     }
   } catch {
+  }
+
+  if (initialTab === "feed" && initialPage?.items.length) {
+    const preloadedCoverIds = new Set<number>();
+    for (const item of initialPage.items) {
+      if (preloadedCoverIds.size >= LCP_PRELOAD_COUNT) break;
+      const uploadedCount = item.uploaded_images ?? item.image_count;
+      const coverId = item.cover?.image_id;
+      if (
+        uploadedCount > 0 &&
+        typeof coverId === "number" &&
+        Number.isInteger(coverId) &&
+        coverId > 0 &&
+        !preloadedCoverIds.has(coverId)
+      ) {
+        preloadedCoverIds.add(coverId);
+        preload(imageUrl(coverId), { as: "image", fetchPriority: "high" });
+      }
+    }
   }
 
   return (

@@ -93,7 +93,7 @@ export default function GalleryCard({
 
   const [frames, setFrames] = useState<number[]>(() => {
     const cached = previewFrameCache.get(gallery.id);
-    if (cached && cached.length > 0) return cached;
+    if (cached && cached.length > 1) return cached;
     return coverId ? [coverId] : [];
   });
   const [hovering, setHovering] = useState(false);
@@ -140,7 +140,7 @@ export default function GalleryCard({
   const ensurePreviewFrames = async () => {
     if (coverFailed) return;
     const cached = previewFrameCache.get(gallery.id);
-    if (cached && cached.length > 0) {
+    if (cached && cached.length > 1) {
       setFrames(cached);
       return;
     }
@@ -165,7 +165,7 @@ export default function GalleryCard({
         if (!merged.includes(id)) merged.push(id);
       }
       const bounded = merged.slice(0, PREVIEW_LIMIT);
-      if (bounded.length > 0) {
+      if (bounded.length > 1) {
         setBoundedPreviewCache(gallery.id, bounded);
         setFrames(bounded);
         for (const id of bounded) {

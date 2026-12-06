@@ -335,7 +335,7 @@ export default function InfiniteGalleries({
         </div>
       )}
       {!loading && !hasMore && items.length > 0 && stoppedReason !== "empty" && (
-        <p className="py-6 text-center text-xs text-subtle">
+        <p className="py-6 text-center text-xs tabular-nums text-subtle">
           已加载全部 {items.length} 套图集
         </p>
       )}
