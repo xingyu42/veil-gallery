@@ -25,6 +25,7 @@ interface Props {
   priorityCount?: number;
   itemAction?: GalleryCardAction;
   density?: MasonryGridDensity;
+  showRank?: boolean;
 }
 
 export interface GridViewportEnv {
@@ -209,6 +210,7 @@ export default function MasonryGrid({
   priorityCount = 8,
   itemAction,
   density = "default",
+  showRank = false,
 }: Props) {
   const { authenticated } = useAuth();
   const { hydrateIds } = useInteractions();
@@ -499,6 +501,7 @@ export default function MasonryGrid({
                     : handleRatioDetected
                 }
                 itemAction={itemAction}
+                rank={showRank ? index + 1 : undefined}
               />
             </div>
           </div>

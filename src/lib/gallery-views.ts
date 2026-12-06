@@ -9,6 +9,11 @@ import {
 import { AccountDbUnavailableError } from "./auth-session";
 import { getDb, type DbClient } from "./db";
 import { sanitizeDbErrorMessage } from "./db-error";
+import {
+  getCurrentPopularPeriod,
+  POPULAR_WINDOW_RETENTION_DAYS,
+  resolvePopularPeriod,
+} from "./popular-periods";
 import { getRedis } from "./redis";
 import type { GalleryListItem } from "./types";
 
@@ -69,43 +74,24 @@ export type PopularWindow = AdminPopularWindow;
 
 export { POPULAR_WINDOWS };
 
-/** GC horizon for window keys; only the current window is ever read. */
+/** Retention TTL for window keys (day: 2d, week: 14d, month: 62d). */
 const WINDOW_TTL_S: Record<Exclude<PopularWindow, "all">, number> = {
-  day: 2 * 86_400,
-  week: 14 * 86_400,
-  month: 62 * 86_400,
+  day: POPULAR_WINDOW_RETENTION_DAYS.day * 86_400,
+  week: POPULAR_WINDOW_RETENTION_DAYS.week * 86_400,
+  month: POPULAR_WINDOW_RETENTION_DAYS.month * 86_400,
 };
 
 /** Rankings deeper than this are not served (bounds per-page Redis fan-out). */
 const MAX_BOARD_DEPTH = 500;
 
-/** UTC+8 wall clock — day/week/month boundaries follow the CN audience. */
-const TZ_SHIFT_MS = 8 * 3_600_000;
-
-/** ISO-8601 week label, e.g. "2026-W32". Input must already be TZ-shifted. */
-function isoWeekKey(d: Date): string {
-  const date = new Date(
-    Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate())
-  );
-  const dow = (date.getUTCDay() + 6) % 7; // Mon=0 .. Sun=6
-  date.setUTCDate(date.getUTCDate() - dow + 3); // Thursday of this week
-  const firstThursday = new Date(Date.UTC(date.getUTCFullYear(), 0, 4));
-  const fdow = (firstThursday.getUTCDay() + 6) % 7;
-  firstThursday.setUTCDate(firstThursday.getUTCDate() - fdow + 3);
-  const week =
-    1 + Math.round((date.getTime() - firstThursday.getTime()) / 604_800_000);
-  return `${date.getUTCFullYear()}-W${String(week).padStart(2, "0")}`;
-}
-
-function windowKey(window: PopularWindow, now = new Date()): string {
+function windowKey(
+  window: PopularWindow,
+  now = new Date(),
+  period?: string | null
+): string {
   if (window === "all") return PV_ZSET;
-  const d = new Date(now.getTime() + TZ_SHIFT_MS);
-  const y = d.getUTCFullYear();
-  const m = String(d.getUTCMonth() + 1).padStart(2, "0");
-  const day = String(d.getUTCDate()).padStart(2, "0");
-  if (window === "day") return `gallery:pv:day:${y}-${m}-${day}`;
-  if (window === "month") return `gallery:pv:month:${y}-${m}`;
-  return `gallery:pv:week:${isoWeekKey(d)}`;
+  const resolvedPeriod = period ?? getCurrentPopularPeriod(window, now);
+  return `gallery:pv:${window}:${resolvedPeriod}`;
 }
 
 export interface GalleryViewInput {
@@ -230,30 +216,39 @@ export interface PopularPage {
   /** Raw consumed cursor — advances past skipped incomplete snapshots. */
   next_offset: number;
   has_next: boolean;
+  /** Active UTC+8 period key for day/week/month boards, or null for all-time. */
+  period?: string | null;
 }
 
 /**
- * Top galleries by PV within a time window. Pure Redis — no upstream fetch.
- * Fail-open → empty page.
+ * Top galleries by Composite Popularity Score within a time window (current or retained historical period).
+ * Pure Redis + authoritative DB hidden check — no upstream fetch. Fail-open → empty page.
  */
 export async function getPopularGalleries(opts?: {
   window?: PopularWindow;
+  period?: string | null;
   limit?: number;
   offset?: number;
+  now?: Date;
 }): Promise<PopularPage> {
   const redis = getRedis();
+  const win = opts?.window ?? "all";
+  const now = opts?.now ?? new Date();
   const offset = Math.max(0, Math.floor(opts?.offset ?? 0) || 0);
   const n = Math.min(24, Math.max(1, Math.floor(opts?.limit ?? 12) || 12));
+  const resolvedPeriod = resolvePopularPeriod(win, opts?.period, now);
+  const activePeriod = resolvedPeriod.ok ? resolvedPeriod.period : null;
   const emptyPage = (total = 0): PopularPage => ({
     items: [],
     total,
     next_offset: offset,
     has_next: false,
+    period: activePeriod,
   });
-  if (!redis) return emptyPage();
+  if (!resolvedPeriod.ok || !redis) return emptyPage();
 
   try {
-    const key = windowKey(opts?.window ?? "all");
+    const key = windowKey(win, now, activePeriod);
     // Same round trip: board size + the slice we might need (covers n+8 slack).
     const board = redis.pipeline();
     board.zcard(key);
@@ -386,6 +381,7 @@ export async function getPopularGalleries(opts?: {
       total,
       next_offset: nextOffset,
       has_next: nextOffset < total,
+      period: activePeriod,
     };
   } catch (error) {
     console.error("[gallery-views] getPopular failed:", error);

@@ -1,8 +1,17 @@
 "use client";
 
 import Link from "next/link";
-import { useCallback, useEffect, useRef, useState } from "react";
-import { Bookmark, ChevronDown } from "lucide-react";
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  useTransition,
+} from "react";
+import { Bookmark } from "lucide-react";
+import HomeCategoryPicker, {
+  type CategoryPickerMode,
+} from "./HomeCategoryPicker";
 import InfiniteGalleries from "./InfiniteGalleries";
 import MasonryGrid, { MASONRY_GRID_CLASS_BY_DENSITY } from "./MasonryGrid";
 import { useAuth } from "./AuthProvider";
@@ -25,6 +34,7 @@ import type {
 import { describeUpstreamError } from "@/lib/upstream-error-messages";
 
 const INITIAL_VISIBLE_CATEGORIES = 8;
+const CATEGORY_SWITCH_DEBOUNCE_MS = 150;
 
 type FeedPage = Paginated<GalleryListItem> & {
   next_offset?: number;
@@ -83,24 +93,39 @@ export default function HomeFeed({
   const [activeCategory, setActiveCategory] = useState<string | null>(
     initialCategory
   );
-  const [categoriesExpanded, setCategoriesExpanded] = useState(false);
-  const [categoryPage, setCategoryPage] = useState<FeedPage | null>(
-    initialCategory ? initialPage : null
+  const [categoryPickerMode, setCategoryPickerMode] =
+    useState<CategoryPickerMode>("closed");
+  const [displayedFeed, setDisplayedFeed] = useState<{
+    category: string | null;
+    page: FeedPage;
+  } | null>(
+    initialPage ? { category: initialCategory, page: initialPage } : null
   );
   const [loadingCategory, setLoadingCategory] = useState(false);
   const [categoryError, setCategoryError] = useState<string | null>(
     initialCategory ? initialError : null
   );
-  const [retryPage, setRetryPage] = useState<FeedPage | null>(
+  const [latestPage, setLatestPage] = useState<FeedPage | null>(
     initialCategory ? null : initialPage
   );
   const [retryError, setRetryError] = useState<string | null>(
     initialCategory ? null : initialError
   );
+  const [isTransitionPending, startTransition] = useTransition();
   const abortRef = useRef<AbortController | null>(null);
+  const debounceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const { authenticated, loading: authLoading, user, openAuthModal } = useAuth();
   const { seedBookmarkedIds } = useInteractions();
   const activeUserId = authenticated && user ? user.id : null;
+
+  const cancelPendingSwitch = useCallback(() => {
+    if (debounceTimerRef.current !== null) {
+      clearTimeout(debounceTimerRef.current);
+      debounceTimerRef.current = null;
+    }
+    abortRef.current?.abort();
+    abortRef.current = null;
+  }, []);
 
   const savedCollection = useMeCollection({
     kind: "bookmarks",
@@ -117,27 +142,34 @@ export default function HomeFeed({
   } = savedCollection;
 
   useEffect(() => {
-    abortRef.current?.abort();
+    cancelPendingSwitch();
     setLoadingCategory(false);
-    setCategoriesExpanded(false);
+    setCategoryPickerMode("closed");
     setActiveTab(initialTab);
     setActiveCategory(initialCategory);
+    setDisplayedFeed(
+      initialPage ? { category: initialCategory, page: initialPage } : null
+    );
     if (initialCategory) {
-      setCategoryPage(initialPage);
       setCategoryError(initialError);
     } else {
-      setRetryPage(initialPage);
+      setLatestPage(initialPage);
       setRetryError(initialError);
-      setCategoryPage(null);
       setCategoryError(null);
     }
-  }, [initialTab, initialCategory, initialPage, initialError]);
+  }, [
+    cancelPendingSwitch,
+    initialTab,
+    initialCategory,
+    initialPage,
+    initialError,
+  ]);
 
   useEffect(() => {
     return () => {
-      abortRef.current?.abort();
+      cancelPendingSwitch();
     };
-  }, []);
+  }, [cancelPendingSwitch]);
 
   useEffect(() => {
     if (typeof window === "undefined") return;
@@ -163,58 +195,77 @@ export default function HomeFeed({
     };
   }, [activeTab, authenticated, reloadSaved, removeSavedItem, savedItemsRef]);
 
-  useEffect(() => {
-    if (!categoriesExpanded) return;
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
-        setCategoriesExpanded(false);
-      }
-    };
-    window.addEventListener("keydown", handleKeyDown);
-    return () => {
-      window.removeEventListener("keydown", handleKeyDown);
-    };
-  }, [categoriesExpanded]);
+  const loadFeed = useCallback(
+    async (category: string | null) => {
+      abortRef.current?.abort();
+      const controller = new AbortController();
+      abortRef.current = controller;
 
-  const loadFeed = useCallback(async (category: string | null) => {
-    abortRef.current?.abort();
-    const controller = new AbortController();
-    abortRef.current = controller;
-
-    setCategoryError(null);
-    setLoadingCategory(true);
-
-    try {
-      const params = new URLSearchParams({ limit: "24", offset: "0" });
-      if (category) params.set("category", category);
-      const response = await fetch(`/api/galleries?${params.toString()}`, {
-        signal: controller.signal,
-      });
-      const data = (await response.json()) as FeedPage & { error?: string };
-      if (!response.ok) {
-        throw new Error(data.error || "图集加载失败");
-      }
       if (category === null) {
-        setRetryPage(data);
         setRetryError(null);
       } else {
-        setCategoryPage(data);
+        setCategoryError(null);
       }
-    } catch (error) {
-      if (controller.signal.aborted) return;
-      const msg = error instanceof Error ? error.message : "图集加载失败";
-      const friendly = describeUpstreamError(msg, "当前访问较繁忙，请稍后再试");
-      if (category === null) {
-        setRetryError(friendly);
-      } else {
-        setCategoryError(friendly);
-      }
-    } finally {
-      if (!controller.signal.aborted) {
+      setLoadingCategory(true);
+
+      try {
+        const params = new URLSearchParams({ limit: "24", offset: "0" });
+        if (category) params.set("category", category);
+        const response = await fetch(`/api/galleries?${params.toString()}`, {
+          signal: controller.signal,
+        });
+        const data = (await response.json()) as FeedPage & { error?: string };
+        if (!response.ok) {
+          throw new Error(data.error || "图集加载失败");
+        }
+        if (controller.signal.aborted) return;
+        startTransition(() => {
+          if (category === null) {
+            setLatestPage(data);
+            setRetryError(null);
+          } else {
+            setCategoryError(null);
+          }
+          setDisplayedFeed({ category, page: data });
+          setLoadingCategory(false);
+        });
+      } catch (error) {
+        if (controller.signal.aborted) return;
+        const msg = error instanceof Error ? error.message : "图集加载失败";
+        const friendly = describeUpstreamError(
+          msg,
+          "当前访问较繁忙，请稍后再试"
+        );
+        setDisplayedFeed((prev) =>
+          prev && prev.category === category ? prev : null
+        );
+        if (category === null) {
+          setRetryError(friendly);
+        } else {
+          setCategoryError(friendly);
+        }
         setLoadingCategory(false);
       }
-    }
-  }, []);
+    },
+    [startTransition]
+  );
+
+  const scheduleLoadFeed = useCallback(
+    (category: string | null) => {
+      cancelPendingSwitch();
+      if (category === null) {
+        setRetryError(null);
+      } else {
+        setCategoryError(null);
+      }
+      setLoadingCategory(true);
+      debounceTimerRef.current = setTimeout(() => {
+        debounceTimerRef.current = null;
+        void loadFeed(category);
+      }, CATEGORY_SWITCH_DEBOUNCE_MS);
+    },
+    [cancelPendingSwitch, loadFeed]
+  );
 
   const syncUrl = useCallback((nextPath: string) => {
     if (typeof window === "undefined") return;
@@ -223,36 +274,51 @@ export default function HomeFeed({
   }, []);
 
   const selectLatest = () => {
-    abortRef.current?.abort();
+    cancelPendingSwitch();
     deleteFeedScrollSnapshot(buildDiscoverFeedCacheKey(activeCategory));
     deleteFeedScrollSnapshot(buildDiscoverFeedCacheKey(null));
-    setLoadingCategory(false);
+    setCategoryPickerMode("closed");
+    syncUrl("/");
+    if (latestPage) {
+      startTransition(() => {
+        setLoadingCategory(false);
+        setActiveTab("feed");
+        setActiveCategory(null);
+        setCategoryError(null);
+        setRetryError(null);
+        setDisplayedFeed({ category: null, page: latestPage });
+      });
+      return;
+    }
     setActiveTab("feed");
     setActiveCategory(null);
-    setCategoriesExpanded(false);
     setCategoryError(null);
-    syncUrl("/");
-    if (!retryPage) {
-      void loadFeed(null);
-    }
+    scheduleLoadFeed(null);
   };
 
   const selectCategory = (name: string) => {
+    setCategoryPickerMode("closed");
+    if (
+      activeTab === "feed" &&
+      activeCategory === name &&
+      !categoryError &&
+      displayedFeed?.category === name
+    ) {
+      return;
+    }
     deleteFeedScrollSnapshot(buildDiscoverFeedCacheKey(activeCategory));
     deleteFeedScrollSnapshot(buildDiscoverFeedCacheKey(name));
     setActiveTab("feed");
     setActiveCategory(name);
-    setCategoriesExpanded(false);
-    setCategoryPage(null);
     syncUrl(`/?category=${encodeURIComponent(name)}`);
-    void loadFeed(name);
+    scheduleLoadFeed(name);
   };
 
   const selectSaved = () => {
-    abortRef.current?.abort();
+    cancelPendingSwitch();
     setLoadingCategory(false);
     setActiveTab("saved");
-    setCategoriesExpanded(false);
+    setCategoryPickerMode("closed");
     syncUrl("/?tab=saved");
   };
 
@@ -264,10 +330,10 @@ export default function HomeFeed({
       const params = new URLSearchParams(window.location.search);
       const nextTab = params.get("tab") === "saved" ? "saved" : "feed";
       const nextCategory = params.get("category")?.trim() || null;
-      setCategoriesExpanded(false);
+      cancelPendingSwitch();
+      setCategoryPickerMode("closed");
 
       if (nextTab === "saved") {
-        abortRef.current?.abort();
         setLoadingCategory(false);
         setActiveTab("saved");
         return;
@@ -276,24 +342,31 @@ export default function HomeFeed({
       if (nextCategory) {
         setActiveTab("feed");
         setActiveCategory(nextCategory);
-        setCategoryPage(null);
         void loadFeed(nextCategory);
         return;
       }
 
-      abortRef.current?.abort();
-      setLoadingCategory(false);
+      if (latestPage) {
+        startTransition(() => {
+          setLoadingCategory(false);
+          setActiveTab("feed");
+          setActiveCategory(null);
+          setCategoryError(null);
+          setRetryError(null);
+          setDisplayedFeed({ category: null, page: latestPage });
+        });
+        return;
+      }
+
       setActiveTab("feed");
       setActiveCategory(null);
       setCategoryError(null);
-      if (!retryPage) {
-        void loadFeed(null);
-      }
+      void loadFeed(null);
     };
 
     window.addEventListener("popstate", handlePopState);
     return () => window.removeEventListener("popstate", handlePopState);
-  }, [loadFeed, retryPage]);
+  }, [cancelPendingSwitch, loadFeed, latestPage, startTransition]);
 
   const hasMoreCategories = categories.length > INITIAL_VISIBLE_CATEGORIES;
   const baseCategories = categories.slice(0, INITIAL_VISIBLE_CATEGORIES);
@@ -306,8 +379,12 @@ export default function HomeFeed({
     : baseCategories;
   const visibleTags = featuredTags.slice(0, 4);
 
-  const currentFeedPage = activeCategory ? categoryPage : retryPage;
   const currentError = activeCategory ? categoryError : retryError;
+  const activeMatchedPage =
+    displayedFeed && displayedFeed.category === activeCategory
+      ? displayedFeed.page
+      : null;
+  const isPendingSwitch = loadingCategory || isTransitionPending;
 
   const renderSavedTab = () => {
     if (!authenticated && authLoading) {
@@ -429,10 +506,7 @@ export default function HomeFeed({
   };
 
   const renderFeedTab = () => {
-    if (loadingCategory) {
-      return <MasonryLoadingSkeleton />;
-    }
-    if (currentError && !currentFeedPage) {
+    if (!loadingCategory && currentError && !activeMatchedPage) {
       return (
         <div
           role="alert"
@@ -449,15 +523,29 @@ export default function HomeFeed({
         </div>
       );
     }
-    if (currentFeedPage && currentFeedPage.items.length > 0) {
+    if (
+      displayedFeed &&
+      displayedFeed.page.items.length > 0 &&
+      (displayedFeed.category === activeCategory || isPendingSwitch)
+    ) {
       return (
-        <InfiniteGalleries
-          key={activeCategory || "__latest__"}
-          initial={currentFeedPage}
-          category={activeCategory || undefined}
-          pageSize={24}
-        />
+        <div
+          aria-busy={isPendingSwitch ? "true" : undefined}
+          className={`transition-opacity duration-150 ease-[var(--ease-out)] ${
+            isPendingSwitch ? "opacity-60" : "opacity-100"
+          }`}
+        >
+          <InfiniteGalleries
+            key={displayedFeed.category || "__latest__"}
+            initial={displayedFeed.page}
+            category={displayedFeed.category || undefined}
+            pageSize={24}
+          />
+        </div>
       );
+    }
+    if (loadingCategory) {
+      return <MasonryLoadingSkeleton />;
     }
     return (
       <div className="rounded-xl border border-border bg-surface px-4 py-16 text-center">
@@ -528,26 +616,15 @@ export default function HomeFeed({
           </nav>
 
           {hasMoreCategories && (
-            <button
-              type="button"
-              aria-expanded={categoriesExpanded}
-              aria-controls="home-all-categories-panel"
-              onClick={() => setCategoriesExpanded((prev) => !prev)}
-              className={`inline-flex shrink-0 items-center gap-1 py-2 text-[13px] transition-colors duration-150 ease-[var(--ease-out)] ${
-                categoriesExpanded
-                  ? "font-medium text-foreground"
-                  : "text-muted hover:text-foreground"
-              }`}
-            >
-              <span>全部分类</span>
-              <ChevronDown
-                className={`h-3.5 w-3.5 transition-transform duration-150 ease-[var(--ease-out)] ${
-                  categoriesExpanded ? "rotate-180" : ""
-                }`}
-                strokeWidth={1.75}
-                aria-hidden="true"
-              />
-            </button>
+            <HomeCategoryPicker
+              categories={categories}
+              activeCategory={activeCategory}
+              isFeedTab={activeTab === "feed"}
+              mode={categoryPickerMode}
+              onModeChange={setCategoryPickerMode}
+              onSelectCategory={selectCategory}
+              onSelectLatest={selectLatest}
+            />
           )}
         </div>
 
@@ -565,54 +642,6 @@ export default function HomeFeed({
           </div>
         )}
       </div>
-
-      {hasMoreCategories && categoriesExpanded && (
-        <div
-          id="home-all-categories-panel"
-          aria-label="全部分类"
-          className="mb-4 rounded-xl border border-border bg-surface p-3 sm:p-4"
-        >
-          <div className="mb-2.5 flex items-center justify-between gap-2 text-xs text-subtle">
-            <span className="tabular-nums">全部分类 {categories.length}</span>
-            {activeCategory && (
-              <button
-                type="button"
-                onClick={selectLatest}
-                className="text-muted transition-colors duration-150 ease-[var(--ease-out)] hover:text-foreground"
-              >
-                回到最新
-              </button>
-            )}
-          </div>
-          <div className="flex flex-wrap gap-1.5">
-            {categories.map((cat) => {
-              const active = activeTab === "feed" && activeCategory === cat.name;
-              return (
-                <button
-                  key={cat.name}
-                  type="button"
-                  aria-pressed={active}
-                  onClick={() => selectCategory(cat.name)}
-                  className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs transition-colors duration-150 ease-[var(--ease-out)] active:scale-95 ${
-                    active
-                      ? "bg-accent font-medium text-accent-foreground"
-                      : "text-muted hover:bg-surface-hover hover:text-foreground"
-                  }`}
-                >
-                  <span>{cat.name}</span>
-                  <span
-                    className={`tabular-nums text-[11px] ${
-                      active ? "text-accent-foreground/70" : "text-subtle"
-                    }`}
-                  >
-                    {cat.gallery_count}
-                  </span>
-                </button>
-              );
-            })}
-          </div>
-        </div>
-      )}
 
       {activeTab === "saved" ? renderSavedTab() : renderFeedTab()}
     </div>

@@ -124,12 +124,19 @@ vi.mock("react", async (importOriginal) => {
 });
 
 vi.mock("@/components/MasonryGrid", () => ({
-  default: ({ items }: { items: GalleryListItem[] }) =>
+  default: ({
+    items,
+    showRank,
+  }: {
+    items: GalleryListItem[];
+    showRank?: boolean;
+  }) =>
     createElement(
       "div",
       {
         "data-testid": "masonry-grid",
         "data-item-ids": items.map((item) => item.id).join(","),
+        "data-show-rank": showRank ? "true" : "false",
       },
       items.map((item) => item.title).join("|")
     ),
@@ -396,6 +403,42 @@ describe("InfinitePopular upstream error mapping & single-click retry", () => {
     expect(
       (gridFinal!.props.items as GalleryListItem[]).map((g) => g.id)
     ).toEqual([101, 102, 103, 104]);
+  });
+
+  it("enables showRank on MasonryGrid and forwards historical period query param on pagination", async () => {
+    const fetchMock = vi.fn().mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      json: async () => ({
+        items: [makeGallery(203)],
+        total: 3,
+        next_offset: 3,
+        has_next: false,
+      }),
+    });
+    globalThis.fetch = fetchMock as unknown as typeof fetch;
+
+    const props = {
+      initial: {
+        items: [makeGallery(201), makeGallery(202)],
+        total: 3,
+        next_offset: 2,
+        has_next: true,
+      },
+      window: "day",
+      period: "2026-12-05",
+      pageSize: 2,
+    };
+
+    const tree = renderInfinitePopular(props);
+    const grid = findElement(tree, (el) => el.props.items !== undefined);
+    expect(grid?.props.showRank).toBe(true);
+
+    await triggerSentinelLoad();
+    expect(fetchMock).toHaveBeenCalledWith(
+      "/api/popular-galleries?window=day&period=2026-12-05&limit=2&offset=2",
+      expect.any(Object)
+    );
   });
 });
 

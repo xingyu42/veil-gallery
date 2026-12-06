@@ -309,7 +309,10 @@ body:has([data-admin-shell]) > [data-mobile-bottom-nav] {
 .veil-dropdown-content {
   transform-origin: var(
     --radix-dropdown-menu-content-transform-origin,
-    var(--radix-select-content-transform-origin, top right)
+    var(
+      --radix-popover-content-transform-origin,
+      var(--radix-select-content-transform-origin, top right)
+    )
   );
 }
 
@@ -370,6 +373,88 @@ body:has([data-admin-shell]) > [data-mobile-bottom-nav] {
   animation: veil-dialog-out 140ms var(--ease-out) both;
 }
 
+@keyframes veil-sheet-bottom-in {
+  from {
+    opacity: 0;
+    transform: translateY(100%);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes veil-sheet-bottom-out {
+  from {
+    opacity: 1;
+    transform: translateY(0);
+  }
+  to {
+    opacity: 0;
+    transform: translateY(100%);
+  }
+}
+
+@keyframes veil-sheet-left-in {
+  from {
+    opacity: 0;
+    transform: translateX(-100%);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+@keyframes veil-sheet-left-out {
+  from {
+    opacity: 1;
+    transform: translateX(0);
+  }
+  to {
+    opacity: 0;
+    transform: translateX(-100%);
+  }
+}
+
+.veil-dialog-content[data-placement="bottom"] {
+  position: fixed;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  top: auto;
+  transform: none;
+  transform-origin: bottom center;
+}
+
+.veil-dialog-content[data-placement="bottom"][data-state="open"] {
+  animation: veil-sheet-bottom-in 220ms var(--ease-out) both;
+}
+
+.veil-dialog-content[data-placement="bottom"][data-state="closed"] {
+  pointer-events: none;
+  animation: veil-sheet-bottom-out 160ms var(--ease-out) both;
+}
+
+.veil-dialog-content[data-placement="left"] {
+  position: fixed;
+  left: 0;
+  top: 0;
+  bottom: 0;
+  right: auto;
+  transform: none;
+  transform-origin: left center;
+}
+
+.veil-dialog-content[data-placement="left"][data-state="open"] {
+  animation: veil-sheet-left-in 220ms var(--ease-out) both;
+}
+
+.veil-dialog-content[data-placement="left"][data-state="closed"] {
+  pointer-events: none;
+  animation: veil-sheet-left-out 160ms var(--ease-out) both;
+}
+
 .veil-lightbox-portal::before {
   content: "";
   position: absolute;
@@ -422,12 +507,16 @@ body:has([data-admin-shell]) > [data-mobile-bottom-nav] {
   }
   .veil-dropdown-content[data-state="open"],
   .veil-dialog-overlay[data-state="open"],
-  .veil-dialog-content[data-state="open"] {
+  .veil-dialog-content[data-state="open"],
+  .veil-dialog-content[data-placement="bottom"][data-state="open"],
+  .veil-dialog-content[data-placement="left"][data-state="open"] {
     animation: veil-fade-in 120ms ease both;
   }
   .veil-dropdown-content[data-state="closed"],
   .veil-dialog-overlay[data-state="closed"],
-  .veil-dialog-content[data-state="closed"] {
+  .veil-dialog-content[data-state="closed"],
+  .veil-dialog-content[data-placement="bottom"][data-state="closed"],
+  .veil-dialog-content[data-placement="left"][data-state="closed"] {
     animation: veil-fade-out 100ms ease both;
   }
   .admin-sticky-row > td,
