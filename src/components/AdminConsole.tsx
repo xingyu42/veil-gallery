@@ -942,7 +942,7 @@ export function AdminMobileNavDrawer({
               }}
               className={`flex h-10 w-full items-center gap-2.5 rounded-md px-3 text-left text-[13px] transition-colors duration-150 ease-[var(--ease-out)] ${
                 active
-                  ? "bg-surface font-medium text-foreground ring-1 ring-inset ring-border"
+                  ? "bg-background font-medium text-foreground ring-1 ring-inset ring-border"
                   : "text-muted hover:bg-surface-hover/70 hover:text-foreground"
               }`}
             >
@@ -1034,7 +1034,7 @@ export function AdminMobileNavDrawer({
             onClick={onToggleTheme}
             aria-label="切换明暗主题"
             title="切换明暗主题"
-            className="flex h-8 w-8 shrink-0 items-center justify-center rounded-md border border-border bg-surface text-muted transition-colors duration-150 ease-[var(--ease-out)] hover:bg-surface-hover hover:text-foreground active:scale-95"
+            className="flex h-8 w-8 shrink-0 items-center justify-center rounded-md border border-border bg-background text-muted transition-colors duration-150 ease-[var(--ease-out)] hover:bg-surface-hover hover:text-foreground active:scale-95"
           >
             <Sun
               className="theme-icon-dark h-3.5 w-3.5"
@@ -1052,7 +1052,7 @@ export function AdminMobileNavDrawer({
         <Link
           href={returnHref}
           onClick={() => onOpenChange(false)}
-          className="inline-flex h-9 w-full items-center justify-center gap-1.5 rounded-md border border-border bg-surface px-3 text-xs font-medium text-foreground transition-colors duration-150 ease-[var(--ease-out)] hover:bg-surface-hover"
+          className="inline-flex h-9 w-full items-center justify-center gap-1.5 rounded-md border border-border bg-background px-3 text-xs font-medium text-foreground transition-colors duration-150 ease-[var(--ease-out)] hover:bg-surface-hover"
         >
           <ArrowLeft
             className="h-3.5 w-3.5 text-muted"

@@ -1,10 +1,15 @@
 import Link from "next/link";
 import type { Metadata } from "next";
+import { ChevronLeft, ChevronRight } from "lucide-react";
 import { normalizePopularWindow } from "@/lib/account-types";
+import { getPopularGalleries } from "@/lib/gallery-views";
 import {
-  getPopularGalleries,
+  buildPopularHref,
+  formatPopularPeriodLabel,
+  getPopularEmptyHint,
+  resolvePopularPeriodOrCurrent,
   type PopularWindow,
-} from "@/lib/gallery-views";
+} from "@/lib/popular-periods";
 import InfinitePopular from "@/components/InfinitePopular";
 
 export const dynamic = "force-dynamic";
@@ -22,45 +27,51 @@ const TABS: { key: PopularWindow; label: string }[] = [
   { key: "all", label: "总榜" },
 ];
 
-const EMPTY_HINT: Record<PopularWindow, string> = {
-  day: "今日还没有浏览数据，逛逛图集点亮榜单",
-  week: "本周还没有浏览数据",
-  month: "本月还没有浏览数据",
-  all: "暂无热门数据，浏览图集详情后会陆续出现",
-};
-
 interface Props {
-  searchParams: Promise<{ window?: string }>;
+  searchParams: Promise<{
+    window?: string | string[];
+    period?: string | string[];
+  }>;
 }
 
 export default async function PopularPage({ searchParams }: Props) {
-  const window = normalizePopularWindow((await searchParams).window, "day");
+  const now = new Date();
+  const params = await searchParams;
+  const window = normalizePopularWindow(params.window, "day");
+  const periodState = resolvePopularPeriodOrCurrent(window, params.period, now);
 
   const initial = await getPopularGalleries({
     window,
+    period: periodState.period,
     limit: PAGE_SIZE,
     offset: 0,
+    now,
   });
+
+  const historicalPeriod =
+    !periodState.isCurrent && periodState.period ? periodState.period : undefined;
+  const boardKey = `${window}:${periodState.period ?? "all"}`;
 
   return (
     <div className="mx-auto max-w-[1800px] px-3 pb-10 pt-3 sm:px-6 sm:pt-4">
-      <div className="mb-4 flex flex-wrap items-center justify-between gap-4 border-b border-border/70 pb-1.5">
-        <div className="flex items-center gap-5">
-          <h1 className="text-lg font-semibold tracking-tight text-foreground sm:text-xl">
+      <div className="mb-4 flex flex-wrap items-center justify-between gap-x-4 gap-y-2.5 border-b border-border/70 pb-2">
+        <div className="flex min-w-0 items-center gap-5">
+          <h1 className="shrink-0 text-lg font-semibold tracking-tight text-foreground sm:text-xl">
             热门
           </h1>
           <nav
             aria-label="热门榜单周期"
-            className="flex items-center gap-4 text-[13px] sm:gap-5"
+            className="flex min-w-0 items-center gap-4 overflow-x-auto whitespace-nowrap [scrollbar-width:none] [&::-webkit-scrollbar]:hidden text-[13px] sm:gap-5"
           >
             {TABS.map((tab) => {
               const active = tab.key === window;
               return (
                 <Link
                   key={tab.key}
-                  href={tab.key === "day" ? "/popular" : `/popular?window=${tab.key}`}
+                  href={buildPopularHref(tab.key)}
+                  replace
                   aria-current={active ? "page" : undefined}
-                  className={`relative py-1.5 transition-colors duration-150 ease-[var(--ease-out)] ${
+                  className={`relative shrink-0 whitespace-nowrap py-1.5 transition-colors duration-150 ease-[var(--ease-out)] ${
                     active
                       ? "font-medium text-foreground after:absolute after:inset-x-0 after:bottom-0 after:h-[1.5px] after:bg-foreground"
                       : "text-muted hover:text-foreground"
@@ -73,29 +84,122 @@ export default async function PopularPage({ searchParams }: Props) {
           </nav>
         </div>
 
-        {initial.total > 0 && (
-          <span className="text-xs tabular-nums text-subtle">
-            {initial.total.toLocaleString()} 套上榜
-          </span>
-        )}
+        <div className="flex flex-wrap items-center gap-3">
+          {window !== "all" && periodState.period && (
+            <nav
+              aria-label="历史周期切换"
+              className="inline-flex items-center gap-0.5 rounded-full border border-border bg-surface p-0.5 text-xs"
+            >
+              {periodState.prevPeriod ? (
+                <Link
+                  href={buildPopularHref(
+                    window,
+                    periodState.prevPeriod,
+                    periodState.currentPeriod
+                  )}
+                  replace
+                  className="inline-flex min-h-7 items-center gap-0.5 rounded-full px-2.5 py-1 text-muted transition-colors duration-150 ease-[var(--ease-out)] hover:bg-surface-hover hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-foreground"
+                >
+                  <ChevronLeft
+                    className="h-3.5 w-3.5"
+                    strokeWidth={1.8}
+                    aria-hidden="true"
+                  />
+                  <span>上一期</span>
+                </Link>
+              ) : (
+                <span
+                  aria-disabled="true"
+                  className="inline-flex min-h-7 cursor-not-allowed select-none items-center gap-0.5 rounded-full px-2.5 py-1 text-subtle/45"
+                >
+                  <ChevronLeft
+                    className="h-3.5 w-3.5"
+                    strokeWidth={1.8}
+                    aria-hidden="true"
+                  />
+                  <span>上一期</span>
+                </span>
+              )}
+
+              <span className="px-2 py-1 font-medium tabular-nums text-foreground">
+                {formatPopularPeriodLabel(window, periodState.period, now)}
+              </span>
+
+              {periodState.nextPeriod ? (
+                <Link
+                  href={buildPopularHref(
+                    window,
+                    periodState.nextPeriod,
+                    periodState.currentPeriod
+                  )}
+                  replace
+                  className="inline-flex min-h-7 items-center gap-0.5 rounded-full px-2.5 py-1 text-muted transition-colors duration-150 ease-[var(--ease-out)] hover:bg-surface-hover hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-foreground"
+                >
+                  <span>下一期</span>
+                  <ChevronRight
+                    className="h-3.5 w-3.5"
+                    strokeWidth={1.8}
+                    aria-hidden="true"
+                  />
+                </Link>
+              ) : (
+                <span
+                  aria-disabled="true"
+                  className="inline-flex min-h-7 cursor-not-allowed select-none items-center gap-0.5 rounded-full px-2.5 py-1 text-subtle/45"
+                >
+                  <span>下一期</span>
+                  <ChevronRight
+                    className="h-3.5 w-3.5"
+                    strokeWidth={1.8}
+                    aria-hidden="true"
+                  />
+                </span>
+              )}
+            </nav>
+          )}
+
+          {initial.total > 0 && (
+            <span className="text-xs tabular-nums text-subtle">
+              {initial.total.toLocaleString()} 套上榜
+            </span>
+          )}
+        </div>
       </div>
 
       {initial.items.length > 0 ? (
         <InfinitePopular
-          key={window}
+          key={boardKey}
           initial={initial}
           window={window}
+          period={historicalPeriod}
           pageSize={PAGE_SIZE}
         />
       ) : (
         <div className="rounded-xl border border-border bg-surface px-4 py-20 text-center">
-          <p className="text-sm text-muted">{EMPTY_HINT[window]}</p>
-          <Link
-            href="/"
-            className="mt-5 inline-flex items-center rounded-full bg-accent px-4 py-2 text-xs font-medium text-accent-foreground transition-opacity duration-150 ease-[var(--ease-out)] hover:opacity-90 active:scale-95"
-          >
-            回到最新图流
-          </Link>
+          <p className="text-sm text-muted">
+            {getPopularEmptyHint(window, periodState.isCurrent)}
+          </p>
+          <div className="mt-5 flex flex-wrap items-center justify-center gap-2.5">
+            {!periodState.isCurrent && (
+              <Link
+                href={buildPopularHref(
+                  window,
+                  periodState.currentPeriod,
+                  periodState.currentPeriod
+                )}
+                replace
+                className="inline-flex items-center rounded-full border border-border bg-background px-4 py-2 text-xs font-medium text-foreground transition-colors duration-150 ease-[var(--ease-out)] hover:bg-surface-hover active:scale-95"
+              >
+                查看本期榜单
+              </Link>
+            )}
+            <Link
+              href="/"
+              className="inline-flex items-center rounded-full bg-accent px-4 py-2 text-xs font-medium text-accent-foreground transition-opacity duration-150 ease-[var(--ease-out)] hover:opacity-90 active:scale-95"
+            >
+              回到最新图流
+            </Link>
+          </div>
         </div>
       )}
     </div>

@@ -54,17 +54,19 @@ function isNetworkError(error: unknown): boolean {
 }
 
 /**
- * Infinite scroll over /api/popular-galleries. Unlike InfiniteGalleries the
- * source is a dense local Redis ZSET — no sparse-scan or empty-streak handling.
- * Parent remounts this component (key=window) when the board changes.
+ * Infinite scroll over popular gallery boards. Unlike InfiniteGalleries the
+ * source is a dense local ranking board — no sparse-scan or empty-streak handling.
+ * Parent remounts this component when window or period changes.
  */
 export default function InfinitePopular({
   initial,
   window,
+  period,
   pageSize = 24,
 }: {
   initial: PopularPageData;
   window: string;
+  period?: string;
   pageSize?: number;
 }) {
   const [items, setItems] = useState(initial.items);
@@ -83,10 +85,16 @@ export default function InfinitePopular({
     setLoading(true);
     setError(null);
     try {
-      const res = await fetch(
-        `/api/popular-galleries?window=${window}&limit=${pageSize}&offset=${offsetRef.current}`,
-        { signal: AbortSignal.timeout(FETCH_TIMEOUT_MS) }
-      );
+      const params = new URLSearchParams();
+      params.set("window", window);
+      if (period) {
+        params.set("period", period);
+      }
+      params.set("limit", String(pageSize));
+      params.set("offset", String(offsetRef.current));
+      const res = await fetch(`/api/popular-galleries?${params.toString()}`, {
+        signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
+      });
       if (!res.ok) {
         const body = (await res.json().catch(() => ({}))) as {
           message?: string;
@@ -128,7 +136,7 @@ export default function InfinitePopular({
       setLoading(false);
       loadingRef.current = false;
     }
-  }, [window, pageSize]);
+  }, [window, period, pageSize]);
 
   useEffect(() => {
     const el = sentinelRef.current;
@@ -145,7 +153,7 @@ export default function InfinitePopular({
 
   return (
     <div>
-      <MasonryGrid items={items} />
+      <MasonryGrid items={items} showRank />
       <div
         ref={sentinelRef}
         className="flex min-h-24 items-center justify-center py-6"

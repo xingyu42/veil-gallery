@@ -696,7 +696,7 @@ describe("AdminPage (/admin), AdminConsole & Header stealth link", () => {
     );
     expect(drawerHtml).toContain('role="dialog"');
     expect(drawerHtml).toContain('data-placement="left"');
-    expect(drawerHtml).toContain("veil-dialog-drawer-left");
+    expect(drawerHtml).toContain("veil-dialog-content");
     expect(drawerHtml).toContain("抽屉内容");
 
     const mobileDrawerHtml = renderToStaticMarkup(
@@ -752,6 +752,6 @@ describe("AdminPage (/admin), AdminConsole & Header stealth link", () => {
       resolve(process.cwd(), "src/app/globals.css"),
       "utf8"
     );
-    expect(cssSrc).toContain(".veil-dialog-drawer-left");
+    expect(cssSrc).toContain('.veil-dialog-content[data-placement="left"]');
   });
 });

@@ -71,6 +71,7 @@ describe("Account & Personal Library architectural boundaries", () => {
       resolve(ROOT, "src/lib/gallery-reading-mode.ts"),
       resolve(ROOT, "src/lib/interactions-client.ts"),
       resolve(ROOT, "src/lib/me-client.ts"),
+      resolve(ROOT, "src/lib/popular-periods.ts"),
       resolve(ROOT, "src/lib/search-history.ts"),
       resolve(ROOT, "src/lib/search-jump.ts"),
       resolve(ROOT, "src/lib/use-me-collection.ts"),
@@ -112,6 +113,8 @@ describe("Account & Personal Library architectural boundaries", () => {
 
     const uiFiles = [
       "src/app/me/page.tsx",
+      "src/app/popular/page.tsx",
+      "src/components/InfinitePopular.tsx",
       "src/components/MeClient.tsx",
       "src/components/MeSettingsPanel.tsx",
       "src/components/AuthModal.tsx",
@@ -122,6 +125,8 @@ describe("Account & Personal Library architectural boundaries", () => {
       "src/components/MasonryGrid.tsx",
       "src/components/GalleryCard.tsx",
       "src/components/HomeFeed.tsx",
+      "src/components/HomeCategoryPicker.tsx",
+      "src/components/ModalDialog.tsx",
       "src/components/SearchClient.tsx",
       "src/components/SearchHistoryDropdown.tsx",
       "src/components/TagAutocompleteInput.tsx",
@@ -142,6 +147,7 @@ describe("Account & Personal Library architectural boundaries", () => {
       "src/lib/admin-sidebar.ts",
       "src/lib/gallery-reading-mode.ts",
       "src/lib/me-client.ts",
+      "src/lib/popular-periods.ts",
       "src/lib/search-history.ts",
       "src/lib/search-jump.ts",
       "src/lib/use-shift-range-selection.ts",
