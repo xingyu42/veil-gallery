@@ -555,7 +555,7 @@ describe("auth-session", () => {
     expect(db.query).not.toHaveBeenCalled();
   });
 
-  it("rejects cached sessions whose sessionVersion is behind auth:user-ver or when user is disabled, and treats missing sessionVersion as cache miss", async () => {
+  it("verifies stale cached sessionVersion against DB (refreshing kept sessions without tombstone, tombstoning revoked ones), immediately rejects disabled users, and treats missing sessionVersion as cache miss", async () => {
     const token = "stale-version-token";
     const tokenHash = hashSessionToken(token);
     const future = new Date(Date.now() + 25 * 86_400_000).toISOString();
@@ -579,10 +579,15 @@ describe("auth-session", () => {
     ]);
     const redis = {
       get: vi.fn(async (key: string) => store.get(key) ?? null),
-      set: vi.fn(async (key: string, val: unknown) => {
-        store.set(key, val);
-        return "OK";
-      }),
+      set: vi.fn(
+        async (key: string, val: unknown, opts?: { ex?: number; nx?: boolean }) => {
+          if (opts?.nx && store.has(key)) {
+            return null;
+          }
+          store.set(key, val);
+          return "OK";
+        }
+      ),
       del: vi.fn(async (...keys: string[]) => {
         let count = 0;
         for (const k of keys) {
@@ -591,16 +596,73 @@ describe("auth-session", () => {
         return count;
       }),
     };
-    const db: DbClient = { query: vi.fn().mockResolvedValue([]) };
+    const db: DbClient = {
+      query: vi.fn().mockResolvedValue([
+        {
+          user_id: 7,
+          username: "Alice_01",
+          role: "member",
+          must_change_password: false,
+          has_email: false,
+          email: null,
+          history_paused: false,
+          created_at: "2026-10-01T00:00:00.000Z",
+          session_version: 3,
+          expires_at: future,
+        },
+      ]),
+    };
     mocks.getRedis.mockReturnValue(redis);
     mocks.getDb.mockReturnValue(db);
 
+    // 1. Kept session after password change (cached v2 < user-ver v3, DB confirms active at v3):
+    //    must allow request, overwrite cache WITHOUT NX to v3, and NEVER write __REVOKED__ tombstone!
+    const keptRes = await resolveSessionByToken(token);
+    expect(keptRes.user?.id).toBe(7);
+    expect(keptRes.tokenHash).toBe(tokenHash);
+    expect(db.query).toHaveBeenCalledTimes(1);
+    expect(store.get(`auth:sess:${tokenHash}`)).not.toBe(SESSION_REVOKED_MARKER);
+    expect(JSON.parse(String(store.get(`auth:sess:${tokenHash}`)))).toMatchObject({
+      userId: 7,
+      sessionVersion: 3,
+    });
+    expect(redis.set).toHaveBeenCalledWith(
+      `auth:sess:${tokenHash}`,
+      expect.any(String),
+      { ex: 600 }
+    );
+
+    // Subsequent call hits refreshed v3 Redis cache with zero DB queries
+    (db.query as ReturnType<typeof vi.fn>).mockClear();
+    const cachedAfterRefresh = await resolveSessionByToken(token);
+    expect(cachedAfterRefresh.user?.id).toBe(7);
+    expect(db.query).not.toHaveBeenCalled();
+
+    // 2. Revoked session (cached v2 < user-ver v3, DB returns empty):
+    //    must confirm via DB, write __REVOKED__ tombstone, and return null
+    store.set(
+      `auth:sess:${tokenHash}`,
+      JSON.stringify({
+        userId: 7,
+        username: "Alice_01",
+        role: "member",
+        mustChangePassword: false,
+        hasEmail: false,
+        emailMasked: null,
+        historyPaused: false,
+        createdAt: "2026-10-01T00:00:00.000Z",
+        expiresAt: future,
+        sessionVersion: 2,
+      })
+    );
+    (db.query as ReturnType<typeof vi.fn>).mockResolvedValueOnce([]);
     const staleRes = await resolveSessionByToken(token);
     expect(staleRes.user).toBeNull();
-    expect(db.query).not.toHaveBeenCalled();
+    expect(db.query).toHaveBeenCalledTimes(1);
     expect(store.get(`auth:sess:${tokenHash}`)).toBe(SESSION_REVOKED_MARKER);
 
-    // Disabled user marker rejects cached session too
+    // 3. Disabled user marker rejects cached session immediately with zero DB queries
+    (db.query as ReturnType<typeof vi.fn>).mockClear();
     store.set(
       `auth:sess:${tokenHash}`,
       JSON.stringify({
@@ -619,6 +681,7 @@ describe("auth-session", () => {
     store.set(`${USER_SESSION_VERSION_PREFIX}7`, USER_DISABLED_MARKER);
     const disabledRes = await resolveSessionByToken(token);
     expect(disabledRes.user).toBeNull();
+    expect(db.query).not.toHaveBeenCalled();
     expect(store.get(`auth:sess:${tokenHash}`)).toBe(SESSION_REVOKED_MARKER);
 
     // clearUserDisabledCache updates marker to current version on unban
@@ -631,6 +694,7 @@ describe("auth-session", () => {
       username: "Alice_01",
       expiresAt: future,
     });
+    (db.query as ReturnType<typeof vi.fn>).mockResolvedValueOnce([]);
     const missRes = await resolveSessionByToken(token);
     expect(missRes.user).toBeNull();
     expect(db.query).toHaveBeenCalledTimes(1);

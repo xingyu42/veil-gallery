@@ -2,10 +2,15 @@ import { NextRequest } from "next/server";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
+  getRedis: vi.fn(),
   isGalleryHidden: vi.fn(),
   checkGalleryViewIpRateLimit: vi.fn(),
   checkGalleryViewRateLimit: vi.fn(),
   recordGalleryView: vi.fn(),
+}));
+
+vi.mock("@/lib/redis", () => ({
+  getRedis: mocks.getRedis,
 }));
 
 vi.mock("@/lib/gallery-hidden", () => ({
@@ -36,9 +41,20 @@ function makeReq(
 
 beforeEach(() => {
   vi.clearAllMocks();
+  mocks.getRedis.mockReturnValue({});
   mocks.isGalleryHidden.mockResolvedValue(false);
-  mocks.checkGalleryViewIpRateLimit.mockResolvedValue({ allowed: true });
-  mocks.checkGalleryViewRateLimit.mockResolvedValue({ allowed: true });
+  mocks.checkGalleryViewIpRateLimit.mockResolvedValue({
+    allowed: true,
+    limit: 30,
+    remaining: 29,
+    resetMs: 60_000,
+  });
+  mocks.checkGalleryViewRateLimit.mockResolvedValue({
+    allowed: true,
+    limit: 1,
+    remaining: 0,
+    resetMs: 300_000,
+  });
   mocks.recordGalleryView.mockResolvedValue(undefined);
 });
 
@@ -154,5 +170,59 @@ describe("POST /api/view/gallery", () => {
       category: "Cat",
       imageCount: 70,
     });
+  });
+
+  it("returns 204 immediately with zero DB/rate-limit calls when Redis is unconfigured", async () => {
+    mocks.getRedis.mockReturnValueOnce(null);
+
+    const res = await POST(
+      makeReq({
+        id: 447,
+        title: "No Redis",
+        coverId: 9001,
+        category: "Cat",
+        imageCount: 70,
+      })
+    );
+
+    expect(res.status).toBe(204);
+    expect(res.headers.get("Cache-Control")).toBe("no-store");
+    expect(mocks.checkGalleryViewIpRateLimit).not.toHaveBeenCalled();
+    expect(mocks.checkGalleryViewRateLimit).not.toHaveBeenCalled();
+    expect(mocks.isGalleryHidden).not.toHaveBeenCalled();
+    expect(mocks.recordGalleryView).not.toHaveBeenCalled();
+  });
+
+  it("returns 204 without querying isGalleryHidden when Redis rate limit errors (remaining < 0)", async () => {
+    const infoSpy = vi.spyOn(console, "info").mockImplementation(() => {});
+
+    // 1. IP rate limit Redis error (allowed: true, remaining: -1)
+    mocks.checkGalleryViewIpRateLimit.mockResolvedValueOnce({
+      allowed: true,
+      limit: 30,
+      remaining: -1,
+      resetMs: 0,
+    });
+    const res1 = await POST(makeReq({ id: 447, title: "IP RL Error" }));
+    expect(res1.status).toBe(204);
+    expect(res1.headers.get("Cache-Control")).toBe("no-store");
+    expect(mocks.checkGalleryViewRateLimit).not.toHaveBeenCalled();
+    expect(mocks.isGalleryHidden).not.toHaveBeenCalled();
+    expect(mocks.recordGalleryView).not.toHaveBeenCalled();
+
+    // 2. Per-gallery rate limit Redis error (allowed: true, remaining: -1)
+    mocks.checkGalleryViewRateLimit.mockResolvedValueOnce({
+      allowed: true,
+      limit: 1,
+      remaining: -1,
+      resetMs: 0,
+    });
+    const res2 = await POST(makeReq({ id: 448, title: "Gallery RL Error" }));
+    expect(res2.status).toBe(204);
+    expect(res2.headers.get("Cache-Control")).toBe("no-store");
+    expect(mocks.isGalleryHidden).not.toHaveBeenCalled();
+    expect(mocks.recordGalleryView).not.toHaveBeenCalled();
+
+    infoSpy.mockRestore();
   });
 });

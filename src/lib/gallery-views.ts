@@ -17,6 +17,7 @@ const LIKES_CACHE_PREFIX = "gallery:likes:";
 const LIKE_WINDOW_LOCK_PREFIX = "like:window_lock:";
 const LIKE_APPLIED_PREFIX = "gallery:like:applied:";
 const LIKE_REVOKED_PREFIX = "gallery:like:revoked:";
+const POPULAR_CLEARED_PREFIX = "gallery:popular:cleared:";
 const LIKE_APPLIED_FAILED_MARKER = "__FAILED__";
 const LIKE_REVOKED_TTL_S = 300;
 const LIKE_FAILED_TTL_S = 300;
@@ -442,6 +443,33 @@ function likeRevokedKey(userId: number, galleryId: number): string {
   return `${LIKE_REVOKED_PREFIX}${userId}:${galleryId}`;
 }
 
+export function popularClearedKey(
+  scope: PopularWindow,
+  galleryId: number
+): string {
+  return `${POPULAR_CLEARED_PREFIX}${scope}:${galleryId}`;
+}
+
+async function readPopularClearedTimestamps(
+  redis: NonNullable<ReturnType<typeof getRedis>>,
+  galleryId: number
+): Promise<Record<PopularWindow, number | null>> {
+  const keys = POPULAR_WINDOWS.map((w) => popularClearedKey(w, galleryId));
+  let values: unknown[];
+  if (typeof (redis as { mget?: unknown }).mget === "function") {
+    const res = await redis.mget<unknown[]>(...keys);
+    values = Array.isArray(res) ? res : [];
+  } else {
+    values = await Promise.all(keys.map((k) => redis.get(k)));
+  }
+  return {
+    day: parseTimestampMs(values[0]),
+    week: parseTimestampMs(values[1]),
+    month: parseTimestampMs(values[2]),
+    all: parseTimestampMs(values[3]),
+  };
+}
+
 function parseTimestampMs(raw: unknown): number | null {
   if (typeof raw === "number") {
     return Number.isFinite(raw) ? raw : null;
@@ -799,6 +827,15 @@ export async function rollbackGalleryLikeScores(
       }
 
       const lockedKeys = await readWindowLocks(redis, lockKey);
+      const clearedAt = await readPopularClearedTimestamps(
+        redis,
+        entry.galleryId
+      );
+      const isClearedAtOrAfterLike = (scope: PopularWindow): boolean => {
+        if (!hasValidCreated) return false;
+        const clearedMs = clearedAt[scope];
+        return clearedMs !== null && clearedMs >= createdAtMs;
+      };
       let addedLock = false;
       const p = redis.pipeline();
 
@@ -807,7 +844,7 @@ export async function rollbackGalleryLikeScores(
       }
 
       if (receipt) {
-        if (receipt.all) {
+        if (receipt.all && !isClearedAtOrAfterLike("all")) {
           p.eval(
             SAFE_ZINCRBY_FLOOR_SCRIPT,
             [PV_ZSET],
@@ -818,22 +855,26 @@ export async function rollbackGalleryLikeScores(
         for (const w of TIME_WINDOWS) {
           const currKey = currentKeys[w];
           if (appliedWindowSet.has(currKey)) {
-            p.eval(
-              SAFE_ZINCRBY_FLOOR_SCRIPT,
-              [currKey],
-              [member, String(-LIKE_WEIGHT)]
-            );
+            if (!isClearedAtOrAfterLike(w)) {
+              p.eval(
+                SAFE_ZINCRBY_FLOOR_SCRIPT,
+                [currKey],
+                [member, String(-LIKE_WEIGHT)]
+              );
+            }
           } else if (recordWindowLock && !lockedKeys.has(currKey)) {
             lockedKeys.add(currKey);
             addedLock = true;
           }
         }
       } else {
-        p.eval(
-          SAFE_ZINCRBY_FLOOR_SCRIPT,
-          [PV_ZSET],
-          [member, String(-LIKE_WEIGHT)]
-        );
+        if (!isClearedAtOrAfterLike("all")) {
+          p.eval(
+            SAFE_ZINCRBY_FLOOR_SCRIPT,
+            [PV_ZSET],
+            [member, String(-LIKE_WEIGHT)]
+          );
+        }
         for (const w of TIME_WINDOWS) {
           const currKey = currentKeys[w];
           const isLocked = lockedKeys.has(currKey);
@@ -841,11 +882,13 @@ export async function rollbackGalleryLikeScores(
             hasValidCreated && windowKey(w, createdDate) === currKey;
 
           if (sameWindow && !isLocked) {
-            p.eval(
-              SAFE_ZINCRBY_FLOOR_SCRIPT,
-              [currKey],
-              [member, String(-LIKE_WEIGHT)]
-            );
+            if (!isClearedAtOrAfterLike(w)) {
+              p.eval(
+                SAFE_ZINCRBY_FLOOR_SCRIPT,
+                [currKey],
+                [member, String(-LIKE_WEIGHT)]
+              );
+            }
           } else if (recordWindowLock && !sameWindow && !isLocked) {
             lockedKeys.add(currKey);
             addedLock = true;
@@ -896,11 +939,15 @@ export async function removeGalleryFromPopular(
 
   const member = String(galleryId);
   try {
+    const now = new Date();
+    const clearedAt = String(now.getTime());
     if (targetWindow === "all_windows") {
-      const now = new Date();
       const p = redis.pipeline();
       for (const w of POPULAR_WINDOWS) {
         p.zrem(windowKey(w, now), member);
+        p.set(popularClearedKey(w, galleryId), clearedAt, {
+          ex: WINDOW_TTL_S.month,
+        });
       }
       await p.exec();
       return { ok: true };
@@ -909,7 +956,12 @@ export async function removeGalleryFromPopular(
     const validWindow: PopularWindow = POPULAR_WINDOWS.includes(targetWindow)
       ? targetWindow
       : "all";
-    await redis.zrem(windowKey(validWindow), member);
+    const p = redis.pipeline();
+    p.zrem(windowKey(validWindow, now), member);
+    p.set(popularClearedKey(validWindow, galleryId), clearedAt, {
+      ex: WINDOW_TTL_S.month,
+    });
+    await p.exec();
     return { ok: true };
   } catch (error) {
     console.error(

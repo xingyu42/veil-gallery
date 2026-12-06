@@ -6,6 +6,7 @@ import {
   checkGalleryViewIpRateLimit,
   checkGalleryViewRateLimit,
 } from "@/lib/rate-limit";
+import { getRedis } from "@/lib/redis";
 
 export const runtime = "nodejs";
 
@@ -46,15 +47,19 @@ export async function POST(req: NextRequest) {
     return new NextResponse(null, { status: 400, headers: NO_STORE });
   }
 
+  if (!getRedis()) {
+    return new NextResponse(null, { status: 204, headers: NO_STORE });
+  }
+
   const ip = getClientIp(req);
   const ipLimit = await checkGalleryViewIpRateLimit(ip);
-  if (!ipLimit.allowed) {
+  if (!ipLimit.allowed || ipLimit.remaining < 0) {
     console.info(`[gallery-views] skip:ip-rate ip=${ip} id=${id}`);
     return new NextResponse(null, { status: 204, headers: NO_STORE });
   }
 
   const limit = await checkGalleryViewRateLimit(ip, id);
-  if (!limit.allowed) {
+  if (!limit.allowed || limit.remaining < 0) {
     console.info(`[gallery-views] skip:rate ip=${ip} id=${id}`);
     return new NextResponse(null, { status: 204, headers: NO_STORE });
   }

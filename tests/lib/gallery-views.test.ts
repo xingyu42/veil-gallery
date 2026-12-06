@@ -863,12 +863,119 @@ describe("admin popular board controls", () => {
     });
 
     const errSpy = vi.spyOn(console, "error").mockImplementation(() => {});
-    redis.zrem.mockRejectedValueOnce(new Error("redis timeout"));
+    redis.pipeline.mockImplementationOnce(() => ({
+      zincrby: vi.fn().mockReturnThis(),
+      zrem: vi.fn().mockReturnThis(),
+      expire: vi.fn().mockReturnThis(),
+      eval: vi.fn().mockReturnThis(),
+      set: vi.fn().mockReturnThis(),
+      del: vi.fn().mockReturnThis(),
+      exec: vi.fn().mockRejectedValue(new Error("redis timeout")),
+    }));
     await expect(removeGalleryFromPopular(447, "all")).resolves.toEqual({
       ok: false,
       reason: "redis_error",
     });
     errSpy.mockRestore();
+  });
+
+  it("records clear watermarks on removeGalleryFromPopular so unliking older likes never erodes post-clear views while post-clear likes still roll back", async () => {
+    vi.useFakeTimers();
+    const redis = statefulRedis();
+    mocks.getRedis.mockReturnValue(redis);
+
+    const {
+      applyGalleryLikeScore,
+      popularClearedKey,
+      recordGalleryView,
+      removeGalleryFromPopular,
+      rollbackGalleryLikeScores,
+    } = await import("@/lib/gallery-views");
+
+    // 1. T=10:00 +08: User 7 likes gallery 600 (+5 across all/day/week/month)
+    const oldLikeTime = "2026-12-06T02:00:00.000Z";
+    vi.setSystemTime(new Date(oldLikeTime));
+    await applyGalleryLikeScore(7, 600, undefined, { createdAt: oldLikeTime });
+    expect(redis.zsets.get("gallery:pv")?.get("600")).toBe(5);
+    expect(redis.zsets.get("gallery:pv:day:2026-12-06")?.get("600")).toBe(5);
+
+    // 2. T=10:05 +08: Admin removes gallery 600 from all_windows -> writes clear watermarks
+    const clearTime = "2026-12-06T02:05:00.000Z";
+    vi.setSystemTime(new Date(clearTime));
+    await expect(removeGalleryFromPopular(600, "all_windows")).resolves.toEqual({
+      ok: true,
+    });
+    for (const scope of ["all", "day", "week", "month"] as const) {
+      expect(redis.kv.get(popularClearedKey(scope, 600))).toBe(
+        String(Date.parse(clearTime))
+      );
+      expect(redis.ttls.get(popularClearedKey(scope, 600))).toBe(62 * 86_400);
+    }
+
+    // 3. T=10:10 +08: 3 new organic views accumulate after clear (score = 3)
+    vi.setSystemTime(new Date("2026-12-06T02:10:00.000Z"));
+    for (let i = 0; i < 3; i += 1) {
+      await recordGalleryView({
+        id: 600,
+        title: "Fresh Views",
+        coverId: 6001,
+        category: "Cat",
+        imageCount: 10,
+      });
+    }
+    await redis.set("gallery:likes:600", 1, { ex: 300 });
+    expect(redis.zsets.get("gallery:pv")?.get("600")).toBe(3);
+    expect(redis.zsets.get("gallery:pv:day:2026-12-06")?.get("600")).toBe(3);
+
+    // 4. T=10:15 +08: User 7 unlikes the pre-clear 10:00 like -> must NOT deduct -5 from the 3 new views!
+    vi.setSystemTime(new Date("2026-12-06T02:15:00.000Z"));
+    await rollbackGalleryLikeScores([
+      { userId: 7, galleryId: 600, createdAt: oldLikeTime },
+    ]);
+    expect(redis.zsets.get("gallery:pv")?.get("600")).toBe(3);
+    expect(redis.zsets.get("gallery:pv:day:2026-12-06")?.get("600")).toBe(3);
+    expect(redis.zsets.get("gallery:pv:week:2026-W49")?.get("600")).toBe(3);
+    expect(redis.zsets.get("gallery:pv:month:2026-12")?.get("600")).toBe(3);
+    expect(redis.kv.has("gallery:likes:600")).toBe(false);
+    expect(redis.kv.has("gallery:like:applied:7:600")).toBe(false);
+
+    // 5. T=10:20 +08: User 8 adds a NEW post-clear like (+5 -> 8), then unlikes at 10:25 -> normal -5 -> 3
+    const newLikeTime = "2026-12-06T02:20:00.000Z";
+    vi.setSystemTime(new Date(newLikeTime));
+    await applyGalleryLikeScore(8, 600, undefined, { createdAt: newLikeTime });
+    expect(redis.zsets.get("gallery:pv")?.get("600")).toBe(8);
+    expect(redis.zsets.get("gallery:pv:day:2026-12-06")?.get("600")).toBe(8);
+
+    vi.setSystemTime(new Date("2026-12-06T02:25:00.000Z"));
+    await rollbackGalleryLikeScores([
+      { userId: 8, galleryId: 600, createdAt: newLikeTime },
+    ]);
+    expect(redis.zsets.get("gallery:pv")?.get("600")).toBe(3);
+    expect(redis.zsets.get("gallery:pv:day:2026-12-06")?.get("600")).toBe(3);
+    expect(redis.zsets.get("gallery:pv:week:2026-W49")?.get("600")).toBe(3);
+    expect(redis.zsets.get("gallery:pv:month:2026-12")?.get("600")).toBe(3);
+
+    // 6. Single-window clear ("day" only): pre-clear unlike skips "day" but still deducts "all"/"week"/"month"
+    const like601Time = "2026-12-06T02:30:00.000Z";
+    vi.setSystemTime(new Date(like601Time));
+    await applyGalleryLikeScore(9, 601, undefined, { createdAt: like601Time });
+    vi.setSystemTime(new Date("2026-12-06T02:35:00.000Z"));
+    await removeGalleryFromPopular(601, "day");
+    await recordGalleryView({
+      id: 601,
+      title: "Day Cleared Only",
+      coverId: 6011,
+      category: null,
+      imageCount: 5,
+    });
+    // day = 1 (post-clear view), all/week/month = 6 (5 like + 1 view)
+    await rollbackGalleryLikeScores([
+      { userId: 9, galleryId: 601, createdAt: like601Time },
+    ]);
+    expect(redis.zsets.get("gallery:pv:day:2026-12-06")?.get("601")).toBe(1);
+    expect(redis.zsets.get("gallery:pv")?.get("601")).toBe(1);
+    expect(redis.zsets.get("gallery:pv:week:2026-W49")?.get("601")).toBe(1);
+    expect(redis.zsets.get("gallery:pv:month:2026-12")?.get("601")).toBe(1);
   });
 
   it("getPopularBoardWithScores parses both flat and tuple Upstash zrange shapes, merges gallery:info + batch user_likes + hidden status", async () => {

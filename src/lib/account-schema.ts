@@ -40,7 +40,24 @@ CREATE TABLE IF NOT EXISTS user_sessions (
 `;
 
 const ALTER_USER_SESSIONS_COLUMNS_SQL = [
-  `ALTER TABLE user_sessions ADD COLUMN IF NOT EXISTS session_version BIGINT NOT NULL DEFAULT 1`,
+  `DO $$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1
+    FROM information_schema.columns
+    WHERE table_schema = current_schema()
+      AND table_name = 'user_sessions'
+      AND column_name = 'session_version'
+  ) THEN
+    ALTER TABLE user_sessions
+      ADD COLUMN session_version BIGINT NOT NULL DEFAULT 1;
+    UPDATE user_sessions s
+    SET session_version = u.session_version
+    FROM users u
+    WHERE s.user_id = u.id;
+  END IF;
+END
+$$`,
 ];
 
 const DEDUPE_ACTIVE_VERIFICATION_CODES_SQL = `

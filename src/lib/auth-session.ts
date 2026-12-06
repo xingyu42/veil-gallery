@@ -510,6 +510,7 @@ export async function resolveSessionByToken(
   const skipReadCache =
     options?.authoritative === true || Date.now() < bypassSessionReadCacheUntil;
   const allowRenew = options?.allowRenew !== false;
+  let staleCachedVersion = false;
 
   if (redis && !skipReadCache) {
     try {
@@ -527,56 +528,57 @@ export async function resolveSessionByToken(
         }
 
         const rawUserVer = await redis.get(userSessionVersionKey(cached.userId));
-        const parsedUserVer = parseStrictPositiveInt(rawUserVer);
-        if (
-          rawUserVer === USER_DISABLED_MARKER ||
-          (parsedUserVer !== null && parsedUserVer > cached.sessionVersion)
-        ) {
+        if (rawUserVer === USER_DISABLED_MARKER) {
           try {
             await redis.set(sessionCacheKey(tokenHash), SESSION_REVOKED_MARKER, {
               ex: SESSION_CACHE_TTL_SECONDS,
             });
           } catch {
-            // Best-effort tombstone backfill for stale session.
+            // Best-effort tombstone backfill for disabled account.
           }
           return { user: null, tokenHash: null, refreshedCookieValue: null };
         }
 
-        const user: AuthUser = {
-          id: cached.userId,
-          username: cached.username,
-          role: cached.role,
-          mustChangePassword: cached.mustChangePassword,
-          hasEmail: cached.hasEmail,
-          emailMasked: cached.emailMasked,
-          historyPaused: cached.historyPaused,
-          createdAt: cached.createdAt,
-        };
+        const parsedUserVer = parseStrictPositiveInt(rawUserVer);
+        if (parsedUserVer !== null && parsedUserVer > cached.sessionVersion) {
+          staleCachedVersion = true;
+        } else {
+          const user: AuthUser = {
+            id: cached.userId,
+            username: cached.username,
+            role: cached.role,
+            mustChangePassword: cached.mustChangePassword,
+            hasEmail: cached.hasEmail,
+            emailMasked: cached.emailMasked,
+            historyPaused: cached.historyPaused,
+            createdAt: cached.createdAt,
+          };
 
-        let refreshedCookieValue: string | null = null;
-        const remainingSeconds = Math.floor((expiresAtMs - Date.now()) / 1000);
-        if (allowRenew && remainingSeconds < SESSION_RENEW_THRESHOLD_SECONDS) {
-          try {
-            const lockAcquired = await redis.set(
-              `${SESSION_RENEW_LOCK_PREFIX}${tokenHash}`,
-              "1",
-              { ex: SESSION_RENEW_DEBOUNCE_SECONDS, nx: true }
-            );
-            if (lockAcquired) {
-              const db = getDb();
-              if (db) {
-                const renewedExpiry = await renewSessionInDb(db, tokenHash);
-                if (renewedExpiry) {
-                  refreshedCookieValue = rawToken;
+          let refreshedCookieValue: string | null = null;
+          const remainingSeconds = Math.floor((expiresAtMs - Date.now()) / 1000);
+          if (allowRenew && remainingSeconds < SESSION_RENEW_THRESHOLD_SECONDS) {
+            try {
+              const lockAcquired = await redis.set(
+                `${SESSION_RENEW_LOCK_PREFIX}${tokenHash}`,
+                "1",
+                { ex: SESSION_RENEW_DEBOUNCE_SECONDS, nx: true }
+              );
+              if (lockAcquired) {
+                const db = getDb();
+                if (db) {
+                  const renewedExpiry = await renewSessionInDb(db, tokenHash);
+                  if (renewedExpiry) {
+                    refreshedCookieValue = rawToken;
+                  }
                 }
               }
+            } catch {
+              // Sliding renewal on cache hit is best-effort and fails open.
             }
-          } catch {
-            // Sliding renewal on cache hit is best-effort and fails open.
           }
-        }
 
-        return { user, tokenHash, refreshedCookieValue };
+          return { user, tokenHash, refreshedCookieValue };
+        }
       }
     } catch (error) {
       console.warn(
@@ -619,6 +621,15 @@ export async function resolveSessionByToken(
   }
 
   if (rows.length === 0) {
+    if (staleCachedVersion && redis) {
+      try {
+        await redis.set(sessionCacheKey(tokenHash), SESSION_REVOKED_MARKER, {
+          ex: SESSION_CACHE_TTL_SECONDS,
+        });
+      } catch {
+        // Best-effort tombstone backfill for confirmed revoked session.
+      }
+    }
     return { user: null, tokenHash: null, refreshedCookieValue: null };
   }
 
@@ -649,7 +660,7 @@ export async function resolveSessionByToken(
   }
 
   await writeSessionCache(tokenHash, user, effectiveExpiresAt, sessionVersion, {
-    onlyIfAbsent: true,
+    onlyIfAbsent: !staleCachedVersion,
   });
   return { user, tokenHash, refreshedCookieValue };
 }

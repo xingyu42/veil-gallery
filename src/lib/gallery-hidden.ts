@@ -56,17 +56,63 @@ async function backfillVisibilityCache(
   }
 }
 
-async function markHiddenSetReady(
+async function persistHiddenSet(
   redis: NonNullable<ReturnType<typeof getRedis>>
 ): Promise<void> {
-  if (typeof (redis as { set?: unknown }).set !== "function") return;
+  const candidate = redis as { persist?: (key: string) => Promise<unknown> };
+  if (typeof candidate.persist !== "function") return;
+  await candidate.persist(GALLERY_HIDDEN_SET_KEY);
+}
+
+/**
+ * Synchronize the complete set of hidden gallery IDs from Neon Postgres into Redis
+ * (`gallery:hidden`), clear any legacy TTL via `PERSIST`, and set `gallery:hidden:ready = "1"`.
+ * Never throws; returns `true` only when the full mirror and ready marker succeed.
+ */
+export async function syncFullHiddenSetToRedis(
+  db: DbClient,
+  redisClient?: NonNullable<ReturnType<typeof getRedis>> | null
+): Promise<boolean> {
+  const redis = redisClient === undefined ? getRedis() : redisClient;
+  if (!redis) return false;
+
   try {
-    await redis.set(GALLERY_HIDDEN_READY_KEY, "1");
+    const rows = await db.query(
+      "SELECT id FROM galleries WHERE hidden_at IS NOT NULL"
+    );
+    const members: string[] = [];
+    const seen = new Set<number>();
+    for (const row of rows) {
+      const hiddenId = parsePositiveIntId(row.id);
+      if (hiddenId !== null && !seen.has(hiddenId)) {
+        seen.add(hiddenId);
+        members.push(String(hiddenId));
+      }
+    }
+
+    if (
+      members.length > 0 &&
+      typeof (redis as { sadd?: unknown }).sadd === "function"
+    ) {
+      const chunkSize = 500;
+      for (let i = 0; i < members.length; i += chunkSize) {
+        const chunk = members.slice(i, i + chunkSize);
+        await redis.sadd(GALLERY_HIDDEN_SET_KEY, chunk[0]!, ...chunk.slice(1));
+      }
+    }
+
+    await persistHiddenSet(redis);
+
+    if (typeof (redis as { set?: unknown }).set === "function") {
+      await redis.set(GALLERY_HIDDEN_READY_KEY, "1");
+    }
+    return true;
   } catch (error) {
     console.warn(
-      "[gallery-hidden] Redis hidden-ready marker write failed:",
+      "[gallery-hidden] Full Redis hidden set sync failed:",
       sanitizeDbErrorMessage(error)
     );
+    return false;
   }
 }
 
@@ -74,16 +120,13 @@ async function syncHiddenIdsFromDbRead(
   redis: NonNullable<ReturnType<typeof getRedis>>,
   hiddenIds: ReadonlySet<number>
 ): Promise<void> {
+  if (hiddenIds.size === 0) return;
+  if (typeof (redis as { sadd?: unknown }).sadd !== "function") return;
   try {
-    if (
-      hiddenIds.size > 0 &&
-      typeof (redis as { sadd?: unknown }).sadd === "function"
-    ) {
-      for (const hiddenId of hiddenIds) {
-        await redis.sadd(GALLERY_HIDDEN_SET_KEY, String(hiddenId));
-      }
+    for (const hiddenId of hiddenIds) {
+      await redis.sadd(GALLERY_HIDDEN_SET_KEY, String(hiddenId));
     }
-    await markHiddenSetReady(redis);
+    await persistHiddenSet(redis);
   } catch (error) {
     console.warn(
       "[gallery-hidden] Redis hidden set sync from DB read failed:",
@@ -130,34 +173,37 @@ async function syncRedisVisibilityFromAuthoritativeDb(
     );
   }
 
-  // 3. Sync permanent gallery:hidden set + ready marker (no 300s expire) and keep gallery:vis:{id} deleted
-  //    so subsequent reads backfill via authoritative DB + SET NX (never clobbering with stale "visible").
+  // 3. Sync permanent gallery:hidden set (+ PERSIST to remove any legacy 300s TTL):
+  //    - When hidden: overwrite gallery:vis:{id} = "hidden" (EX 300) to block concurrent reads' SET NX "visible".
+  //    - When unhidden (confirmed from DB): remove from gallery:hidden and keep gallery:vis:{id} deleted.
   const applyOnce = async () => {
     if (authoritativeHidden) {
       if (typeof (redis as { sadd?: unknown }).sadd === "function") {
         await redis.sadd(GALLERY_HIDDEN_SET_KEY, member);
       }
-    } else if (
-      confirmedFromDb &&
-      typeof (redis as { srem?: unknown }).srem === "function"
-    ) {
-      await redis.srem(GALLERY_HIDDEN_SET_KEY, member);
-    }
-    if (
-      (confirmedFromDb || authoritativeHidden) &&
-      typeof (redis as { set?: unknown }).set === "function"
-    ) {
-      await redis.set(GALLERY_HIDDEN_READY_KEY, "1");
-    }
-    if (typeof (redis as { del?: unknown }).del === "function") {
+      await persistHiddenSet(redis);
+      if (typeof (redis as { set?: unknown }).set === "function") {
+        await redis.set(visKey, "hidden", { ex: GALLERY_VISIBILITY_TTL_S });
+      }
+    } else if (confirmedFromDb) {
+      if (typeof (redis as { srem?: unknown }).srem === "function") {
+        await redis.srem(GALLERY_HIDDEN_SET_KEY, member);
+      }
+      await persistHiddenSet(redis);
+      if (typeof (redis as { del?: unknown }).del === "function") {
+        await redis.del(visKey);
+      }
+    } else if (typeof (redis as { del?: unknown }).del === "function") {
       await redis.del(visKey);
     }
   };
 
+  let applied = false;
   for (let attempt = 1; attempt <= 2; attempt += 1) {
     try {
       await applyOnce();
-      return;
+      applied = true;
+      break;
     } catch (error) {
       if (attempt === 2) {
         console.warn(
@@ -167,36 +213,36 @@ async function syncRedisVisibilityFromAuthoritativeDb(
       }
     }
   }
+
+  // 4. Opportunistically build the complete gallery:hidden mirror if gallery:hidden:ready is not yet set.
+  if (applied && confirmedFromDb) {
+    try {
+      const ready = await isRedisHiddenSetInitialized(redis);
+      if (!ready) {
+        await syncFullHiddenSetToRedis(db, redis);
+      }
+    } catch (error) {
+      console.warn(
+        "[gallery-hidden] Opportunistic full hidden set sync check failed:",
+        sanitizeDbErrorMessage(error)
+      );
+    }
+  }
 }
 
 async function isRedisHiddenSetInitialized(
   redis: NonNullable<ReturnType<typeof getRedis>>
 ): Promise<boolean> {
-  if (typeof (redis as { exists?: unknown }).exists === "function") {
-    const count = await redis.exists(
-      GALLERY_HIDDEN_READY_KEY,
-      GALLERY_HIDDEN_SET_KEY
-    );
-    return Number(count) > 0;
-  }
-
   if (typeof (redis as { get?: unknown }).get === "function") {
     const ready = await redis.get<string | number | boolean | null>(
       GALLERY_HIDDEN_READY_KEY
     );
-    if (ready === "1" || ready === 1 || ready === true) {
-      return true;
-    }
+    return ready === "1" || ready === 1 || ready === true;
   }
 
-  if (typeof (redis as { scard?: unknown }).scard === "function") {
-    const card = await redis.scard(GALLERY_HIDDEN_SET_KEY);
-    return Number(card) > 0;
-  }
-
-  if (typeof (redis as { smembers?: unknown }).smembers === "function") {
-    const members = await redis.smembers(GALLERY_HIDDEN_SET_KEY);
-    return Array.isArray(members) && members.length > 0;
+  if (typeof (redis as { exists?: unknown }).exists === "function") {
+    const count = await redis.exists(GALLERY_HIDDEN_READY_KEY);
+    return Number(count) > 0;
   }
 
   return false;
@@ -209,7 +255,6 @@ async function readHiddenIdsFromRedis(
   const hiddenIds = new Set<number>();
   const unresolved: number[] = [];
   let checkedAny = false;
-  let visHitCount = 0;
   let setChecked = false;
   let setHitCount = 0;
 
@@ -224,10 +269,7 @@ async function readHiddenIdsFromRedis(
         const val = Array.isArray(values) ? values[i] : null;
         if (val === "hidden") {
           hiddenIds.add(id);
-          visHitCount += 1;
-        } else if (val === "visible") {
-          visHitCount += 1;
-        } else {
+        } else if (val !== "visible") {
           unresolved.push(id);
         }
       }
@@ -241,10 +283,7 @@ async function readHiddenIdsFromRedis(
         const val = values[i];
         if (val === "hidden") {
           hiddenIds.add(id);
-          visHitCount += 1;
-        } else if (val === "visible") {
-          visHitCount += 1;
-        } else {
+        } else if (val !== "visible") {
           unresolved.push(id);
         }
       }
@@ -288,16 +327,24 @@ async function readHiddenIdsFromRedis(
     }
 
     if (!checkedAny) {
-      return { ok: false, hiddenIds };
+      return { ok: false, hiddenIds: new Set<number>() };
     }
 
     if (unresolved.length > 0) {
       if (!setChecked) {
-        return { ok: false, hiddenIds };
+        return { ok: false, hiddenIds: new Set<number>() };
       }
-      if (visHitCount === 0 && setHitCount === 0) {
-        const initialized = await isRedisHiddenSetInitialized(redis);
-        if (!initialized) {
+      const allUnresolvedConfirmedHidden = setHitCount === unresolved.length;
+      if (!allUnresolvedConfirmedHidden) {
+        const canProbeReady =
+          typeof (redis as { get?: unknown }).get === "function" ||
+          typeof (redis as { exists?: unknown }).exists === "function";
+        if (canProbeReady) {
+          const initialized = await isRedisHiddenSetInitialized(redis);
+          if (!initialized) {
+            return { ok: false, hiddenIds: new Set<number>() };
+          }
+        } else if (setHitCount === 0) {
           return { ok: false, hiddenIds: new Set<number>() };
         }
       }
@@ -495,6 +542,7 @@ export async function isGalleryHidden(
         if (isHidden && typeof (redis as { sadd?: unknown }).sadd === "function") {
           try {
             await redis.sadd(GALLERY_HIDDEN_SET_KEY, member);
+            await persistHiddenSet(redis);
           } catch (error) {
             console.warn(
               "[gallery-hidden] Redis hidden set backfill failed:",
@@ -502,7 +550,6 @@ export async function isGalleryHidden(
             );
           }
         }
-        await markHiddenSetReady(redis);
       }
       return isHidden;
     } catch (error) {

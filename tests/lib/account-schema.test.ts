@@ -50,7 +50,7 @@ describe("account-schema", () => {
       /CREATE\s+TABLE\s+IF\s+NOT\s+EXISTS\s+user_sessions\s*\([\s\S]*\bsession_version\s+BIGINT\s+NOT\s+NULL\s+DEFAULT\s+1\b[\s\S]*\)/i
     );
     expect(joined).toMatch(
-      /ALTER\s+TABLE\s+user_sessions\s+ADD\s+COLUMN\s+IF\s+NOT\s+EXISTS\s+session_version\s+BIGINT\s+NOT\s+NULL\s+DEFAULT\s+1/i
+      /DO\s+\$\$[\s\S]*IF\s+NOT\s+EXISTS\s*\([\s\S]*FROM\s+information_schema\.columns[\s\S]*table_name\s*=\s*'user_sessions'[\s\S]*column_name\s*=\s*'session_version'[\s\S]*\)\s+THEN[\s\S]*ALTER\s+TABLE\s+user_sessions[\s\S]*ADD\s+COLUMN\s+session_version\s+BIGINT\s+NOT\s+NULL\s+DEFAULT\s+1;[\s\S]*UPDATE\s+user_sessions\s+s[\s\S]*SET\s+session_version\s*=\s*u\.session_version[\s\S]*FROM\s+users\s+u[\s\S]*WHERE\s+s\.user_id\s*=\s*u\.id;[\s\S]*END\s+IF;[\s\S]*END[\s\S]*\$\$/i
     );
 
     for (const idx of [

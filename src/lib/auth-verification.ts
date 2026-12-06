@@ -110,8 +110,7 @@ export async function issueVerificationCode(
     Date.now() + input.ttlMinutes * 60 * 1000
   ).toISOString();
 
-  const rows = await db.query(
-    `WITH locked_user AS (
+  const sql = `WITH locked_user AS (
        SELECT id
        FROM users
        WHERE id = $1
@@ -130,9 +129,24 @@ export async function issueVerificationCode(
      SELECT $2, locked_user.id, $3, $4, $5::timestamptz
      FROM locked_user
      CROSS JOIN (SELECT COUNT(*) AS invalidated_count FROM inv) AS _inv_done
-     RETURNING id`,
-    [input.userId, input.purpose, input.emailLower, codeHash, expiresAt]
-  );
+     RETURNING id`;
+  const params = [
+    input.userId,
+    input.purpose,
+    input.emailLower,
+    codeHash,
+    expiresAt,
+  ];
+
+  let rows: Record<string, unknown>[];
+  try {
+    rows = await db.query(sql, params);
+  } catch (error) {
+    if (!isPgUniqueViolation(error)) {
+      throw error;
+    }
+    rows = await db.query(sql, params);
+  }
 
   const rawId = rows[0]?.id;
   const parsedId = Number(rawId);
