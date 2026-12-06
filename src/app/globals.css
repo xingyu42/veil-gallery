@@ -182,7 +182,8 @@ html[data-auth-hint="1"] .auth-login-fallback {
 }
 
 body:has([data-admin-shell]) > header,
-body:has([data-admin-shell]) > footer {
+body:has([data-admin-shell]) > footer,
+body:has([data-admin-shell]) > [data-mobile-bottom-nav] {
   display: none;
 }
 

@@ -15,6 +15,18 @@ import SearchHistoryDropdown from "./SearchHistoryDropdown";
 import SelectDropdown, { type SelectOption } from "./SelectDropdown";
 import TagAutocompleteInput from "./TagAutocompleteInput";
 import { parseGalleryTitle } from "@/lib/gallery-title";
+import {
+  FEED_BEFORE_LEAVE_EVENT,
+  buildSearchFeedCacheKey,
+  consumePopRestoreEligibility,
+  deleteFeedScrollSnapshot,
+  installFeedNavigationTracker,
+  notifyBeforeFeedLeave,
+  readFeedScrollSnapshot,
+  saveFeedScrollSnapshot,
+  scheduleScrollRestore,
+} from "@/lib/feed-scroll-cache";
+import { markInAppNavigation } from "@/lib/in-app-navigation";
 import type { SearchGalleriesResult, SearchSort } from "@/lib/search-galleries";
 import { useSearchHistory } from "@/lib/search-history";
 import { parseDirectGalleryJump } from "@/lib/search-jump";
@@ -40,6 +52,16 @@ type SearchPageData = SearchGalleriesResult & {
   categories?: CategoryItem[];
   exact_gallery?: GalleryListItem;
 };
+
+interface SearchFeedSnapshot {
+  items: GalleryListItem[];
+  offset: number;
+  hasMore: boolean;
+  total: number;
+  exactGallery: GalleryListItem | null;
+  matchedTags: TagItem[];
+  matchedCategories: CategoryItem[];
+}
 
 interface SearchClientProps {
   initialQuery: string;
@@ -137,6 +159,49 @@ export default function SearchClient({
     tags: initialTags,
     sort: initialSort,
   });
+  const initialCountRef = useRef(initialData?.items.length ?? 0);
+  const lastScrollYRef = useRef(0);
+  const snapshotStateRef = useRef<SearchFeedSnapshot>({
+    items,
+    offset,
+    hasMore,
+    total,
+    exactGallery,
+    matchedTags,
+    matchedCategories,
+  });
+  snapshotStateRef.current = {
+    items,
+    offset,
+    hasMore,
+    total,
+    exactGallery,
+    matchedTags,
+    matchedCategories,
+  };
+
+  const persistCurrentSnapshot = useCallback(() => {
+    const current = snapshotStateRef.current;
+    if (current.items.length === 0) return;
+    const committed = committedParamsRef.current;
+    const key = buildSearchFeedCacheKey(committed);
+    const scrollY =
+      typeof window !== "undefined"
+        ? Math.max(0, window.scrollY || lastScrollYRef.current)
+        : lastScrollYRef.current;
+    saveFeedScrollSnapshot<SearchFeedSnapshot>(key, {
+      scrollY,
+      state: {
+        items: current.items,
+        offset: current.offset,
+        hasMore: current.hasMore,
+        total: current.total,
+        exactGallery: current.exactGallery,
+        matchedTags: current.matchedTags,
+        matchedCategories: current.matchedCategories,
+      },
+    });
+  }, []);
 
   const buildApiUrl = useCallback(
     (
@@ -209,6 +274,17 @@ export default function SearchClient({
       setError(null);
       setLoadMoreError(null);
       if (options?.updateHistory !== false) {
+        deleteFeedScrollSnapshot(
+          buildSearchFeedCacheKey(committedParamsRef.current)
+        );
+        deleteFeedScrollSnapshot(
+          buildSearchFeedCacheKey({
+            q: qVal,
+            category: categoryVal,
+            tags: tagsVal,
+            sort: sortVal,
+          })
+        );
         syncBrowserUrl(qVal, categoryVal, tagsVal, sortVal);
       }
       lastFetchedKeyRef.current = buildSearchKey(
@@ -392,7 +468,39 @@ export default function SearchClient({
     ]
   );
 
+  const prevInitialPropsRef = useRef({
+    categories,
+    initialCategory,
+    initialData,
+    initialError,
+    initialQuery,
+    initialSort,
+    initialTags,
+  });
+
   useEffect(() => {
+    const prev = prevInitialPropsRef.current;
+    if (
+      prev.categories === categories &&
+      prev.initialCategory === initialCategory &&
+      prev.initialData === initialData &&
+      prev.initialError === initialError &&
+      prev.initialQuery === initialQuery &&
+      prev.initialSort === initialSort &&
+      prev.initialTags === initialTags
+    ) {
+      return;
+    }
+    prevInitialPropsRef.current = {
+      categories,
+      initialCategory,
+      initialData,
+      initialError,
+      initialQuery,
+      initialSort,
+      initialTags,
+    };
+
     searchSeqRef.current += 1;
     abortRef.current?.abort();
     loadMoreAbortRef.current?.abort();
@@ -414,6 +522,7 @@ export default function SearchClient({
     setHasMore(initialData?.has_next ?? false);
     setError(initialError);
     setLoadMoreError(null);
+    initialCountRef.current = initialData?.items.length ?? 0;
     lastFetchedKeyRef.current = buildSearchKey(
       initialQuery,
       initialCategory,
@@ -435,6 +544,94 @@ export default function SearchClient({
     initialSort,
     initialTags,
   ]);
+
+  const initialCacheKey = buildSearchFeedCacheKey({
+    q: initialQuery,
+    category: initialCategory,
+    tags: initialTags,
+    sort: initialSort,
+  });
+  const initialExpectedUrl = buildSearchPageUrl(
+    initialQuery,
+    initialCategory,
+    initialTags,
+    initialSort
+  );
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    installFeedNavigationTracker();
+    const eligibility = consumePopRestoreEligibility(initialExpectedUrl);
+    if (eligibility === "restore") {
+      const snapshot =
+        readFeedScrollSnapshot<SearchFeedSnapshot>(initialCacheKey);
+      if (
+        snapshot &&
+        Array.isArray(snapshot.state?.items) &&
+        snapshot.state.items.length > 0
+      ) {
+        setItems(snapshot.state.items);
+        setOffset(snapshot.state.offset);
+        setHasMore(Boolean(snapshot.state.hasMore));
+        setTotal(snapshot.state.total);
+        setExactGallery(snapshot.state.exactGallery ?? null);
+        setMatchedTags(snapshot.state.matchedTags ?? []);
+        setMatchedCategories(snapshot.state.matchedCategories ?? []);
+        setError(null);
+        setLoadMoreError(null);
+        lastScrollYRef.current = snapshot.scrollY;
+        return scheduleScrollRestore(snapshot.scrollY);
+      }
+      return;
+    }
+    deleteFeedScrollSnapshot(initialCacheKey);
+  }, [initialCacheKey, initialExpectedUrl]);
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    let debounceTimer: number | null = null;
+
+    const handleScroll = () => {
+      lastScrollYRef.current = Math.max(0, window.scrollY || 0);
+      if (debounceTimer !== null) {
+        window.clearTimeout(debounceTimer);
+      }
+      debounceTimer = window.setTimeout(() => {
+        debounceTimer = null;
+        if (
+          lastScrollYRef.current > 0 ||
+          snapshotStateRef.current.items.length > initialCountRef.current
+        ) {
+          persistCurrentSnapshot();
+        }
+      }, 200);
+    };
+
+    const handleBeforeLeave = () => {
+      persistCurrentSnapshot();
+    };
+
+    const handlePageHide = () => {
+      if (
+        lastScrollYRef.current > 0 ||
+        snapshotStateRef.current.items.length > initialCountRef.current
+      ) {
+        persistCurrentSnapshot();
+      }
+    };
+
+    window.addEventListener("scroll", handleScroll, { passive: true });
+    window.addEventListener(FEED_BEFORE_LEAVE_EVENT, handleBeforeLeave);
+    window.addEventListener("pagehide", handlePageHide);
+    return () => {
+      window.removeEventListener("scroll", handleScroll);
+      window.removeEventListener(FEED_BEFORE_LEAVE_EVENT, handleBeforeLeave);
+      window.removeEventListener("pagehide", handlePageHide);
+      if (debounceTimer !== null) {
+        window.clearTimeout(debounceTimer);
+      }
+    };
+  }, [persistCurrentSnapshot]);
 
   useEffect(() => {
     const onHeaderNavigate = (event: Event) => {
@@ -950,6 +1147,19 @@ export default function SearchClient({
             </div>
             <Link
               href={`/gallery/${exactGallery.id}`}
+              onClick={(e) => {
+                if (
+                  e.metaKey ||
+                  e.ctrlKey ||
+                  e.shiftKey ||
+                  e.altKey ||
+                  e.button !== 0
+                ) {
+                  return;
+                }
+                notifyBeforeFeedLeave();
+                markInAppNavigation();
+              }}
               className="inline-flex shrink-0 items-center rounded-full border border-border bg-background px-3 py-1 text-xs font-medium text-foreground transition-colors duration-150 ease-[var(--ease-out)] hover:bg-surface-hover"
             >
               查看图集

@@ -2,6 +2,16 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import MasonryGrid from "./MasonryGrid";
+import {
+  FEED_BEFORE_LEAVE_EVENT,
+  buildDiscoverFeedCacheKey,
+  consumePopRestoreEligibility,
+  deleteFeedScrollSnapshot,
+  installFeedNavigationTracker,
+  readFeedScrollSnapshot,
+  saveFeedScrollSnapshot,
+  scheduleScrollRestore,
+} from "@/lib/feed-scroll-cache";
 import { describeUpstreamError } from "@/lib/upstream-error-messages";
 import type { GalleryListItem, Paginated } from "@/lib/types";
 
@@ -11,6 +21,13 @@ type Page = Paginated<GalleryListItem> & {
   source?: CursorSource;
   reset?: boolean;
 };
+
+interface DiscoverFeedSnapshot {
+  items: GalleryListItem[];
+  offset: number;
+  source: CursorSource;
+  hasMore: boolean;
+}
 
 const MAX_CONSECUTIVE_EMPTY = 3;
 const FETCH_TIMEOUT_MS = 20_000;
@@ -64,6 +81,34 @@ export default function InfiniteGalleries({
   const prefetchingRef = useRef(false);
 
   const categoryKey = category ?? "";
+  const cacheKey = buildDiscoverFeedCacheKey(category);
+  const initialCountRef = useRef(initial.items.length);
+  const lastScrollYRef = useRef(0);
+  const snapshotStateRef = useRef<DiscoverFeedSnapshot>({
+    items,
+    offset,
+    source,
+    hasMore,
+  });
+  snapshotStateRef.current = { items, offset, source, hasMore };
+
+  const persistSnapshot = useCallback(() => {
+    const current = snapshotStateRef.current;
+    if (current.items.length === 0) return;
+    const scrollY =
+      typeof window !== "undefined"
+        ? Math.max(0, window.scrollY || lastScrollYRef.current)
+        : lastScrollYRef.current;
+    saveFeedScrollSnapshot<DiscoverFeedSnapshot>(cacheKey, {
+      scrollY,
+      state: {
+        items: current.items,
+        offset: current.offset,
+        source: current.source,
+        hasMore: current.hasMore,
+      },
+    });
+  }, [cacheKey]);
 
   const buildUrl = useCallback(
     (off: number, src: CursorSource) => {
@@ -280,6 +325,80 @@ export default function InfiniteGalleries({
     consecutiveEmptyRef.current = 0;
     prefetchRef.current = null;
   }, [initial, category]);
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    installFeedNavigationTracker();
+    const expectedUrl = category
+      ? `/?category=${encodeURIComponent(category)}`
+      : "/";
+    const eligibility = consumePopRestoreEligibility(expectedUrl);
+    if (eligibility === "restore") {
+      const snapshot = readFeedScrollSnapshot<DiscoverFeedSnapshot>(cacheKey);
+      if (
+        snapshot &&
+        Array.isArray(snapshot.state?.items) &&
+        snapshot.state.items.length > 0
+      ) {
+        setItems(snapshot.state.items);
+        setOffset(snapshot.state.offset);
+        setSource(snapshot.state.source ?? "index");
+        setHasMore(Boolean(snapshot.state.hasMore));
+        setError(null);
+        setStoppedReason(null);
+        lastScrollYRef.current = snapshot.scrollY;
+        return scheduleScrollRestore(snapshot.scrollY);
+      }
+      return;
+    }
+    deleteFeedScrollSnapshot(cacheKey);
+  }, [cacheKey, category]);
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    let debounceTimer: number | null = null;
+
+    const handleScroll = () => {
+      lastScrollYRef.current = Math.max(0, window.scrollY || 0);
+      if (debounceTimer !== null) {
+        window.clearTimeout(debounceTimer);
+      }
+      debounceTimer = window.setTimeout(() => {
+        debounceTimer = null;
+        if (
+          lastScrollYRef.current > 0 ||
+          snapshotStateRef.current.items.length > initialCountRef.current
+        ) {
+          persistSnapshot();
+        }
+      }, 200);
+    };
+
+    const handleBeforeLeave = () => {
+      persistSnapshot();
+    };
+
+    const handlePageHide = () => {
+      if (
+        lastScrollYRef.current > 0 ||
+        snapshotStateRef.current.items.length > initialCountRef.current
+      ) {
+        persistSnapshot();
+      }
+    };
+
+    window.addEventListener("scroll", handleScroll, { passive: true });
+    window.addEventListener(FEED_BEFORE_LEAVE_EVENT, handleBeforeLeave);
+    window.addEventListener("pagehide", handlePageHide);
+    return () => {
+      window.removeEventListener("scroll", handleScroll);
+      window.removeEventListener(FEED_BEFORE_LEAVE_EVENT, handleBeforeLeave);
+      window.removeEventListener("pagehide", handlePageHide);
+      if (debounceTimer !== null) {
+        window.clearTimeout(debounceTimer);
+      }
+    };
+  }, [persistSnapshot]);
 
   useEffect(() => {
     return () => {
