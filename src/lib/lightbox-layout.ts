@@ -7,6 +7,14 @@ export const LIGHTBOX_PULL_DISMISS_DISTANCE_PX = 180;
 export const LIGHTBOX_PULL_MIN_SCALE = 0.88;
 export const LIGHTBOX_PULL_MIN_BACKDROP_OPACITY = 0.08;
 export const LIGHTBOX_ZOOM_ACTIVE_THRESHOLD = 1.01;
+export const LIGHTBOX_SHEET_OPEN_THRESHOLD_PX = 56;
+export const LIGHTBOX_SHEET_OPEN_VELOCITY_PX_MS = 0.35;
+export const LIGHTBOX_SHEET_PULL_START_PX = 12;
+export const LIGHTBOX_SHEET_PULL_MAX_PX = 240;
+export const LIGHTBOX_TAP_MAX_MOVE_PX = 10;
+export const LIGHTBOX_DOUBLE_TAP_DELAY_MS = 280;
+export const LIGHTBOX_DOUBLE_CLICK_DELAY_MS = 320;
+export const LIGHTBOX_DOUBLE_TAP_MAX_DIST_PX = 36;
 
 export interface PullDismissVisualState {
   active: boolean;
@@ -16,14 +24,25 @@ export interface PullDismissVisualState {
   hudOpacity: number;
 }
 
+export interface LightboxStagePadding {
+  paddingTop: string;
+  paddingBottom: string;
+  paddingLeft: string;
+  paddingRight: string;
+}
+
 export interface LightboxHudState {
   isZoomed: boolean;
+  chromeHidden: boolean;
   desktopDocked: boolean;
   dockInsetPx: number;
   sheetOccludesStrip: boolean;
   stripHidden: boolean;
   stripInert: boolean;
+  topHudHidden: boolean;
   mobileTopHudHidden: boolean;
+  navHidden: boolean;
+  stagePadding: LightboxStagePadding;
 }
 
 export interface ImageMetadataSections {
@@ -92,29 +111,98 @@ export function resolveLightboxHudState({
   metaOpen,
   stripOpen,
   zoomLevel,
+  chromeVisible = true,
 }: {
   isDesktop: boolean;
   metaOpen: boolean;
   stripOpen: boolean;
   zoomLevel: number;
+  chromeVisible?: boolean;
 }): LightboxHudState {
   const isZoomed = zoomLevel > LIGHTBOX_ZOOM_ACTIVE_THRESHOLD;
-  const desktopDocked = isDesktop && metaOpen;
+  const chromeHidden = !chromeVisible;
+  const desktopDocked = isDesktop && metaOpen && !chromeHidden;
   const dockInsetPx = desktopDocked ? LIGHTBOX_DESKTOP_SIDEBAR_WIDTH_PX : 0;
-  const sheetOccludesStrip = !isDesktop && metaOpen;
-  const stripInert = sheetOccludesStrip || isZoomed;
+  const sheetOccludesStrip = !isDesktop && metaOpen && !chromeHidden;
+  const stripInert = chromeHidden || sheetOccludesStrip || isZoomed;
   const stripHidden = !stripOpen || stripInert;
   const mobileTopHudHidden = !isDesktop && isZoomed;
+  const topHudHidden = chromeHidden || mobileTopHudHidden;
+  const navHidden = chromeHidden || isZoomed;
+  const stagePadding: LightboxStagePadding = chromeHidden
+    ? {
+        paddingTop: "8px",
+        paddingBottom: "8px",
+        paddingLeft: "8px",
+        paddingRight: "8px",
+      }
+    : {
+        paddingTop: isDesktop ? "64px" : "60px",
+        paddingBottom: stripOpen ? (isDesktop ? "96px" : "94px") : "20px",
+        paddingLeft: isDesktop ? "76px" : "8px",
+        paddingRight: isDesktop ? "76px" : "8px",
+      };
 
   return {
     isZoomed,
+    chromeHidden,
     desktopDocked,
     dockInsetPx,
     sheetOccludesStrip,
     stripHidden,
     stripInert,
+    topHudHidden,
     mobileTopHudHidden,
+    navHidden,
+    stagePadding,
   };
+}
+
+export function computeSheetPullUpOffsetPx({
+  deltaX,
+  deltaY,
+  reducedMotion = false,
+}: {
+  deltaX: number;
+  deltaY: number;
+  reducedMotion?: boolean;
+}): number {
+  if (reducedMotion) return 0;
+  if (deltaY >= -LIGHTBOX_SHEET_PULL_START_PX) return 0;
+  const upwardPx = -deltaY;
+  if (upwardPx <= Math.abs(deltaX) * 1.2) return 0;
+  return Math.min(LIGHTBOX_SHEET_PULL_MAX_PX, Math.round(upwardPx));
+}
+
+export function shouldTriggerSheetOpenFromSwipeUp({
+  deltaX,
+  deltaY,
+  durationMs,
+}: {
+  deltaX: number;
+  deltaY: number;
+  durationMs: number;
+}): boolean {
+  if (deltaY >= 0) return false;
+  const upwardPx = -deltaY;
+  if (upwardPx <= Math.abs(deltaX) * 1.2) return false;
+  if (upwardPx >= LIGHTBOX_SHEET_OPEN_THRESHOLD_PX) return true;
+  const safeDuration = Math.max(1, durationMs);
+  const velocity = upwardPx / safeDuration;
+  return upwardPx >= 32 && velocity >= LIGHTBOX_SHEET_OPEN_VELOCITY_PX_MS;
+}
+
+export function isStageTapGesture({
+  dx,
+  dy,
+  pointerCount,
+}: {
+  dx: number;
+  dy: number;
+  pointerCount: number;
+}): boolean {
+  if (pointerCount > 1) return false;
+  return Math.hypot(dx, dy) <= LIGHTBOX_TAP_MAX_MOVE_PX;
 }
 
 function formatOrientationLabel(
