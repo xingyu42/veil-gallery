@@ -24,7 +24,7 @@ const NON_LATIN_CHAR_RE =
 const NON_ASCII_RE = /[^\x00-\x7F]/;
 const LATIN_LETTER_RE = /[a-z]/i;
 
-const SELECT_GALLERY_COLUMNS = `
+export const SELECT_GALLERY_COLUMNS = `
   id, title, series_number, category,
   image_count, uploaded_images, status, updated_at,
   cover_image_id, cover_width, cover_height, cover_orientation, cover_file_name
@@ -38,7 +38,7 @@ function normalizedSqlText(colExpr: string): string {
 }
 
 const NORMALIZED_CATEGORY_SQL = normalizedSqlText("category");
-const NORMALIZED_MODEL_NAME_SQL = normalizedSqlText("model_name");
+export const NORMALIZED_MODEL_NAME_SQL = normalizedSqlText("model_name");
 const NORMALIZED_MODEL_NAME_CN_SQL = normalizedSqlText("model_name_cn");
 const NORMALIZED_SERIES_NUMBER_SQL = normalizedSqlText("series_number");
 
@@ -65,7 +65,7 @@ export interface SearchGalleriesResult extends Paginated<GalleryListItem> {
   matched_categories?: CategoryItem[];
 }
 
-interface ResolvedModelAlias {
+export interface ResolvedModelAlias {
   alias: string;
   remainingTokens: string[];
 }
@@ -320,7 +320,7 @@ function collectNormalizedAliases(
  * Look up distinct normalized Latin/pinyin `model_name` aliases from already-enriched
  * Displayable Galleries when the search query contains non-Latin/CJK characters.
  */
-async function resolveModelAliases(
+export async function resolveModelAliases(
   db: DbClient,
   rawQuery: string,
   normalizedQuery: string
