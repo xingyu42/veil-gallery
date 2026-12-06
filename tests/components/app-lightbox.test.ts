@@ -530,12 +530,31 @@ function renderLightbox(props: Parameters<typeof AppLightbox>[0]) {
 
     return {
       tree,
+      hudTree: harness.lastPortalChildren,
       hudHtml,
       lightboxProps: harness.lastLightboxProps as Record<string, unknown>,
     };
   } finally {
     harness.enabled = false;
   }
+}
+
+function findFirstElement(
+  node: ReactNode,
+  predicate: (el: ReactElement<Record<string, unknown>>) => boolean
+): ReactElement<Record<string, unknown>> | undefined {
+  if (!node) return undefined;
+  if (Array.isArray(node)) {
+    for (const child of node) {
+      const hit = findFirstElement(child, predicate);
+      if (hit) return hit;
+    }
+    return undefined;
+  }
+  if (!isValidElement(node)) return undefined;
+  const el = node as ReactElement<Record<string, unknown>>;
+  if (predicate(el)) return el;
+  return findFirstElement(el.props.children as ReactNode, predicate);
 }
 
 const SAMPLE_IMAGES: GalleryImage[] = [
@@ -1116,6 +1135,87 @@ describe("AppLightbox component behavior", () => {
     const afterT = renderLightbox(baseProps);
     expect(afterT.hudHtml).not.toMatch(/data-lightbox-top-toolbar="true"[^>]*inert=""/);
     expect(afterT.hudHtml).not.toMatch(/data-lightbox-strip="true"[^>]*inert=""/);
+  });
+
+  it("exposes a Pure View (H) toolbar button, shows an auto-fading opaque recovery hint, and provides a desktop corner restore button", () => {
+    vi.useFakeTimers();
+    try {
+      const desktopEnv = createFakeBrowserEnv({ isDesktop: true });
+      const baseProps = {
+        images: SAMPLE_IMAGES,
+        index: 0,
+        total: 2,
+        title: "[Xiuren] No.100 Sample",
+        onClose: vi.fn(),
+        onIndexChange: vi.fn(),
+      };
+
+      const initial = renderLightbox(baseProps);
+      expect(initial.hudHtml).toContain('aria-label="隐藏界面进入纯净看图"');
+      expect(initial.hudHtml).toContain('title="纯净看图 (H)"');
+      expect(initial.hudHtml).not.toContain('data-lightbox-immersive-restore="true"');
+      expect(initial.hudHtml).toMatch(
+        /data-lightbox-immersive-hint="true"[^>]*data-visible="false"/
+      );
+
+      // Click the toolbar button to enter pure immersive mode
+      const pureBtn = findFirstElement(
+        initial.hudTree,
+        (el) => el.props["aria-label"] === "隐藏界面进入纯净看图"
+      );
+      expect(pureBtn).toBeDefined();
+      (pureBtn!.props.onClick as (e: { detail: number }) => void)({ detail: 1 });
+
+      const hidden = renderLightbox(baseProps);
+      expect(hidden.hudHtml).toMatch(/data-lightbox-top-toolbar="true"[^>]*inert=""/);
+      expect(hidden.hudHtml).toMatch(
+        /data-lightbox-immersive-hint="true"[^>]*data-visible="true"/
+      );
+      expect(hidden.hudHtml).toContain("按 H 或 Esc 恢复界面");
+
+      const hintTag = hidden.hudHtml.match(
+        /<div[^>]*data-lightbox-immersive-hint="true"[^>]*>/
+      )?.[0];
+      expect(hintTag).toContain("bg-surface");
+      expect(hintTag).toContain("border-border");
+      expect(hintTag).not.toContain("backdrop-blur");
+      expect(hintTag).not.toContain("shadow-");
+
+      // Auto-fades after 2.2s
+      vi.advanceTimersByTime(2200);
+      const afterFade = renderLightbox(baseProps);
+      expect(afterFade.hudHtml).toMatch(
+        /data-lightbox-immersive-hint="true"[^>]*data-visible="false"/
+      );
+
+      // Desktop corner restore button recovers HUD on click
+      const restoreBtn = findFirstElement(
+        afterFade.hudTree,
+        (el) => el.props["data-lightbox-immersive-restore"] === "true"
+      );
+      expect(restoreBtn).toBeDefined();
+      expect(restoreBtn!.props.title).toBe("恢复界面 (H / Esc)");
+      (restoreBtn!.props.onClick as (e: { detail: number; stopPropagation: () => void }) => void)({
+        detail: 1,
+        stopPropagation: vi.fn(),
+      });
+
+      const restored = renderLightbox(baseProps);
+      expect(restored.hudHtml).not.toMatch(/data-lightbox-top-toolbar="true"[^>]*inert=""/);
+      expect(restored.hudHtml).not.toContain('data-lightbox-immersive-restore="true"');
+
+      // Mobile recovery hint wording
+      resetHarness();
+      const mobileEnv = createFakeBrowserEnv({ isDesktop: false });
+      renderLightbox(baseProps);
+      mobileEnv.dispatchKeydown("h");
+      const mobileHidden = renderLightbox(baseProps);
+      expect(mobileHidden.hudHtml).toContain("轻点画面恢复界面");
+      expect(mobileHidden.hudHtml).not.toContain('data-lightbox-immersive-restore="true"');
+      void desktopEnv;
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("shows desktop bottom-left transient tabular-nums zoom pill on zoom changes and auto-fades after 2s", () => {

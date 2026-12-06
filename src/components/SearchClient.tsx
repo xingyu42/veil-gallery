@@ -11,7 +11,9 @@ import {
 } from "react";
 import { Search, X } from "lucide-react";
 import MasonryGrid from "./MasonryGrid";
-import SearchHistoryDropdown from "./SearchHistoryDropdown";
+import SearchHistoryDropdown, {
+  useSearchHistoryListbox,
+} from "./SearchHistoryDropdown";
 import SelectDropdown, { type SelectOption } from "./SelectDropdown";
 import TagAutocompleteInput from "./TagAutocompleteInput";
 import { parseGalleryTitle } from "@/lib/gallery-title";
@@ -82,6 +84,22 @@ function buildSearchKey(
   sortVal: SearchSort
 ): string {
   return [qVal, categoryVal, tagsVal.join("\u0000"), sortVal].join("\u0001");
+}
+
+function parseSearchUrl(search: string): {
+  q: string;
+  category: string;
+  tags: string[];
+  sort: SearchSort;
+} {
+  const params = new URLSearchParams(search);
+  const nextQ = params.get("q")?.trim() ?? "";
+  const nextCategory = params.get("category")?.trim() ?? "";
+  const nextTags = dedupeTags(params.getAll("tag"));
+  const rawSort = params.get("sort")?.trim() as SearchSort | undefined;
+  const nextSort: SearchSort =
+    rawSort && VALID_SORTS.has(rawSort) ? rawSort : "relevance";
+  return { q: nextQ, category: nextCategory, tags: nextTags, sort: nextSort };
 }
 
 function buildSearchPageUrl(
@@ -157,6 +175,22 @@ export default function SearchClient({
     sort: initialSort,
   });
   const initialCountRef = useRef(initialData?.items.length ?? 0);
+  const pendingMountParamsRef = useRef<{
+    q: string;
+    category: string;
+    tags: string[];
+    sort: SearchSort;
+  } | null>(null);
+  const runSearchRef = useRef<
+    | ((
+        qVal: string,
+        categoryVal: string,
+        tagsVal: readonly string[],
+        sortVal: SearchSort,
+        options?: { updateHistory?: boolean }
+      ) => Promise<void>)
+    | null
+  >(null);
 
   const initialCacheKey = buildSearchFeedCacheKey({
     q: initialQuery,
@@ -174,6 +208,29 @@ export default function SearchClient({
   useFeedScrollSnapshot<SearchFeedSnapshot>({
     restoreKey: initialCacheKey,
     expectedUrl: initialExpectedUrl,
+    resolveRestoreTarget: () => {
+      if (
+        typeof window !== "undefined" &&
+        window.location.pathname === "/search"
+      ) {
+        const actual = parseSearchUrl(window.location.search);
+        pendingMountParamsRef.current = actual;
+        return {
+          restoreKey: buildSearchFeedCacheKey(actual),
+          expectedUrl: buildSearchPageUrl(
+            actual.q,
+            actual.category,
+            actual.tags,
+            actual.sort
+          ),
+        };
+      }
+      pendingMountParamsRef.current = null;
+      return {
+        restoreKey: initialCacheKey,
+        expectedUrl: initialExpectedUrl,
+      };
+    },
     getPersistKey: () => buildSearchFeedCacheKey(committedParamsRef.current),
     getSnapshotState: () =>
       items.length > 0
@@ -195,6 +252,28 @@ export default function SearchClient({
       ) {
         return false;
       }
+      const actual = pendingMountParamsRef.current;
+      if (actual) {
+        const actualKey = buildSearchKey(
+          actual.q,
+          actual.category,
+          actual.tags,
+          actual.sort
+        );
+        if (actualKey !== lastFetchedKeyRef.current) {
+          setQuery(actual.q);
+          setCategory(actual.category);
+          setTags(actual.tags);
+          setSort(actual.sort);
+          lastFetchedKeyRef.current = actualKey;
+          committedParamsRef.current = {
+            q: actual.q,
+            category: actual.category,
+            tags: [...actual.tags],
+            sort: actual.sort,
+          };
+        }
+      }
       setItems(snapshotState.items);
       setOffset(snapshotState.offset);
       setHasMore(Boolean(snapshotState.hasMore));
@@ -205,6 +284,29 @@ export default function SearchClient({
       setError(null);
       setLoadMoreError(null);
       return true;
+    },
+    onRestoreMiss: () => {
+      const actual = pendingMountParamsRef.current;
+      if (!actual) return;
+      const actualKey = buildSearchKey(
+        actual.q,
+        actual.category,
+        actual.tags,
+        actual.sort
+      );
+      if (actualKey === lastFetchedKeyRef.current) return;
+      if (debounceRef.current) clearTimeout(debounceRef.current);
+      setQuery(actual.q);
+      setCategory(actual.category);
+      setTags(actual.tags);
+      setSort(actual.sort);
+      void runSearchRef.current?.(
+        actual.q,
+        actual.category,
+        actual.tags,
+        actual.sort,
+        { updateHistory: false }
+      );
     },
   });
 
@@ -370,6 +472,8 @@ export default function SearchClient({
     },
     [buildApiUrl, syncBrowserUrl]
   );
+
+  runSearchRef.current = runSearch;
 
   const loadMore = useCallback(
     async (forceRetry = false) => {
@@ -563,13 +667,9 @@ export default function SearchClient({
     };
 
     const onPopState = () => {
-      const params = new URLSearchParams(window.location.search);
-      const nextQ = params.get("q")?.trim() ?? "";
-      const nextCategory = params.get("category")?.trim() ?? "";
-      const nextTags = dedupeTags(params.getAll("tag"));
-      const rawSort = params.get("sort")?.trim() as SearchSort | undefined;
-      const nextSort: SearchSort =
-        rawSort && VALID_SORTS.has(rawSort) ? rawSort : "relevance";
+      if (window.location.pathname !== "/search") return;
+      const { q: nextQ, category: nextCategory, tags: nextTags, sort: nextSort } =
+        parseSearchUrl(window.location.search);
       if (debounceRef.current) clearTimeout(debounceRef.current);
       setQuery(nextQ);
       setCategory(nextCategory);
@@ -776,6 +876,20 @@ export default function SearchClient({
     return "暂无可展示的图集";
   })();
 
+  const historyOpen = searchFocused && !query.trim() && history.length > 0;
+  const historyListbox = useSearchHistoryListbox({
+    open: historyOpen,
+    items: history,
+    onSelect: handleSelectHistory,
+    onRemove: removeTerm,
+    onClose: () => setSearchFocused(false),
+    onOpen: () => {
+      if (!query.trim() && history.length > 0) {
+        setSearchFocused(true);
+      }
+    },
+  });
+
   return (
     <div>
       <form
@@ -784,12 +898,15 @@ export default function SearchClient({
         className="mb-4 flex flex-col gap-2.5 sm:flex-row sm:items-center"
       >
         <SearchHistoryDropdown
-          open={searchFocused && !query.trim() && history.length > 0}
+          open={historyOpen}
           onOpenChange={(nextOpen) => {
             if (!nextOpen) setSearchFocused(false);
           }}
           anchorClassName="relative flex flex-1 items-center"
           items={history}
+          listboxId={historyListbox.listboxId}
+          activeIndex={historyListbox.activeIndex}
+          onActiveIndexChange={historyListbox.setActiveIndex}
           onSelect={handleSelectHistory}
           onRemove={removeTerm}
           onClearAll={clearAll}
@@ -801,15 +918,12 @@ export default function SearchClient({
           />
           <input
             type="search"
+            {...historyListbox.inputAriaProps}
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             onFocus={() => setSearchFocused(true)}
             onBlur={() => setSearchFocused(false)}
-            onKeyDown={(e) => {
-              if (e.key === "Escape") {
-                setSearchFocused(false);
-              }
-            }}
+            onKeyDown={historyListbox.handleKeyDown}
             placeholder="搜索模特、厂牌、期号或 id:编号..."
             aria-label="搜索图集关键词"
             className="h-10 w-full rounded-full bg-surface pl-10 pr-24 text-sm text-foreground placeholder:text-subtle transition-colors duration-150 ease-[var(--ease-out)] hover:bg-surface-hover focus:bg-surface-hover"
@@ -962,77 +1076,53 @@ export default function SearchClient({
         </div>
       )}
 
-      {!error && query.trim() && matchedTags.length > 0 && (
-        <section
-          aria-label="相关标签"
-          className="mb-4 flex items-center gap-2"
-        >
-          <span className="shrink-0 text-xs text-subtle">相关标签</span>
-          <div className="flex min-w-0 flex-1 items-center gap-1.5 overflow-x-auto py-0.5 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
-            {matchedTags.slice(0, 12).map((tag) => {
-              const active = selectedTagKeys.has(normalizeTagKey(tag.name));
-              return (
-                <button
-                  key={tag.id}
-                  type="button"
-                  onClick={() => handleToggleTag(tag.name)}
-                  aria-pressed={active}
-                  className={`inline-flex shrink-0 items-center gap-1.5 rounded-full px-2.5 py-1 text-xs transition-colors duration-150 ease-[var(--ease-out)] active:scale-95 ${
-                    active
-                      ? "bg-accent font-medium text-accent-foreground"
-                      : "bg-surface text-muted hover:bg-surface-hover hover:text-foreground"
-                  }`}
-                >
-                  <span>#{tag.name}</span>
-                  <span
-                    className={`tabular-nums text-[11px] ${
-                      active ? "text-accent-foreground/70" : "text-subtle"
+      {!error && (() => {
+        const tagStrip = query.trim()
+          ? matchedTags.length > 0
+            ? { label: "相关标签", items: matchedTags }
+            : null
+          : popularTags.length > 0
+            ? { label: "热门标签", items: popularTags }
+            : null;
+        if (!tagStrip) return null;
+        return (
+          <section
+            aria-label={tagStrip.label}
+            className="mb-4 flex items-center gap-2"
+          >
+            <span className="shrink-0 text-xs text-subtle">
+              {tagStrip.label}
+            </span>
+            <div className="flex min-w-0 flex-1 items-center gap-1.5 overflow-x-auto py-0.5 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+              {tagStrip.items.slice(0, 12).map((tag) => {
+                const active = selectedTagKeys.has(normalizeTagKey(tag.name));
+                return (
+                  <button
+                    key={tag.id}
+                    type="button"
+                    onClick={() => handleToggleTag(tag.name)}
+                    aria-pressed={active}
+                    className={`inline-flex shrink-0 items-center gap-1.5 rounded-full px-2.5 py-1 text-xs transition-colors duration-150 ease-[var(--ease-out)] active:scale-95 ${
+                      active
+                        ? "bg-accent font-medium text-accent-foreground"
+                        : "bg-surface text-muted hover:bg-surface-hover hover:text-foreground"
                     }`}
                   >
-                    {tag.gallery_count}
-                  </span>
-                </button>
-              );
-            })}
-          </div>
-        </section>
-      )}
-
-      {!error && !query.trim() && popularTags.length > 0 && (
-        <section
-          aria-label="热门标签"
-          className="mb-4 flex items-center gap-2"
-        >
-          <span className="shrink-0 text-xs text-subtle">热门标签</span>
-          <div className="flex min-w-0 flex-1 items-center gap-1.5 overflow-x-auto py-0.5 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
-            {popularTags.slice(0, 12).map((tag) => {
-              const active = selectedTagKeys.has(normalizeTagKey(tag.name));
-              return (
-                <button
-                  key={tag.id}
-                  type="button"
-                  onClick={() => handleToggleTag(tag.name)}
-                  aria-pressed={active}
-                  className={`inline-flex shrink-0 items-center gap-1.5 rounded-full px-2.5 py-1 text-xs transition-colors duration-150 ease-[var(--ease-out)] active:scale-95 ${
-                    active
-                      ? "bg-accent font-medium text-accent-foreground"
-                      : "bg-surface text-muted hover:bg-surface-hover hover:text-foreground"
-                  }`}
-                >
-                  <span>#{tag.name}</span>
-                  <span
-                    className={`tabular-nums text-[11px] ${
-                      active ? "text-accent-foreground/70" : "text-subtle"
-                    }`}
-                  >
-                    {tag.gallery_count}
-                  </span>
-                </button>
-              );
-            })}
-          </div>
-        </section>
-      )}
+                    <span>#{tag.name}</span>
+                    <span
+                      className={`tabular-nums text-[11px] ${
+                        active ? "text-accent-foreground/70" : "text-subtle"
+                      }`}
+                    >
+                      {tag.gallery_count}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          </section>
+        );
+      })()}
 
       {!error && exactGallery && query.trim() && (() => {
         const parsed = parseGalleryTitle(

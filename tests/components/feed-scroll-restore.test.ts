@@ -49,6 +49,7 @@ const harness = vi.hoisted(() => ({
   memoCursor: 0,
   passiveEffects: [] as EffectSlot[],
   passiveCursor: 0,
+  idCursor: 0,
   needsRerender: false,
   push: vi.fn(),
 }));
@@ -71,6 +72,10 @@ vi.mock("react", async (importOriginal) => {
 
   return {
     ...original,
+    useId() {
+      if (!harness.enabled) return original.useId();
+      return `feed-restore-${harness.idCursor++}`;
+    },
     useRef<T>(initial: T) {
       if (!harness.enabled) return original.useRef(initial);
       const idx = harness.refCursor++;
@@ -206,6 +211,7 @@ function resetHarness() {
   harness.memoCursor = 0;
   harness.passiveEffects = [];
   harness.passiveCursor = 0;
+  harness.idCursor = 0;
   harness.needsRerender = false;
 }
 

@@ -61,6 +61,12 @@ vi.mock("react", async (importOriginal) => {
 
   return {
     ...original,
+    useId() {
+      if (!harness.enabled) {
+        return original.useId();
+      }
+      return "header-test-id";
+    },
     useContext<T>(ctx: Parameters<typeof original.useContext>[0]): T {
       if (!harness.enabled) {
         return original.useContext(ctx) as T;

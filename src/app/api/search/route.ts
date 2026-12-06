@@ -4,15 +4,19 @@ import { sanitizeDbErrorMessage } from "@/lib/db-error";
 import { withSearchCache } from "@/lib/search-cache";
 import { getSearchCategories } from "@/lib/search-categories";
 import {
-  loadCachedExactGalleryByQuery,
-  loadCachedGallerySearch,
+  loadCachedExactGalleryByQueryMeta,
+  loadCachedGallerySearchMeta,
   resolveExactGalleryWithVisibility,
   SEARCH_UNAVAILABLE,
   SEARCH_UNAVAILABLE_MESSAGE,
   type SearchSort,
 } from "@/lib/search-galleries";
 import { dedupeTags } from "@/lib/search-normalize";
-import { validatePagingParams } from "@/lib/search-sql";
+import {
+  MAX_SEARCH_QUERY_LENGTH,
+  MAX_SEARCH_TAGS,
+  validatePagingParams,
+} from "@/lib/search-sql";
 import { searchMatchedTags } from "@/lib/search-tags";
 
 export const dynamic = "force-dynamic";
@@ -34,6 +38,13 @@ export async function GET(req: NextRequest) {
   const category = searchParams.get("category")?.trim() || undefined;
   const tags = dedupeTags(searchParams.getAll("tag"));
   const includeCategories = searchParams.get("include_categories") === "1";
+
+  if (q.trim().length > MAX_SEARCH_QUERY_LENGTH) {
+    return badRequest("Query exceeds maximum allowed length");
+  }
+  if (tags.length > MAX_SEARCH_TAGS) {
+    return badRequest("Too many tag filters");
+  }
 
   const rawSort = searchParams.get("sort")?.trim();
   let sort: SearchSort = "relevance";
@@ -66,35 +77,48 @@ export async function GET(req: NextRequest) {
         : includeMetaParam === "1"
           ? true
           : offset === 0;
-    const [data, matchedTags, categories, exactGallery] = await Promise.all([
-      loadCachedGallerySearch(db, "search-api", {
-        q,
-        category,
-        tags,
-        sort,
-        limit,
-        offset,
-        includeMatchedCategories: includeMeta,
-        cacheExtra: [includeMeta ? "1" : "0"],
-      }),
-      includeMeta && trimmedQ
-        ? withSearchCache(["matched-tags", trimmedQ], 300, () =>
-            searchMatchedTags(db, trimmedQ, 12)
-          )
-        : Promise.resolve([]),
-      includeCategories
-        ? withSearchCache(["search-categories"], 300, () =>
-            getSearchCategories(db)
-          )
-        : Promise.resolve(null),
-      offset === 0 && includeMeta
-        ? loadCachedExactGalleryByQuery(db, trimmedQ)
-        : Promise.resolve(null),
-    ]);
+    const [searchResult, matchedTags, categories, exactGalleryResult] =
+      await Promise.all([
+        loadCachedGallerySearchMeta(db, "search-api", {
+          q,
+          category,
+          tags,
+          sort,
+          limit,
+          offset,
+          includeMatchedCategories: includeMeta,
+          cacheExtra: [includeMeta ? "1" : "0"],
+        }),
+        includeMeta && trimmedQ
+          ? withSearchCache(["matched-tags", trimmedQ], 300, () =>
+              searchMatchedTags(db, trimmedQ, 12)
+            )
+          : Promise.resolve([]),
+        includeCategories
+          ? withSearchCache(["search-categories"], 300, () =>
+              getSearchCategories(db)
+            )
+          : Promise.resolve(null),
+        offset === 0 && includeMeta
+          ? loadCachedExactGalleryByQueryMeta(db, trimmedQ)
+          : Promise.resolve({ data: null, fromCache: false }),
+      ]);
+    const data = searchResult.data;
     const visible = await resolveExactGalleryWithVisibility(
       data.items,
-      exactGallery
+      exactGalleryResult.data,
+      {
+        db,
+        verifyItems: searchResult.fromCache,
+        verifyExactGallery: exactGalleryResult.fromCache,
+      }
     );
+    if (!visible.ok) {
+      return NextResponse.json(
+        { error: SEARCH_UNAVAILABLE, message: SEARCH_UNAVAILABLE_MESSAGE },
+        { status: 503, headers: { "Cache-Control": "no-store" } }
+      );
+    }
     return NextResponse.json(
       {
         ...data,
@@ -105,7 +129,7 @@ export async function GET(req: NextRequest) {
       },
       {
         headers: {
-          "Cache-Control": "public, s-maxage=300, stale-while-revalidate=1800",
+          "Cache-Control": "private, no-store",
         },
       }
     );

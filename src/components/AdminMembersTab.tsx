@@ -23,16 +23,16 @@ import {
   type AdminUsersResponse,
 } from "@/lib/account-types";
 import {
+  formatBatchFailureDetails,
   formatUtc8DateTime,
   requestAdminJson,
-  runAdminBatch,
 } from "@/lib/admin-client";
 import {
   preventShiftTextSelection,
   useShiftRangeSelection,
 } from "@/lib/use-shift-range-selection";
 import AdminBatchActionBar, {
-  emitAdminBatchToast,
+  useAdminBatchRunner,
 } from "./AdminBatchActionBar";
 import AdminStatusPill from "./AdminStatusPill";
 import AdminStickyTableWrap from "./AdminStickyTableWrap";
@@ -52,11 +52,9 @@ export interface AdminMembersTabProps {
   refreshSignal?: number;
   initialFilter?: AdminUserFilter;
   onFilterChange?: (filter: AdminUserFilter) => void;
+  onBatchBusyChange?: (busy: boolean) => void;
 }
 
-/**
- * Partition selected members for batch force-logout while strictly excluding the active admin self account.
- */
 export function partitionBatchForceLogoutTargets(
   members: readonly AdminUserSummary[],
   selectedIds: ReadonlySet<number>,
@@ -80,9 +78,6 @@ export function partitionBatchForceLogoutTargets(
   return { eligible, skippedSelf };
 }
 
-/**
- * Partition selected members for batch ban while strictly protecting self and all admin accounts.
- */
 export function partitionBatchBanTargets(
   members: readonly AdminUserSummary[],
   selectedIds: ReadonlySet<number>,
@@ -948,6 +943,7 @@ export default function AdminMembersTab({
   refreshSignal = 0,
   initialFilter,
   onFilterChange,
+  onBatchBusyChange,
 }: AdminMembersTabProps) {
   const { user: authUser } = useAuth();
   const selfId = currentAdminId ?? authUser?.id ?? null;
@@ -963,6 +959,7 @@ export default function AdminMembersTab({
   const [appliedQuery, setAppliedQuery] = useState("");
   const [filter, setFilter] = useState<AdminUserFilter>(initialFilter ?? "all");
   const [offset, setOffset] = useState(0);
+  const [usersReloadNonce, setUsersReloadNonce] = useState(0);
 
   const [usersData, setUsersData] = useState<AdminUsersResponse | null>(null);
   const [usersLoading, setUsersLoading] = useState(false);
@@ -984,10 +981,9 @@ export default function AdminMembersTab({
   const [batchLogoutError, setBatchLogoutError] = useState<string | null>(null);
   const [batchBanOpen, setBatchBanOpen] = useState(false);
   const [batchBanError, setBatchBanError] = useState<string | null>(null);
-  const [batchBusy, setBatchBusy] = useState(false);
-  const [batchProgressText, setBatchProgressText] = useState<string | null>(
-    null
-  );
+  const { batchBusy, batchProgressText, executeBatch } = useAdminBatchRunner({
+    onBusyChange: onBatchBusyChange,
+  });
 
   const usersAbortRef = useRef<AbortController | null>(null);
   const regAbortRef = useRef<AbortController | null>(null);
@@ -1045,13 +1041,10 @@ export default function AdminMembersTab({
   );
 
   useEffect(() => {
-    if (initialFilter === undefined) return;
-    setFilter((prev) => {
-      if (prev === initialFilter) return prev;
-      setOffset(0);
-      return initialFilter;
-    });
-  }, [initialFilter]);
+    if (initialFilter === undefined || initialFilter === filter) return;
+    setFilter(initialFilter);
+    setOffset(0);
+  }, [filter, initialFilter]);
 
   useEffect(() => {
     void loadRegistrationSetting();
@@ -1059,7 +1052,7 @@ export default function AdminMembersTab({
 
   useEffect(() => {
     void loadUsers(appliedQuery, filter, offset);
-  }, [appliedQuery, filter, loadUsers, offset, refreshSignal]);
+  }, [appliedQuery, filter, loadUsers, offset, refreshSignal, usersReloadNonce]);
 
   useEffect(() => {
     return () => {
@@ -1185,7 +1178,7 @@ export default function AdminMembersTab({
           ? `已停用 ${targetName} 并撤销 ${revokedCount} 条公开点赞`
           : `已停用 ${targetName}`
       );
-      await loadUsers(appliedQuery, filter, offset);
+      setUsersReloadNonce((n) => n + 1);
     } finally {
       setBanSubmitting(false);
     }
@@ -1205,7 +1198,7 @@ export default function AdminMembersTab({
         return;
       }
       toast.success(`已解封 ${member.username}`);
-      await loadUsers(appliedQuery, filter, offset);
+      setUsersReloadNonce((n) => n + 1);
     } finally {
       setPendingUserId(null);
     }
@@ -1229,11 +1222,11 @@ export default function AdminMembersTab({
       const targetName = deleteTarget.username;
       setDeleteTarget(null);
       toast.success(`已永久删除成员 ${targetName}`);
-      const nextOffset =
-        usersData && usersData.items.length <= 1 && offset > 0
-          ? Math.max(0, offset - MEMBERS_PAGE_SIZE)
-          : offset;
-      await loadUsers(appliedQuery, filter, nextOffset);
+      if (usersData && usersData.items.length <= 1 && offset > 0) {
+        setOffset(Math.max(0, offset - MEMBERS_PAGE_SIZE));
+      } else {
+        setUsersReloadNonce((n) => n + 1);
+      }
     } finally {
       setDeleteSubmitting(false);
     }
@@ -1277,103 +1270,86 @@ export default function AdminMembersTab({
   );
 
   const handleConfirmBatchForceLogout = async () => {
-    const targets = logoutPartition.eligible;
-    if (batchBusy || targets.length === 0) return;
-    setBatchBusy(true);
     setBatchLogoutError(null);
-    setBatchProgressText(`处理中 0 / ${targets.length}`);
-
-    try {
-      const result = await runAdminBatch(
-        targets,
-        async (member) => {
-          if (selfId !== null && member.id === selfId) {
-            return { ok: true, skipped: true };
-          }
-          const res = await requestAdminJson<{ ok?: boolean }>(
-            `/api/admin/users/${member.id}/logout`,
-            { method: "POST" }
-          );
-          if (!res.ok) return { ok: false, error: res.error };
-          return { ok: true };
-        },
-        {
-          onProgress: (done, total) => {
-            setBatchProgressText(`处理中 ${done} / ${total}`);
-          },
+    await executeBatch({
+      items: logoutPartition.eligible,
+      actionLabel: "强制下线",
+      skippedBeforeRun: logoutPartition.skippedSelf,
+      worker: async (member) => {
+        if (selfId !== null && member.id === selfId) {
+          return { ok: true, skipped: true };
         }
-      );
-
-      setBatchLogoutOpen(false);
-      memberSelection.clear();
-      emitAdminBatchToast("强制下线", {
-        succeeded: result.succeeded,
-        failed: result.failed,
-        skipped: result.skipped + logoutPartition.skippedSelf,
-      });
-      await loadUsers(appliedQuery, filter, offset);
-    } finally {
-      setBatchBusy(false);
-      setBatchProgressText(null);
-    }
+        const res = await requestAdminJson<{ ok?: boolean }>(
+          `/api/admin/users/${member.id}/logout`,
+          { method: "POST" }
+        );
+        return res.ok ? { ok: true } : { ok: false, error: res.error };
+      },
+      onComplete: (result) => {
+        if (result.failed > 0) {
+          setBatchLogoutError(
+            formatBatchFailureDetails(
+              result.errors,
+              (member) => member.username
+            )
+          );
+          memberSelection.selectOnly(result.errors.map((e) => e.item.id));
+        } else {
+          setBatchLogoutOpen(false);
+          memberSelection.clear();
+        }
+        setUsersReloadNonce((n) => n + 1);
+      },
+    });
   };
 
   const handleConfirmBatchBan = async (payload: {
     reason: string;
     rollbackLikes: boolean;
   }) => {
-    const targets = banPartition.eligible;
-    if (batchBusy || targets.length === 0) return;
-    setBatchBusy(true);
     setBatchBanError(null);
-    setBatchProgressText(`处理中 0 / ${targets.length}`);
-
-    const skippedBeforeRun =
-      banPartition.skippedProtected + banPartition.skippedAlreadyDisabled;
-    try {
-      const result = await runAdminBatch(
-        targets,
-        async (member) => {
-          if (
-            (selfId !== null && member.id === selfId) ||
-            member.role === "admin" ||
-            member.disabledAt !== null
-          ) {
-            return { ok: true, skipped: true };
-          }
-          const res = await requestAdminJson<{
-            ok?: boolean;
-            revokedLikesCount?: number;
-          }>(`/api/admin/users/${member.id}/ban`, {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({
-              reason: payload.reason || undefined,
-              rollbackLikes: payload.rollbackLikes,
-            }),
-          });
-          if (!res.ok) return { ok: false, error: res.error };
-          return { ok: true };
-        },
-        {
-          onProgress: (done, total) => {
-            setBatchProgressText(`处理中 ${done} / ${total}`);
-          },
+    await executeBatch({
+      items: banPartition.eligible,
+      actionLabel: "停用成员",
+      skippedBeforeRun:
+        banPartition.skippedProtected + banPartition.skippedAlreadyDisabled,
+      worker: async (member) => {
+        if (
+          (selfId !== null && member.id === selfId) ||
+          member.role === "admin" ||
+          member.disabledAt !== null
+        ) {
+          return { ok: true, skipped: true };
         }
-      );
-
-      setBatchBanOpen(false);
-      memberSelection.clear();
-      emitAdminBatchToast("停用成员", {
-        succeeded: result.succeeded,
-        failed: result.failed,
-        skipped: result.skipped + skippedBeforeRun,
-      });
-      await loadUsers(appliedQuery, filter, offset);
-    } finally {
-      setBatchBusy(false);
-      setBatchProgressText(null);
-    }
+        const res = await requestAdminJson<{
+          ok?: boolean;
+          revokedLikesCount?: number;
+        }>(`/api/admin/users/${member.id}/ban`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            reason: payload.reason || undefined,
+            rollbackLikes: payload.rollbackLikes,
+          }),
+        });
+        return res.ok ? { ok: true } : { ok: false, error: res.error };
+      },
+      onComplete: (result) => {
+        if (result.failed > 0) {
+          setBatchBanError(
+            formatBatchFailureDetails(
+              result.errors,
+              (member) => member.username
+            )
+          );
+          memberSelection.selectOnly(result.errors.map((e) => e.item.id));
+        } else {
+          setBatchBanOpen(false);
+          memberSelection.clear();
+        }
+        setUsersReloadNonce((n) => n + 1);
+      },
+    });
   };
 
   return (
@@ -1439,9 +1415,10 @@ export default function AdminMembersTab({
                   <button
                     key={key}
                     type="button"
+                    disabled={batchBusy}
                     aria-pressed={active}
                     onClick={() => handleFilterChange(key)}
-                    className={`inline-flex h-full items-center rounded-[4px] px-2.5 text-xs font-medium transition-colors duration-150 ease-[var(--ease-out)] ${
+                    className={`inline-flex h-full items-center rounded-[4px] px-2.5 text-xs font-medium transition-colors duration-150 ease-[var(--ease-out)] disabled:cursor-not-allowed disabled:opacity-45 ${
                       active
                         ? "bg-foreground text-background"
                         : "text-muted hover:text-foreground"
@@ -1466,17 +1443,18 @@ export default function AdminMembersTab({
                 <input
                   id={searchInputId}
                   type="search"
+                  disabled={batchBusy}
                   aria-label="搜索成员"
                   value={searchInput}
                   onChange={(e) => setSearchInput(e.target.value)}
                   placeholder="搜索用户名或邮箱…"
-                  className="h-8 w-full rounded-md border border-border bg-background pl-8 pr-2.5 text-xs text-foreground placeholder:text-subtle transition-colors duration-150 ease-[var(--ease-out)] hover:border-foreground/20 focus:border-foreground/30"
+                  className="h-8 w-full rounded-md border border-border bg-background pl-8 pr-2.5 text-xs text-foreground placeholder:text-subtle transition-colors duration-150 ease-[var(--ease-out)] hover:border-foreground/20 focus:border-foreground/30 disabled:cursor-not-allowed disabled:opacity-50"
                 />
               </div>
 
               <button
                 type="submit"
-                disabled={usersLoading}
+                disabled={usersLoading || batchBusy}
                 className="inline-flex h-8 shrink-0 items-center justify-center rounded-md border border-border bg-surface px-3 text-xs font-medium text-foreground transition-colors duration-150 ease-[var(--ease-out)] hover:bg-surface-hover disabled:opacity-50"
               >
                 搜索
@@ -1484,8 +1462,9 @@ export default function AdminMembersTab({
               {(searchInput || appliedQuery) && (
                 <button
                   type="button"
+                  disabled={batchBusy}
                   onClick={handleClearSearch}
-                  className="inline-flex h-8 shrink-0 items-center justify-center rounded-md border border-border bg-background px-2.5 text-xs font-medium text-muted transition-colors duration-150 ease-[var(--ease-out)] hover:bg-surface-hover hover:text-foreground"
+                  className="inline-flex h-8 shrink-0 items-center justify-center rounded-md border border-border bg-background px-2.5 text-xs font-medium text-muted transition-colors duration-150 ease-[var(--ease-out)] hover:bg-surface-hover hover:text-foreground disabled:opacity-45"
                 >
                   重置
                 </button>
@@ -1503,7 +1482,7 @@ export default function AdminMembersTab({
             <div className="inline-flex h-8 divide-x divide-border overflow-hidden rounded-md border border-border bg-background">
               <button
                 type="button"
-                disabled={!usersData || usersLoading || offset <= 0}
+                disabled={!usersData || usersLoading || batchBusy || offset <= 0}
                 onClick={() =>
                   setOffset(Math.max(0, offset - MEMBERS_PAGE_SIZE))
                 }
@@ -1513,7 +1492,7 @@ export default function AdminMembersTab({
               </button>
               <button
                 type="button"
-                disabled={!usersData || usersLoading || !usersData.has_next}
+                disabled={!usersData || usersLoading || batchBusy || !usersData.has_next}
                 onClick={() => {
                   if (usersData) {
                     setOffset(usersData.next_offset);
@@ -1589,7 +1568,7 @@ export default function AdminMembersTab({
           }}
           className="inline-flex h-7 items-center justify-center rounded-md border border-status-danger/30 bg-status-danger/15 px-2.5 text-xs font-medium text-status-danger transition-colors duration-150 ease-[var(--ease-out)] hover:bg-status-danger/25 disabled:opacity-40"
         >
-          批量封禁
+          批量停用
         </button>
       </AdminBatchActionBar>
 

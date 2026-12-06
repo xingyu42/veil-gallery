@@ -89,9 +89,7 @@ export default function RelatedGalleries({
         setItems(nextItems);
         setSameModelCount(rawSameCount);
         setFetchedModel(rawModel);
-      } catch {
-        // Silently collapse on network failure or abort without disturbing reading
-      }
+      } catch {}
     };
 
     const observer = new IntersectionObserver(

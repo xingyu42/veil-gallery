@@ -120,9 +120,7 @@ describe("GET /api/popular-galleries", () => {
       makeRequest("window=day&period=2026-12-05&limit=12&offset=0")
     );
     expect(dayRes.status).toBe(200);
-    expect(dayRes.headers.get("Cache-Control")).toBe(
-      "public, s-maxage=60, stale-while-revalidate=300"
-    );
+    expect(dayRes.headers.get("Cache-Control")).toBe("private, no-store");
     const dayBody = await dayRes.json();
     expect(dayBody.period).toBe("2026-12-05");
     expect(dayBody.items.map((g: { id: number }) => g.id)).toEqual([101, 103]);
@@ -182,14 +180,14 @@ describe("GET /api/popular-galleries", () => {
       "window=all&period=2026-12-06",
       "window=day&period=2026-02-30",
       "window=day&period=2026-12-07",
-      "window=day&period=2026-12-04",
+      "window=day&period=2026-11-05",
       "window=week&period=2025-W53",
       "window=week&period=2026-W50",
-      "window=week&period=2026-W47",
+      "window=week&period=2026-W36",
       "window=week&period=2026-12-05",
       "window=month&period=2026-13",
       "window=month&period=2027-01",
-      "window=month&period=2026-10",
+      "window=month&period=2025-12",
     ];
 
     for (const qs of invalidQueries) {

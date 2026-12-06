@@ -1,8 +1,19 @@
 "use client";
 
-import type { ReactNode } from "react";
+import {
+  type ReactNode,
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+} from "react";
 import { toast } from "sonner";
-import { formatBatchSummary } from "@/lib/admin-client";
+import {
+  type AdminBatchItemOutcome,
+  type AdminBatchResult,
+  formatBatchSummary,
+  runAdminBatch,
+} from "@/lib/admin-client";
 
 export function emitAdminBatchToast(
   actionLabel: string,
@@ -16,6 +27,96 @@ export function emitAdminBatchToast(
   } else {
     toast.error(summary.message);
   }
+}
+
+export function useAdminBatchRunner(options?: {
+  onBusyChange?: (busy: boolean) => void;
+}) {
+  const [batchBusy, setBatchBusy] = useState(false);
+  const [batchProgressText, setBatchProgressText] = useState<string | null>(
+    null
+  );
+  const busyRef = useRef(false);
+  const abortRef = useRef<AbortController | null>(null);
+  const mountedRef = useRef(true);
+  const onBusyChangeRef = useRef(options?.onBusyChange);
+  onBusyChangeRef.current = options?.onBusyChange;
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      abortRef.current?.abort();
+      abortRef.current = null;
+      if (busyRef.current) {
+        busyRef.current = false;
+        onBusyChangeRef.current?.(false);
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!batchBusy || typeof window === "undefined") return;
+    const handleBeforeUnload = (event: BeforeUnloadEvent) => {
+      event.preventDefault();
+      event.returnValue = "";
+    };
+    window.addEventListener("beforeunload", handleBeforeUnload);
+    return () => {
+      window.removeEventListener("beforeunload", handleBeforeUnload);
+    };
+  }, [batchBusy]);
+
+  const executeBatch = useCallback(
+    async <TItem,>(params: {
+      items: readonly TItem[];
+      actionLabel: string;
+      skippedBeforeRun?: number;
+      worker: (item: TItem) => Promise<AdminBatchItemOutcome>;
+      onComplete?: (result: AdminBatchResult<TItem>) => void | Promise<void>;
+    }): Promise<AdminBatchResult<TItem> | null> => {
+      if (busyRef.current || params.items.length === 0) return null;
+      const controller = new AbortController();
+      abortRef.current = controller;
+      busyRef.current = true;
+      setBatchBusy(true);
+      onBusyChangeRef.current?.(true);
+      setBatchProgressText(`处理中 0 / ${params.items.length}`);
+
+      try {
+        const result = await runAdminBatch(params.items, params.worker, {
+          signal: controller.signal,
+          onProgress: (done, total) => {
+            if (mountedRef.current) {
+              setBatchProgressText(`处理中 ${done} / ${total}`);
+            }
+          },
+        });
+        if (!controller.signal.aborted && mountedRef.current) {
+          emitAdminBatchToast(params.actionLabel, {
+            succeeded: result.succeeded,
+            failed: result.failed,
+            skipped: result.skipped + (params.skippedBeforeRun ?? 0),
+          });
+          await params.onComplete?.(result);
+        }
+        return result;
+      } finally {
+        if (abortRef.current === controller) {
+          abortRef.current = null;
+        }
+        busyRef.current = false;
+        onBusyChangeRef.current?.(false);
+        if (mountedRef.current) {
+          setBatchBusy(false);
+          setBatchProgressText(null);
+        }
+      }
+    },
+    []
+  );
+
+  return { batchBusy, batchProgressText, executeBatch };
 }
 
 export interface AdminBatchActionBarProps {
@@ -57,7 +158,11 @@ export default function AdminBatchActionBar({
           </span>
 
           {progressText ? (
-            <span className="whitespace-nowrap font-mono text-[11px] tabular-nums text-muted">
+            <span
+              role="status"
+              aria-live="polite"
+              className="whitespace-nowrap font-mono text-[11px] tabular-nums text-muted"
+            >
               {progressText}
             </span>
           ) : (

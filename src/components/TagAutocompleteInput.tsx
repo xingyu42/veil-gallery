@@ -15,6 +15,7 @@ import type { TagItem } from "@/lib/types";
 
 const DEBOUNCE_MS = 300;
 const MAX_SUGGESTIONS = 10;
+const ARROW_REPEAT_INTERVAL_MS = 65;
 
 interface TagAutocompleteInputProps {
   selectedTags: readonly string[];
@@ -26,6 +27,21 @@ interface TagAutocompleteInputProps {
 
 function normalizeTagKey(tag: string): string {
   return tag.trim().normalize("NFKC").toLowerCase();
+}
+
+function computeNextOptionIndex(
+  prev: number,
+  count: number,
+  isDown: boolean,
+  wrap: boolean
+): number {
+  if (wrap) {
+    return isDown ? (prev + 1) % count : (prev - 1 + count) % count;
+  }
+  if (isDown) {
+    return prev < 0 ? 0 : Math.min(prev + 1, count - 1);
+  }
+  return prev < 0 ? count - 1 : Math.max(prev - 1, 0);
 }
 
 export default function TagAutocompleteInput({
@@ -48,6 +64,7 @@ export default function TagAutocompleteInput({
   const requestSeqRef = useRef(0);
   const focusedRef = useRef(false);
   const composingRef = useRef(false);
+  const lastArrowStepAtRef = useRef(0);
 
   const selectedKeySet = useMemo(
     () => new Set(selectedTags.map(normalizeTagKey)),
@@ -85,6 +102,7 @@ export default function TagAutocompleteInput({
 
   const closeMenu = useCallback(() => {
     requestSeqRef.current += 1;
+    lastArrowStepAtRef.current = 0;
     cancelPendingFetch();
     setLoading(false);
     setOpen(false);
@@ -179,33 +197,27 @@ export default function TagAutocompleteInput({
       return;
     }
 
-    if (event.key === "ArrowDown") {
-      if (visibleOptions.length > 0) {
-        event.preventDefault();
-        focusedRef.current = true;
-        if (!open) {
-          setOpen(true);
-          setActiveIndex(0);
-        } else {
-          setActiveIndex((prev) => (prev + 1) % visibleOptions.length);
-        }
+    if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+      if (visibleOptions.length === 0) return;
+      event.preventDefault();
+      focusedRef.current = true;
+      const isDown = event.key === "ArrowDown";
+      const now = Date.now();
+      if (
+        event.repeat &&
+        now - lastArrowStepAtRef.current < ARROW_REPEAT_INTERVAL_MS
+      ) {
+        return;
       }
-      return;
-    }
-
-    if (event.key === "ArrowUp") {
-      if (visibleOptions.length > 0) {
-        event.preventDefault();
-        focusedRef.current = true;
-        if (!open) {
-          setOpen(true);
-          setActiveIndex(visibleOptions.length - 1);
-        } else {
-          setActiveIndex(
-            (prev) => (prev - 1 + visibleOptions.length) % visibleOptions.length
-          );
-        }
+      lastArrowStepAtRef.current = now;
+      if (!open) {
+        setOpen(true);
+        setActiveIndex(isDown ? 0 : visibleOptions.length - 1);
+        return;
       }
+      setActiveIndex((prev) =>
+        computeNextOptionIndex(prev, visibleOptions.length, isDown, !event.repeat)
+      );
       return;
     }
 
@@ -232,9 +244,13 @@ export default function TagAutocompleteInput({
           activeIndex >= 0 ? visibleOptions[activeIndex] : undefined;
         if (activeOption) {
           commitTag(activeOption.name);
-        } else if (trimmedInput && !loading) {
+        } else if (trimmedInput) {
           commitTag(trimmedInput);
         }
+        return;
+      }
+      if (trimmedInput) {
+        commitTag(trimmedInput);
         return;
       }
       onSubmitSearch?.();
@@ -288,6 +304,11 @@ export default function TagAutocompleteInput({
             composingRef.current = false;
           }}
           onKeyDown={handleKeyDown}
+          onKeyUp={(e) => {
+            if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+              lastArrowStepAtRef.current = 0;
+            }
+          }}
           onBlur={() => {
             focusedRef.current = false;
             closeMenu();
@@ -345,7 +366,7 @@ export default function TagAutocompleteInput({
                     onMouseDown={(e) => e.preventDefault()}
                     onMouseEnter={() => setActiveIndex(index)}
                     onClick={() => commitTag(tag.name)}
-                    className={`flex cursor-pointer select-none items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 transition-colors duration-150 ${
+                    className={`flex cursor-pointer select-none items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 transition-colors duration-75 ${
                       highlighted
                         ? "bg-surface-hover text-foreground"
                         : "text-muted hover:bg-surface-hover hover:text-foreground"

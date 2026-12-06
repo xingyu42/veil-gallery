@@ -332,6 +332,9 @@ describe("Search UX (exact_gallery jump bar, compact tag strip, popular guidance
     expect(html).toContain("星颜社");
     expect(html).toContain('aria-label="删除搜索历史 星颜社"');
     expect(html).toContain('aria-label="删除搜索历史 447"');
+    expect(html).toContain('role="listbox"');
+    expect(html).toContain('role="option"');
+    expect(html).toContain("↑↓ 选择");
     expect(html).not.toContain("shadow-");
     expect(html).not.toContain("backdrop-blur");
     expect(html).not.toMatch(/<button\b(?:(?!<\/button>)[\s\S])*<button\b/);

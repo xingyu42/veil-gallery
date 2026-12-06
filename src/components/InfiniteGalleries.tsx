@@ -4,6 +4,8 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import MasonryGrid from "./MasonryGrid";
 import {
   buildDiscoverFeedCacheKey,
+  canonicalizeRelativeUrl,
+  getCurrentRelativeUrl,
   useFeedScrollSnapshot,
 } from "@/lib/feed-scroll-cache";
 import { describeUpstreamError } from "@/lib/upstream-error-messages";
@@ -84,6 +86,16 @@ export default function InfiniteGalleries({
   useFeedScrollSnapshot<DiscoverFeedSnapshot>({
     restoreKey: cacheKey,
     expectedUrl,
+    resolveRestoreTarget: () => {
+      if (
+        typeof window !== "undefined" &&
+        window.location.pathname === "/" &&
+        getCurrentRelativeUrl() !== canonicalizeRelativeUrl(expectedUrl)
+      ) {
+        return null;
+      }
+      return { restoreKey: cacheKey, expectedUrl };
+    },
     getSnapshotState: () =>
       items.length > 0 ? { items, offset, source, hasMore } : null,
     hasExtraItems: () => items.length > initialCountRef.current,

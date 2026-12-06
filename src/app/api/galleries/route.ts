@@ -86,13 +86,8 @@ export async function GET(req: NextRequest) {
 
       const ready = baselineReady || (Boolean(category) && resolvedPage.total > 0);
       if (ready) {
-        const cacheFiltered = await filterHiddenGalleryItems(
-          resolvedPage.items,
-          { db: null }
-        );
         const payload = {
           ...resolvedPage,
-          items: cacheFiltered.items,
           source: "index" as const,
           ...(switchedFromUpstream ? { reset: true } : {}),
           ...(categories ? { categories } : {}),
@@ -102,7 +97,7 @@ export async function GET(req: NextRequest) {
           headers: {
             "Cache-Control": switchedFromUpstream
               ? "no-store"
-              : "public, s-maxage=300, stale-while-revalidate=600",
+              : "private, no-store",
           },
         });
       }
@@ -166,7 +161,7 @@ export async function GET(req: NextRequest) {
         headers: {
           "Cache-Control": switchedFromIndex
             ? "no-store"
-            : "public, s-maxage=300, stale-while-revalidate=600",
+            : "private, no-store",
         },
       }
     );

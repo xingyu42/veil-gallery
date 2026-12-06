@@ -30,12 +30,6 @@ function isMeaningfullyHigher(candidate: number, prev: number): boolean {
   );
 }
 
-/**
- * Computes up to three double-click zoom stops:
- * `fit (contain) -> fill (cover) -> 1:1 native pixels`.
- * Redundant stages (too close to the previous stop or upscaling small photos
- * beyond 1:1) are automatically skipped.
- */
 export function computeSmartZoomStops({
   naturalWidth,
   naturalHeight,
@@ -80,10 +74,8 @@ export function computeSmartZoomStops({
     return stops;
   }
 
-  // Natural 1:1 pixel ratio relative to fit size.
   const rawNativeZoom = Math.min(1 / fitScale, safeMaxZoom);
 
-  // If the image already fits at 1:1 inside the viewport, skip upscaling stops.
   if (!isMeaningfullyHigher(rawNativeZoom, 1)) {
     return stops;
   }
@@ -92,7 +84,6 @@ export function computeSmartZoomStops({
     viewportWidth / fitWidth,
     viewportHeight / fitHeight
   );
-  // Keep fill monotonic and never upscale beyond 1:1 native resolution.
   const fillZoom = roundZoom(Math.min(rawFillZoom, rawNativeZoom, safeMaxZoom));
   const nativeZoom = roundZoom(rawNativeZoom);
 
@@ -110,11 +101,6 @@ export function computeSmartZoomStops({
   return stops;
 }
 
-/**
- * Selects the next zoom target for a double-click / double-tap interaction.
- * Advances to the next meaningful stop above `currentZoom`, or resets to `1`
- * when at or beyond the final stop.
- */
 export function resolveNextSmartZoom(
   currentZoom: number,
   stops: readonly SmartZoomStop[]

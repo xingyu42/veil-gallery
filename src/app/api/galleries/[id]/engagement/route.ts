@@ -8,7 +8,7 @@ import {
 import { applyRefreshedSessionCookie, getSession } from "@/lib/auth-session";
 import { getDb } from "@/lib/db";
 import { sanitizeDbErrorMessage } from "@/lib/db-error";
-import { isGalleryHidden } from "@/lib/gallery-hidden";
+import { checkGalleryVisibility } from "@/lib/gallery-hidden";
 import { getGalleryLikeCount } from "@/lib/gallery-views";
 
 export const runtime = "nodejs";
@@ -34,8 +34,12 @@ export async function GET(req: NextRequest, context: RouteContext) {
   if (!session.user) {
     const db = getDb();
     try {
-      if (await isGalleryHidden(galleryId, db)) {
+      const visibility = await checkGalleryVisibility(galleryId, db);
+      if (visibility === "hidden") {
         return authJson({ error: "Not Found" }, 404);
+      }
+      if (visibility === "unknown") {
+        return authUnavailableResponse();
       }
       const likeCount = await getGalleryLikeCount(db, galleryId);
       return authJson(
@@ -59,9 +63,16 @@ export async function GET(req: NextRequest, context: RouteContext) {
 
   const userId = session.user.id;
   try {
-    if (await isGalleryHidden(galleryId, db)) {
+    const visibility = await checkGalleryVisibility(galleryId, db);
+    if (visibility === "hidden") {
       return applyRefreshedSessionCookie(
         authJson({ error: "Not Found" }, 404),
+        session.refreshedCookieValue
+      );
+    }
+    if (visibility === "unknown") {
+      return applyRefreshedSessionCookie(
+        authUnavailableResponse(),
         session.refreshedCookieValue
       );
     }

@@ -47,18 +47,24 @@ function parseStrictNonNegativeInt(raw: string | null): number | null {
   return Number.isSafeInteger(parsed) && parsed >= 0 ? parsed : Number.NaN;
 }
 
+export const MAX_SEARCH_QUERY_LENGTH = 120;
+export const MAX_SEARCH_TOKENS = 8;
+export const MAX_SEARCH_TAGS = 8;
+export const MAX_SEARCH_OFFSET = 5000;
+
 export type PagingValidationResult =
   | { ok: true; limit: number; offset: number }
   | { ok: false; message: string };
 
 /**
- * Validate `limit` (`>= 1`, clamped to `maxLimit`) and `offset` (`>= 0`)
+ * Validate `limit` (`>= 1`, clamped to `maxLimit`) and `offset` (`>= 0`, bounded by `maxOffset`)
  * query parameters consistently across search and tags API routes.
  */
 export function validatePagingParams(
   searchParams: URLSearchParams,
   defaultLimit: number,
-  maxLimit: number
+  maxLimit: number,
+  maxOffset = MAX_SEARCH_OFFSET
 ): PagingValidationResult {
   const parsedLimit = parseStrictPositiveInt(searchParams.get("limit"));
   let limit = defaultLimit;
@@ -74,6 +80,9 @@ export function validatePagingParams(
   if (parsedOffset !== null) {
     if (!Number.isInteger(parsedOffset) || parsedOffset < 0) {
       return { ok: false, message: "Invalid offset parameter" };
+    }
+    if (parsedOffset > maxOffset) {
+      return { ok: false, message: "Offset exceeds maximum allowed depth" };
     }
     offset = parsedOffset;
   }

@@ -1,28 +1,22 @@
 import type { AdminPopularWindow } from "./account-types";
+import { firstQueryParam } from "./search-sql";
 
 export type PopularWindow = AdminPopularWindow;
 export type TimePopularWindow = Exclude<PopularWindow, "all">;
 
-/** UTC+8 wall clock — day/week/month boundaries follow the CN audience. */
-export const POPULAR_TZ_SHIFT_MS = 8 * 3_600_000;
+const POPULAR_UTC8_OFFSET_MS = 8 * 3_600_000;
+const ISO_WEEK_THURSDAY_OFFSET = 3;
 
-/** Retention horizon in days for timed popular boards (day: 2d, week: 14d, month: 62d). */
 export const POPULAR_WINDOW_RETENTION_DAYS: Record<TimePopularWindow, number> = {
-  day: 2,
-  week: 14,
-  month: 62,
+  day: 31,
+  week: 91,
+  month: 366,
 };
 
-/**
- * Historical periods retained before the current period for each timed board:
- * - day (2 days): today + yesterday
- * - week (14 days): this week + last week
- * - month (62 days): this month + last month
- */
 export const POPULAR_MAX_HISTORY_STEPS: Record<TimePopularWindow, number> = {
-  day: 1,
-  week: 1,
-  month: 1,
+  day: 30,
+  week: 12,
+  month: 11,
 };
 
 export type PopularPeriodErrorReason =
@@ -61,10 +55,13 @@ function pad2(value: number): string {
 }
 
 function toCstDate(now: Date): Date {
-  return new Date(now.getTime() + POPULAR_TZ_SHIFT_MS);
+  return new Date(now.getTime() + POPULAR_UTC8_OFFSET_MS);
 }
 
-/** ISO-8601 week key, e.g. "2026-W49". Input must already be UTC+8 shifted. */
+function mondayFirstWeekday(date: Date): number {
+  return (date.getUTCDay() + 6) % 7;
+}
+
 export function getIsoWeekKey(shiftedDate: Date): string {
   const date = new Date(
     Date.UTC(
@@ -73,11 +70,15 @@ export function getIsoWeekKey(shiftedDate: Date): string {
       shiftedDate.getUTCDate()
     )
   );
-  const dow = (date.getUTCDay() + 6) % 7; // Mon=0 .. Sun=6
-  date.setUTCDate(date.getUTCDate() - dow + 3); // Thursday of this week
+  date.setUTCDate(
+    date.getUTCDate() - mondayFirstWeekday(date) + ISO_WEEK_THURSDAY_OFFSET
+  );
   const firstThursday = new Date(Date.UTC(date.getUTCFullYear(), 0, 4));
-  const fdow = (firstThursday.getUTCDay() + 6) % 7;
-  firstThursday.setUTCDate(firstThursday.getUTCDate() - fdow + 3);
+  firstThursday.setUTCDate(
+    firstThursday.getUTCDate() -
+      mondayFirstWeekday(firstThursday) +
+      ISO_WEEK_THURSDAY_OFFSET
+  );
   const week =
     1 + Math.round((date.getTime() - firstThursday.getTime()) / 604_800_000);
   return `${date.getUTCFullYear()}-W${pad2(week)}`;
@@ -117,8 +118,9 @@ function parseStrictIsoWeekMonday(period: string): Date | null {
   if (weekNum < 1 || weekNum > 53) return null;
 
   const jan4 = new Date(Date.UTC(isoYear, 0, 4));
-  const jan4Dow = (jan4.getUTCDay() + 6) % 7;
-  const week1Monday = new Date(Date.UTC(isoYear, 0, 4 - jan4Dow));
+  const week1Monday = new Date(
+    Date.UTC(isoYear, 0, 4 - mondayFirstWeekday(jan4))
+  );
   const targetMonday = new Date(
     week1Monday.getTime() + (weekNum - 1) * 7 * 86_400_000
   );
@@ -205,8 +207,7 @@ export function resolvePopularPeriod(
   rawPeriod: string | string[] | null | undefined,
   now = new Date()
 ): PopularPeriodResolution {
-  const first = Array.isArray(rawPeriod) ? rawPeriod[0] : rawPeriod;
-  const trimmed = typeof first === "string" ? first.trim() : "";
+  const trimmed = firstQueryParam(rawPeriod ?? undefined);
 
   if (window === "all") {
     if (trimmed.length > 0) {
@@ -361,9 +362,55 @@ export function formatPopularPeriodLabel(
   return monthPart;
 }
 
+export interface DayCalendarCell {
+  dateStr: string;
+  day: number;
+  inMonth: boolean;
+  selectable: boolean;
+  isToday: boolean;
+}
+
+export function buildDayCalendarMonthGrid(
+  year: number,
+  month: number,
+  oldestPeriod: string,
+  currentPeriod: string
+): DayCalendarCell[] {
+  const firstOfMonth = new Date(Date.UTC(year, month - 1, 1));
+  const leadingEmpty = mondayFirstWeekday(firstOfMonth);
+  const daysInMonth = new Date(Date.UTC(year, month, 0)).getUTCDate();
+  const totalCells = Math.ceil((leadingEmpty + daysInMonth) / 7) * 7;
+  const startDate = new Date(Date.UTC(year, month - 1, 1 - leadingEmpty));
+
+  const cells: DayCalendarCell[] = [];
+  for (let i = 0; i < totalCells; i++) {
+    const cellDate = new Date(
+      Date.UTC(
+        startDate.getUTCFullYear(),
+        startDate.getUTCMonth(),
+        startDate.getUTCDate() + i
+      )
+    );
+    const dateStr = formatDayUtc(cellDate);
+    const inMonth =
+      cellDate.getUTCFullYear() === year &&
+      cellDate.getUTCMonth() === month - 1;
+    cells.push({
+      dateStr,
+      day: cellDate.getUTCDate(),
+      inMonth,
+      selectable: dateStr >= oldestPeriod && dateStr <= currentPeriod,
+      isToday: dateStr === currentPeriod,
+    });
+  }
+  return cells;
+}
+
 export function getPopularEmptyHint(
   window: PopularWindow,
-  isCurrent: boolean
+  isCurrent: boolean,
+  period?: string | null,
+  now = new Date()
 ): string {
   if (window === "all") {
     return "暂无热门数据，浏览图集详情后会陆续出现";
@@ -373,7 +420,17 @@ export function getPopularEmptyHint(
     if (window === "week") return "本周还没有浏览数据";
     return "本月还没有浏览数据";
   }
-  if (window === "day") return "昨日暂无上榜数据";
-  if (window === "week") return "上周暂无上榜数据";
-  return "上月暂无上榜数据";
+  const previous = stepPopularPeriod(
+    window,
+    getCurrentPopularPeriod(window, now),
+    -1
+  );
+  const isImmediatePrevious = !period || period === previous;
+  if (window === "day") {
+    return isImmediatePrevious ? "昨日暂无上榜数据" : "该日期暂无上榜数据";
+  }
+  if (window === "week") {
+    return isImmediatePrevious ? "上周暂无上榜数据" : "该周暂无上榜数据";
+  }
+  return isImmediatePrevious ? "上月暂无上榜数据" : "该月暂无上榜数据";
 }

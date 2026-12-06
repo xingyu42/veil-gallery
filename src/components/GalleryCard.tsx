@@ -11,9 +11,9 @@ import {
 } from "@/lib/cover-ratio";
 import { notifyBeforeFeedLeave } from "@/lib/feed-scroll-cache";
 import {
-  DESKTOP_NEW_TAB_MEDIA_QUERY,
   markInAppNavigation,
   shouldOpenCardInNewTab,
+  subscribeOpenCardInNewTab,
 } from "@/lib/in-app-navigation";
 import { imageUrl } from "@/lib/image-url";
 import { parseGalleryTitle } from "@/lib/gallery-title";
@@ -113,30 +113,12 @@ export default function GalleryCard({
   const cardRectRef = useRef<{ left: number; width: number } | null>(null);
 
   useEffect(() => {
-    setOpenInNewTab(shouldOpenCardInNewTab());
-    if (typeof window === "undefined") return;
-
-    const update = () => {
-      setOpenInNewTab(shouldOpenCardInNewTab());
+    const sync = () => {
+      const next = shouldOpenCardInNewTab();
+      setOpenInNewTab((prev) => (prev === next ? prev : next));
     };
-
-    const mql =
-      typeof window.matchMedia === "function"
-        ? window.matchMedia(DESKTOP_NEW_TAB_MEDIA_QUERY)
-        : null;
-    if (mql && typeof mql.addEventListener === "function") {
-      mql.addEventListener("change", update);
-      return () => {
-        mql.removeEventListener("change", update);
-      };
-    }
-
-    if (typeof window.addEventListener === "function") {
-      window.addEventListener("resize", update);
-      return () => {
-        window.removeEventListener("resize", update);
-      };
-    }
+    sync();
+    return subscribeOpenCardInNewTab(sync);
   }, []);
 
   useEffect(() => {

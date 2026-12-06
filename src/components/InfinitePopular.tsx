@@ -17,7 +17,7 @@ import {
 
 export type PopularPageData = Pick<
   PopularPage,
-  "items" | "total" | "next_offset" | "has_next"
+  "items" | "total" | "next_offset" | "has_next" | "period"
 >;
 
 interface PopularFeedSnapshot {
@@ -28,16 +28,28 @@ interface PopularFeedSnapshot {
 
 function buildPopularExpectedUrls(
   popularWindow: string,
-  period?: string
+  period?: string,
+  isCurrentPeriod?: boolean
 ): string | string[] {
-  const canonical = buildPopularHref(popularWindow as PopularWindow, period);
-  if (popularWindow === "day") {
-    const explicit = period
-      ? `/popular?window=day&period=${encodeURIComponent(period)}`
-      : "/popular?window=day";
-    return [canonical, explicit];
+  const urls: string[] = [];
+  const add = (url: string) => {
+    if (!urls.includes(url)) urls.push(url);
+  };
+
+  if (isCurrentPeriod || !period) {
+    add(buildPopularHref(popularWindow as PopularWindow));
+    if (popularWindow === "day") {
+      add("/popular?window=day");
+    }
   }
-  return canonical;
+  if (period) {
+    add(buildPopularHref(popularWindow as PopularWindow, period));
+    if (popularWindow === "day") {
+      add(`/popular?window=day&period=${encodeURIComponent(period)}`);
+    }
+  }
+
+  return urls.length === 1 ? urls[0]! : urls;
 }
 
 const FETCH_TIMEOUT_MS = 15_000;
@@ -79,24 +91,23 @@ function isNetworkError(error: unknown): boolean {
   );
 }
 
-/**
- * Infinite scroll over popular gallery boards. Unlike InfiniteGalleries the
- * source is a dense local ranking board — no sparse-scan or empty-streak handling.
- * Parent remounts this component when window or period changes.
- */
 export default function InfinitePopular({
   initial,
   window: popularWindow,
   period,
+  isCurrentPeriod,
   pageSize = 24,
 }: {
   initial: PopularPageData;
   window: string;
   period?: string;
+  isCurrentPeriod?: boolean;
   pageSize?: number;
 }) {
+  const pinnedPeriod = period ?? initial.period ?? undefined;
   const [items, setItems] = useState(initial.items);
   const [hasMore, setHasMore] = useState(initial.has_next);
+  const [loadedPages, setLoadedPages] = useState(0);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const sentinelRef = useRef<HTMLDivElement>(null);
@@ -108,9 +119,13 @@ export default function InfinitePopular({
 
   const cacheKey = buildPopularFeedCacheKey({
     window: popularWindow,
-    period,
+    period: pinnedPeriod,
   });
-  const expectedUrls = buildPopularExpectedUrls(popularWindow, period);
+  const expectedUrls = buildPopularExpectedUrls(
+    popularWindow,
+    pinnedPeriod,
+    isCurrentPeriod
+  );
 
   useFeedScrollSnapshot<PopularFeedSnapshot>({
     restoreKey: cacheKey,
@@ -149,8 +164,8 @@ export default function InfinitePopular({
     try {
       const params = new URLSearchParams();
       params.set("window", popularWindow);
-      if (period) {
-        params.set("period", period);
+      if (pinnedPeriod) {
+        params.set("period", pinnedPeriod);
       }
       params.set("limit", String(pageSize));
       params.set("offset", String(offsetRef.current));
@@ -171,6 +186,11 @@ export default function InfinitePopular({
         throw new Error(body.message || body.error || `HTTP ${res.status}`);
       }
       const data: PopularPageData = await res.json();
+      if (pinnedPeriod && data.period && data.period !== pinnedPeriod) {
+        hasMoreRef.current = false;
+        setHasMore(false);
+        return;
+      }
       const seen = seenRef.current;
       const fresh = data.items.filter((g) => !seen.has(g.id));
       fresh.forEach((g) => seen.add(g.id));
@@ -178,6 +198,7 @@ export default function InfinitePopular({
       offsetRef.current = data.next_offset;
       hasMoreRef.current = data.has_next;
       setHasMore(data.has_next);
+      setLoadedPages((n) => n + 1);
     } catch (caught) {
       if (isTimeoutError(caught)) {
         setError("请求超时，请稍后重试");
@@ -198,7 +219,7 @@ export default function InfinitePopular({
       setLoading(false);
       loadingRef.current = false;
     }
-  }, [popularWindow, period, pageSize]);
+  }, [popularWindow, pinnedPeriod, pageSize]);
 
   useEffect(() => {
     const el = sentinelRef.current;
@@ -211,7 +232,7 @@ export default function InfinitePopular({
     );
     obs.observe(el);
     return () => obs.disconnect();
-  }, [error, hasMore, items.length, loadMore]);
+  }, [error, hasMore, items.length, loadedPages, loadMore]);
 
   return (
     <div>

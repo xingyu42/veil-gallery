@@ -7,10 +7,15 @@ import {
   buildPopularHref,
   formatPopularPeriodLabel,
   getPopularEmptyHint,
+  getRetainedPopularPeriods,
   resolvePopularPeriodOrCurrent,
   type PopularWindow,
+  type TimePopularWindow,
 } from "@/lib/popular-periods";
 import InfinitePopular from "@/components/InfinitePopular";
+import PopularPeriodPicker, {
+  type PopularPeriodOption,
+} from "@/components/PopularPeriodPicker";
 
 export const dynamic = "force-dynamic";
 
@@ -48,9 +53,24 @@ export default async function PopularPage({ searchParams }: Props) {
     now,
   });
 
-  const historicalPeriod =
-    !periodState.isCurrent && periodState.period ? periodState.period : undefined;
+  const pinnedPeriod = periodState.period ?? undefined;
   const boardKey = `${window}:${periodState.period ?? "all"}`;
+
+  const periodOptions: PopularPeriodOption[] =
+    window !== "all"
+      ? [...getRetainedPopularPeriods(window, now)]
+          .reverse()
+          .map((item, idx) => {
+            const label = formatPopularPeriodLabel(window, item, now);
+            if (window === "month") {
+              const [y, m] = item.split("-");
+              const shortLabel = `${y?.slice(2)}年${Number(m)}月`;
+              const badge = idx === 0 ? "本月" : idx === 1 ? "上月" : undefined;
+              return { period: item, label, shortLabel, badge };
+            }
+            return { period: item, label };
+          })
+      : [];
 
   return (
     <div className="mx-auto max-w-[1800px] px-3 pb-10 pt-3 sm:px-6 sm:pt-4">
@@ -121,9 +141,13 @@ export default async function PopularPage({ searchParams }: Props) {
                 </span>
               )}
 
-              <span className="px-2 py-1 font-medium tabular-nums text-foreground">
-                {formatPopularPeriodLabel(window, periodState.period, now)}
-              </span>
+              <PopularPeriodPicker
+                window={window as TimePopularWindow}
+                period={periodState.period}
+                currentPeriod={periodState.currentPeriod ?? periodState.period}
+                label={formatPopularPeriodLabel(window, periodState.period, now)}
+                options={periodOptions}
+              />
 
               {periodState.nextPeriod ? (
                 <Link
@@ -171,13 +195,14 @@ export default async function PopularPage({ searchParams }: Props) {
           key={boardKey}
           initial={initial}
           window={window}
-          period={historicalPeriod}
+          period={pinnedPeriod}
+          isCurrentPeriod={periodState.isCurrent}
           pageSize={PAGE_SIZE}
         />
       ) : (
         <div className="rounded-xl border border-border bg-surface px-4 py-20 text-center">
           <p className="text-sm text-muted">
-            {getPopularEmptyHint(window, periodState.isCurrent)}
+            {getPopularEmptyHint(window, periodState.isCurrent, periodState.period, now)}
           </p>
           <div className="mt-5 flex flex-wrap items-center justify-center gap-2.5">
             {!periodState.isCurrent && (

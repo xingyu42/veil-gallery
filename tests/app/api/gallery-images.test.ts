@@ -71,9 +71,7 @@ describe("GET /api/gallery/[id]/images", () => {
     });
 
     expect(res.status).toBe(200);
-    expect(res.headers.get("Cache-Control")).toBe(
-      "public, s-maxage=60, stale-while-revalidate=60"
-    );
+    expect(res.headers.get("Cache-Control")).toBe("private, no-store");
     expect(mocks.isGalleryHidden).toHaveBeenCalledWith(447);
     expect(mocks.getGalleryImages).toHaveBeenCalledWith("447", 20, 20, 70, 20);
   });

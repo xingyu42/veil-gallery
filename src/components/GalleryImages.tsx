@@ -12,6 +12,7 @@ import { LayoutGrid, Maximize2, Rows2 } from "lucide-react";
 import RemoteImage from "./RemoteImage";
 import AppLightbox from "./AppLightbox";
 import JustifiedLayout, { type JustifiedItem } from "./JustifiedLayout";
+import { subscribeMediaQueryChange } from "@/lib/dom-helpers";
 import { availableImages } from "@/lib/search-sql";
 import { aspectRatio } from "@/lib/justified";
 import {
@@ -33,9 +34,7 @@ import {
 } from "@/lib/upstream-error-messages";
 
 const PAGE_SIZE = 20;
-/** First viewport: ~4 portrait tiles × 2 justified rows covers desktop LCP candidates. */
 const PRIORITY_IMAGE_COUNT = 8;
-/** Single-column mode displays larger full-width frames, so fewer eager loads are needed. */
 const SINGLE_PRIORITY_IMAGE_COUNT = 3;
 const FRAME_OBSERVER_ROOT_MARGIN = "-40% 0px -40% 0px";
 
@@ -99,26 +98,11 @@ export default function GalleryImages({ gallery }: Props) {
   }, []);
 
   useEffect(() => {
-    if (typeof window === "undefined") return;
     const syncViewport = () => {
-      setIsDesktopViewport(isDesktopReadingModeViewport());
+      const next = isDesktopReadingModeViewport();
+      setIsDesktopViewport((prev) => (prev === next ? prev : next));
     };
-    const mql =
-      typeof window.matchMedia === "function"
-        ? window.matchMedia(DESKTOP_READING_MODE_MEDIA_QUERY)
-        : null;
-    if (mql && typeof mql.addEventListener === "function") {
-      mql.addEventListener("change", syncViewport);
-      return () => {
-        mql.removeEventListener("change", syncViewport);
-      };
-    }
-    if (typeof window.addEventListener === "function") {
-      window.addEventListener("resize", syncViewport, { passive: true });
-      return () => {
-        window.removeEventListener("resize", syncViewport);
-      };
-    }
+    return subscribeMediaQueryChange(DESKTOP_READING_MODE_MEDIA_QUERY, syncViewport);
   }, []);
 
   const effectiveReadingMode = resolveEffectiveGalleryReadingMode(

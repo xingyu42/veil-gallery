@@ -143,18 +143,24 @@ async function resolveExpandedModelTerms(
 
     if (hasCjk && !hasLatin) {
       const norm = normalizeSearchText(raw);
-      if (norm) pushUnique(cjkTerms, cjkSeen, norm, MAX_MODEL_TERMS_PER_SCRIPT);
-      rawCjkForAliasLookup.push(raw);
+      if (norm && norm.length >= 2) {
+        pushUnique(cjkTerms, cjkSeen, norm, MAX_MODEL_TERMS_PER_SCRIPT);
+        rawCjkForAliasLookup.push(raw);
+      }
     } else if (hasLatin && !hasCjk) {
       const norm = normalizeSearchText(raw);
-      if (norm) pushUnique(latinTerms, latinSeen, norm, MAX_MODEL_TERMS_PER_SCRIPT);
-      rawLatinForReverseLookup.push(raw);
+      if (norm && norm.length >= 2) {
+        pushUnique(latinTerms, latinSeen, norm, MAX_MODEL_TERMS_PER_SCRIPT);
+        rawLatinForReverseLookup.push(raw);
+      }
     } else if (hasCjk && hasLatin) {
       rawCjkForAliasLookup.push(raw);
       const cjkParts = raw.match(CJK_SEGMENT_RE) ?? [];
       for (const part of cjkParts) {
         const norm = normalizeSearchText(part);
-        if (norm) pushUnique(cjkTerms, cjkSeen, norm, MAX_MODEL_TERMS_PER_SCRIPT);
+        if (norm && norm.length >= 2) {
+          pushUnique(cjkTerms, cjkSeen, norm, MAX_MODEL_TERMS_PER_SCRIPT);
+        }
       }
       const latinParts = raw.match(LATIN_SEGMENT_RE) ?? [];
       for (const part of latinParts) {
@@ -168,12 +174,14 @@ async function resolveExpandedModelTerms(
     }
   }
 
-  // Forward Model Alias Expansion: CJK -> Latin/pinyin via shared resolver
+  // Forward Model Alias Expansion: CJK -> Latin/pinyin via shared resolver.
+  // Ignore partial matches that leave unmatched tokens so unrelated aliases are never pulled in.
   for (const rawCjk of rawCjkForAliasLookup) {
     const normCjk = normalizeSearchText(rawCjk);
-    if (!normCjk) continue;
+    if (!normCjk || normCjk.length < 2) continue;
     const aliases = await resolveModelAliases(db, rawCjk, normCjk);
-    for (const { alias } of aliases) {
+    for (const { alias, remainingTokens } of aliases) {
+      if (remainingTokens.length > 0) continue;
       if (LATIN_LETTER_RE.test(alias)) {
         pushUnique(latinTerms, latinSeen, alias, MAX_MODEL_TERMS_PER_SCRIPT);
       }
@@ -189,7 +197,9 @@ async function resolveExpandedModelTerms(
     );
     for (const cn of reverseCn) {
       const norm = normalizeSearchText(cn);
-      if (norm) pushUnique(cjkTerms, cjkSeen, norm, MAX_MODEL_TERMS_PER_SCRIPT);
+      if (norm && norm.length >= 2) {
+        pushUnique(cjkTerms, cjkSeen, norm, MAX_MODEL_TERMS_PER_SCRIPT);
+      }
     }
   }
 
@@ -217,23 +227,29 @@ async function querySameModelGalleries(
     params.push(`%${escapeLikePattern(term)}%`);
     const likeRef = `$${params.length}`;
     explicitModelClauses.push(
-      `LOWER(BTRIM(COALESCE(model_name_cn, ''))) = ${exactRef}`,
-      `COALESCE(model_name_cn, '') ILIKE ${likeRef} ESCAPE '\\'`
+      `(model_name_cn IS NOT NULL AND (LOWER(BTRIM(model_name_cn)) = ${exactRef} OR model_name_cn ILIKE ${likeRef} ESCAPE '\\'))`
     );
     titleClauses.push(`search_title ILIKE ${likeRef} ESCAPE '\\'`);
   }
 
   for (const term of latinTerms) {
+    params.push(`%${escapeLikePattern(term)}%`);
+    const indexLikeRef = `$${params.length}`;
     params.push(`% ${escapeLikePattern(term)} %`);
     const boundedRef = `$${params.length}`;
     explicitModelClauses.push(
-      `(model_name IS NOT NULL AND (' ' || ${NORMALIZED_MODEL_NAME_SQL} || ' ') ILIKE ${boundedRef} ESCAPE '\\')`
+      `(model_name IS NOT NULL AND model_name ILIKE ${indexLikeRef} ESCAPE '\\' AND (' ' || ${NORMALIZED_MODEL_NAME_SQL} || ' ') ILIKE ${boundedRef} ESCAPE '\\')`
     );
-    titleClauses.push(`(' ' || search_title || ' ') ILIKE ${boundedRef} ESCAPE '\\'`);
+    titleClauses.push(
+      `(search_title ILIKE ${indexLikeRef} ESCAPE '\\' AND (' ' || search_title || ' ') ILIKE ${boundedRef} ESCAPE '\\')`
+    );
   }
 
   const explicitExpr = explicitModelClauses.join(" OR ");
-  const allMatchExpr = [...explicitModelClauses, ...titleClauses].join(" OR ");
+  // Only fall back to title matching on un-enriched galleries that lack explicit model metadata,
+  // preventing a different explicit model from being counted in same_model_count via weak title hits.
+  const unenrichedTitleExpr = `(model_name IS NULL AND model_name_cn IS NULL AND (${titleClauses.join(" OR ")}))`;
+  const allMatchExpr = `(${explicitExpr}) OR ${unenrichedTitleExpr}`;
   params.push(limit);
   const limitRef = `$${params.length}`;
 
@@ -276,7 +292,9 @@ async function queryTagOrCategoryBackfill(
     const rawTagsRef = `$${params.length}`;
     params.push(normTags);
     const normTagsRef = `$${params.length}`;
-    predicates.push(`tags && ${rawTagsRef}::text[]`);
+    predicates.push(
+      `(tags && ${rawTagsRef}::text[] OR EXISTS (SELECT 1 FROM unnest(tags) AS _t WHERE LOWER(NORMALIZE(BTRIM(_t), NFKC)) = ANY(${normTagsRef}::text[])))`
+    );
     scoreParts.push(
       `((SELECT COUNT(*)::int FROM unnest(tags) AS _t WHERE LOWER(NORMALIZE(BTRIM(_t), NFKC)) = ANY(${normTagsRef}::text[])) * 3)`
     );

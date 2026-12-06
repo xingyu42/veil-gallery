@@ -9,8 +9,8 @@ import {
   MAX_MATCHED_CATEGORIES,
 } from "@/lib/search-categories";
 import {
-  loadCachedExactGalleryByQuery,
-  loadCachedGallerySearch,
+  loadCachedExactGalleryByQueryMeta,
+  loadCachedGallerySearchMeta,
   resolveExactGalleryWithVisibility,
   SEARCH_UNAVAILABLE_MESSAGE,
   type SearchGalleriesResult,
@@ -69,13 +69,13 @@ export default async function SearchPage({ searchParams }: Props) {
     } else {
       const trimmedQ = q.trim();
       const [
-        galleriesResult,
+        galleriesSearch,
         matchedTags,
         categoryItems,
         popularTagItems,
-        exactGallery,
+        exactGalleryResult,
       ] = await Promise.all([
-        loadCachedGallerySearch(db, "search-ssr", {
+        loadCachedGallerySearchMeta(db, "search-ssr", {
           q,
           category: category || undefined,
           tags,
@@ -106,22 +106,32 @@ export default async function SearchPage({ searchParams }: Props) {
             return [];
           }
         }),
-        loadCachedExactGalleryByQuery(db, trimmedQ),
+        loadCachedExactGalleryByQueryMeta(db, trimmedQ),
       ]);
+      const galleriesResult = galleriesSearch.data;
       const visible = await resolveExactGalleryWithVisibility(
         galleriesResult.items,
-        exactGallery
+        exactGalleryResult.data,
+        {
+          db,
+          verifyItems: galleriesSearch.fromCache,
+          verifyExactGallery: exactGalleryResult.fromCache,
+        }
       );
-      const matchedCategories = trimmedQ
-        ? filterMatchedCategories(categoryItems, trimmedQ, MAX_MATCHED_CATEGORIES)
-        : [];
-      initialData = {
-        ...galleriesResult,
-        items: visible.items,
-        matched_tags: matchedTags,
-        matched_categories: matchedCategories,
-        ...(visible.exactGallery ? { exact_gallery: visible.exactGallery } : {}),
-      };
+      if (!visible.ok) {
+        initialError = SEARCH_UNAVAILABLE_MESSAGE;
+      } else {
+        const matchedCategories = trimmedQ
+          ? filterMatchedCategories(categoryItems, trimmedQ, MAX_MATCHED_CATEGORIES)
+          : [];
+        initialData = {
+          ...galleriesResult,
+          items: visible.items,
+          matched_tags: matchedTags,
+          matched_categories: matchedCategories,
+          ...(visible.exactGallery ? { exact_gallery: visible.exactGallery } : {}),
+        };
+      }
       categories = categoryItems;
       popularTags = popularTagItems;
     }

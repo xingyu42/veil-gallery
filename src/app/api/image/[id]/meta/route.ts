@@ -1,12 +1,14 @@
 import { NextResponse } from "next/server";
+import { parsePositiveIntId } from "@/lib/account-types";
 import { getImageMeta } from "@/lib/api";
+import { checkGalleryVisibility } from "@/lib/gallery-hidden";
 import {
   scheduleGalleryEnrichment,
   upsertGalleryEnrichmentFromImageMeta,
 } from "@/lib/search-enrichment";
 import { upstreamJsonError } from "@/lib/upstream-error";
 
-export const revalidate = 86400;
+export const dynamic = "force-dynamic";
 
 export async function GET(
   _req: Request,
@@ -14,14 +16,27 @@ export async function GET(
 ) {
   const { id } = await params;
   if (!id || !/^\d+$/.test(id)) {
-    return NextResponse.json({ error: "invalid id" }, { status: 400 });
+    return NextResponse.json(
+      { error: "invalid id" },
+      { status: 400, headers: { "Cache-Control": "no-store" } }
+    );
   }
   try {
     const meta = await getImageMeta(id);
+    const galleryId = parsePositiveIntId(meta.gallery?.id);
+    if (galleryId !== null) {
+      const visibility = await checkGalleryVisibility(galleryId);
+      if (visibility !== "visible") {
+        return NextResponse.json(
+          { error: "Not Found" },
+          { status: 404, headers: { "Cache-Control": "private, no-store" } }
+        );
+      }
+    }
     scheduleGalleryEnrichment(() => upsertGalleryEnrichmentFromImageMeta(meta));
     return NextResponse.json(meta, {
       headers: {
-        "Cache-Control": "public, s-maxage=86400, stale-while-revalidate=604800",
+        "Cache-Control": "private, no-store",
       },
     });
   } catch (e) {

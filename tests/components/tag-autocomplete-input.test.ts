@@ -310,11 +310,13 @@ function makeKeyEvent(
   overrides: {
     isComposing?: boolean;
     keyCode?: number;
+    repeat?: boolean;
   } = {}
 ) {
   const preventDefault = vi.fn();
   return {
     key,
+    repeat: overrides.repeat ?? false,
     keyCode: overrides.keyCode ?? 0,
     nativeEvent: { isComposing: overrides.isComposing ?? false },
     preventDefault,
@@ -637,5 +639,107 @@ describe("TagAutocompleteInput", () => {
     )({ target: {}, preventDefault: vi.fn() });
     tree = renderInHarness(props);
     expect(getComboboxInput(tree).props["aria-expanded"]).toBe(false);
+  });
+
+  it("throttles held ArrowDown/ArrowUp key repeats to 65ms and clamps at edges while keeping fresh taps instant with wrap-around", async () => {
+    const fetchMock = vi.fn().mockResolvedValue({
+      ok: true,
+      json: async () => ({ items: SAMPLE_TAGS }),
+    });
+    globalThis.fetch = fetchMock as unknown as typeof fetch;
+
+    const props = {
+      selectedTags: [] as string[],
+      onSelectTag: vi.fn(),
+    };
+
+    let tree = renderInHarness(props);
+    (getComboboxInput(tree).props.onFocus as () => void)();
+    (
+      getComboboxInput(tree).props.onChange as (e: {
+        target: { value: string };
+      }) => void
+    )({ target: { value: "丝" } });
+    tree = renderInHarness(props);
+    await vi.advanceTimersByTimeAsync(300);
+    tree = renderInHarness(props);
+
+    // Starts auto-highlighted at index 0
+    expect(getOptionElements(tree)[0]!.props["aria-selected"]).toBe(true);
+
+    // First tap moves immediately to index 1
+    (getComboboxInput(tree).props.onKeyDown as (e: unknown) => void)(
+      makeKeyEvent("ArrowDown")
+    );
+    tree = renderInHarness(props);
+    expect(getOptionElements(tree)[1]!.props["aria-selected"]).toBe(true);
+
+    // Rapid OS key repeat at +33ms must be throttled (still index 1)
+    vi.advanceTimersByTime(33);
+    const fastRepeat1 = makeKeyEvent("ArrowDown", { repeat: true });
+    (getComboboxInput(tree).props.onKeyDown as (e: unknown) => void)(fastRepeat1);
+    expect(fastRepeat1.preventDefault).toHaveBeenCalled();
+    tree = renderInHarness(props);
+    expect(getOptionElements(tree)[1]!.props["aria-selected"]).toBe(true);
+
+    // Next repeat tick at +66ms total steps smoothly to index 2 (last item)
+    vi.advanceTimersByTime(33);
+    (getComboboxInput(tree).props.onKeyDown as (e: unknown) => void)(
+      makeKeyEvent("ArrowDown", { repeat: true })
+    );
+    tree = renderInHarness(props);
+    expect(getOptionElements(tree)[2]!.props["aria-selected"]).toBe(true);
+
+    // Continuing to hold at bottom clamps at index 2 (does NOT spin back to 0)
+    vi.advanceTimersByTime(70);
+    (getComboboxInput(tree).props.onKeyDown as (e: unknown) => void)(
+      makeKeyEvent("ArrowDown", { repeat: true })
+    );
+    tree = renderInHarness(props);
+    expect(getOptionElements(tree)[2]!.props["aria-selected"]).toBe(true);
+
+    // Releasing key and tapping ArrowDown wraps cleanly to index 0
+    (getComboboxInput(tree).props.onKeyUp as (e: unknown) => void)({
+      key: "ArrowDown",
+    });
+    (getComboboxInput(tree).props.onKeyDown as (e: unknown) => void)(
+      makeKeyEvent("ArrowDown")
+    );
+    tree = renderInHarness(props);
+    expect(getOptionElements(tree)[0]!.props["aria-selected"]).toBe(true);
+  });
+
+  it("commits typed tag on Enter even during the 300ms debounce before suggestions open instead of dropping it", () => {
+    const fetchMock = vi.fn().mockResolvedValue({
+      ok: true,
+      json: async () => ({ items: SAMPLE_TAGS }),
+    });
+    globalThis.fetch = fetchMock as unknown as typeof fetch;
+
+    const onSelectTag = vi.fn();
+    const onSubmitSearch = vi.fn();
+    const props = {
+      selectedTags: [] as string[],
+      onSelectTag,
+      onSubmitSearch,
+    };
+
+    let tree = renderInHarness(props);
+    (getComboboxInput(tree).props.onFocus as () => void)();
+    (
+      getComboboxInput(tree).props.onChange as (e: {
+        target: { value: string };
+      }) => void
+    )({ target: { value: "cos" } });
+    tree = renderInHarness(props);
+
+    // Menu has not opened yet (within 300ms debounce)
+    expect(getComboboxInput(tree).props["aria-expanded"]).toBe(false);
+
+    const enterEvent = makeKeyEvent("Enter");
+    (getComboboxInput(tree).props.onKeyDown as (e: unknown) => void)(enterEvent);
+    expect(enterEvent.preventDefault).toHaveBeenCalled();
+    expect(onSelectTag).toHaveBeenCalledWith("cos");
+    expect(onSubmitSearch).not.toHaveBeenCalled();
   });
 });

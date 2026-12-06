@@ -1,7 +1,8 @@
 import { parsePositiveIntId } from "./account-types";
 import type { DbClient, DbRow } from "./db";
+import { sanitizeDbErrorMessage } from "./db-error";
 import { filterHiddenGalleryItems } from "./gallery-hidden";
-import { withSearchCache } from "./search-cache";
+import { withSearchCache, withSearchCacheMeta } from "./search-cache";
 import {
   MAX_MATCHED_CATEGORIES,
   matchSearchCategories,
@@ -12,7 +13,14 @@ import {
   normalizeSearchText,
 } from "./search-normalize";
 import { getSearchCapabilities } from "./search-schema";
-import { DISPLAYABLE_GALLERY_SQL, escapeLikePattern } from "./search-sql";
+import {
+  DISPLAYABLE_GALLERY_SQL,
+  escapeLikePattern,
+  MAX_SEARCH_OFFSET,
+  MAX_SEARCH_QUERY_LENGTH,
+  MAX_SEARCH_TAGS,
+  MAX_SEARCH_TOKENS,
+} from "./search-sql";
 import { readSyncState } from "./search-sync-helpers";
 import type { CategoryItem, GalleryListItem, Paginated } from "./types";
 
@@ -141,35 +149,103 @@ export async function findExactDisplayableGalleryById(
   return row ? mapRowToGalleryListItem(row) : null;
 }
 
+const EXACT_GALLERY_TIMEOUT_MS = 2500;
+
 export async function loadCachedExactGalleryByQuery(
   db: DbClient,
   rawQuery: string
 ): Promise<GalleryListItem | null> {
+  const { data } = await loadCachedExactGalleryByQueryMeta(db, rawQuery);
+  return data;
+}
+
+export async function loadCachedExactGalleryByQueryMeta(
+  db: DbClient,
+  rawQuery: string
+): Promise<{ data: GalleryListItem | null; fromCache: boolean }> {
   const exactGalleryId = parsePositiveIntId(rawQuery.trim());
-  if (exactGalleryId === null) return null;
-  return withSearchCache(["exact-gallery", String(exactGalleryId)], 300, () =>
-    findExactDisplayableGalleryById(db, exactGalleryId)
-  );
+  if (exactGalleryId === null) return { data: null, fromCache: false };
+
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  try {
+    const lookupPromise = withSearchCacheMeta(
+      ["exact-gallery", String(exactGalleryId)],
+      300,
+      () => findExactDisplayableGalleryById(db, exactGalleryId)
+    );
+    const timeoutPromise = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => {
+        reject(new Error("exact_gallery lookup timeout"));
+      }, EXACT_GALLERY_TIMEOUT_MS);
+    });
+    return await Promise.race([lookupPromise, timeoutPromise]);
+  } catch (error) {
+    console.warn(
+      "[search-galleries] Optional exact_gallery lookup degraded:",
+      sanitizeDbErrorMessage(error)
+    );
+    return { data: null, fromCache: false };
+  } finally {
+    if (timer !== null) {
+      clearTimeout(timer);
+    }
+  }
 }
 
 export async function resolveExactGalleryWithVisibility(
   items: readonly GalleryListItem[],
-  exactGallery: GalleryListItem | null
+  exactGallery: GalleryListItem | null,
+  options?: {
+    db?: DbClient | null;
+    verifyItems?: boolean;
+    verifyExactGallery?: boolean;
+  }
 ): Promise<{
+  ok: boolean;
   items: GalleryListItem[];
   exactGallery: GalleryListItem | undefined;
 }> {
-  const visibilityTargets = exactGallery ? [...items, exactGallery] : [...items];
-  const cacheFiltered = await filterHiddenGalleryItems(visibilityTargets, {
-    db: null,
+  const verifyItems = options?.verifyItems ?? true;
+  const verifyExactGallery = options?.verifyExactGallery ?? true;
+  const strictTargets: GalleryListItem[] = [];
+  const allTargets: GalleryListItem[] = exactGallery
+    ? [...items, exactGallery]
+    : [...items];
+
+  if (verifyItems) {
+    strictTargets.push(...items);
+  }
+  if (verifyExactGallery && exactGallery) {
+    strictTargets.push(exactGallery);
+  }
+
+  if (allTargets.length === 0) {
+    return {
+      ok: true,
+      items: [],
+      exactGallery: undefined,
+    };
+  }
+
+  const strictMode = strictTargets.length > 0;
+  const cacheFiltered = await filterHiddenGalleryItems(allTargets, {
+    db: strictMode ? options?.db : null,
+    preferRedisCache: true,
+    strict: strictMode,
   });
+  if (strictMode && !cacheFiltered.ok) {
+    return { ok: false, items: [], exactGallery: undefined };
+  }
+
   const visibleIdSet = new Set(cacheFiltered.items.map((item) => item.id));
   const visibleItems = items.filter((item) => visibleIdSet.has(item.id));
   const visibleExactGallery =
     exactGallery && visibleIdSet.has(exactGallery.id)
       ? exactGallery
       : undefined;
+
   return {
+    ok: true,
     items: visibleItems,
     exactGallery: visibleExactGallery,
   };
@@ -591,7 +667,9 @@ async function searchWithTrgm(
   offset: number,
   hasPgTrgm: boolean
 ): Promise<SearchGalleriesResult> {
-  const tokens = normalizedQuery.split(/\s+/).filter(Boolean);
+  const tokens = Array.from(
+    new Set(normalizedQuery.split(/\s+/).filter(Boolean))
+  ).slice(0, MAX_SEARCH_TOKENS);
   const { numericTokens, textTokens } = splitNumericTokens(tokens);
 
   if (sort !== "relevance") {
@@ -849,11 +927,11 @@ export function resolveBrowseDisplayTotal(
  * Load gallery search results via Next.js Data Cache, keeping queryless tagless
  * browse total counts in a parallel top-level cache entry (never nested `unstable_cache`).
  */
-export async function loadCachedGallerySearch(
+export async function loadCachedGallerySearchMeta(
   db: DbClient,
   cacheScope: string,
   params: SearchGalleriesParams & { cacheExtra?: string[] }
-): Promise<SearchGalleriesResult> {
+): Promise<{ data: SearchGalleriesResult; fromCache: boolean }> {
   const trimmedQ = params.q?.trim() ?? "";
   const category = params.category?.trim() || null;
   const tags = dedupeTags(params.tags ?? []);
@@ -863,7 +941,7 @@ export async function loadCachedGallerySearch(
   const extra = params.cacheExtra ?? [];
 
   if (!trimmedQ && tags.length === 0) {
-    const pagePromise = withSearchCache(
+    const pagePromise = withSearchCacheMeta(
       [
         cacheScope,
         "browse-v2",
@@ -886,7 +964,10 @@ export async function loadCachedGallerySearch(
         })
     );
     const totalPromise = getCachedBrowseGalleriesTotal(db, category);
-    const [page, cachedTotal] = await Promise.all([pagePromise, totalPromise]);
+    const [{ data: page, fromCache }, cachedTotal] = await Promise.all([
+      pagePromise,
+      totalPromise,
+    ]);
     const nextOffset = offset + page.items.length;
     const total = resolveBrowseDisplayTotal(
       page.total,
@@ -896,14 +977,17 @@ export async function loadCachedGallerySearch(
       page.has_next
     );
     return {
-      ...page,
-      total,
-      has_next: page.has_next,
-      next_offset: nextOffset,
+      data: {
+        ...page,
+        total,
+        has_next: page.has_next,
+        next_offset: nextOffset,
+      },
+      fromCache,
     };
   }
 
-  return withSearchCache(
+  return withSearchCacheMeta(
     [
       cacheScope,
       trimmedQ,
@@ -917,6 +1001,15 @@ export async function loadCachedGallerySearch(
     300,
     () => searchGalleries(db, params)
   );
+}
+
+export async function loadCachedGallerySearch(
+  db: DbClient,
+  cacheScope: string,
+  params: SearchGalleriesParams & { cacheExtra?: string[] }
+): Promise<SearchGalleriesResult> {
+  const { data } = await loadCachedGallerySearchMeta(db, cacheScope, params);
+  return data;
 }
 
 async function browseWithoutQuery(
@@ -980,12 +1073,15 @@ export async function searchGalleries(
   db: DbClient,
   params: SearchGalleriesParams = {}
 ): Promise<SearchGalleriesResult> {
-  const rawQuery = params.q?.trim() ?? "";
+  const rawQuery = (params.q?.trim() ?? "").slice(0, MAX_SEARCH_QUERY_LENGTH);
   const category = params.category?.trim() || null;
-  const tags = dedupeTags(params.tags ?? []);
+  const tags = dedupeTags(params.tags ?? []).slice(0, MAX_SEARCH_TAGS);
   const sort: SearchSort = params.sort ?? "relevance";
   const limit = Math.min(48, Math.max(1, Math.floor(params.limit ?? 12)));
-  const offset = Math.max(0, Math.floor(params.offset ?? 0));
+  const offset = Math.min(
+    MAX_SEARCH_OFFSET,
+    Math.max(0, Math.floor(params.offset ?? 0))
+  );
 
   if (!rawQuery) {
     const page = await browseWithoutQuery(

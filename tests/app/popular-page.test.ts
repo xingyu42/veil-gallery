@@ -52,6 +52,13 @@ vi.mock("next/link", () => ({
   },
 }));
 
+vi.mock("next/navigation", () => ({
+  useRouter: () => ({
+    replace: vi.fn(),
+    push: vi.fn(),
+  }),
+}));
+
 vi.mock("@/lib/gallery-views", () => ({
   getPopularGalleries: mocks.getPopularGalleries,
 }));
@@ -143,7 +150,7 @@ describe("PopularPage (/popular)", () => {
       })
     );
     expect(currentDayHtml).toContain("今日 12月6日");
-    expect(currentDayHtml).toContain('data-period=""');
+    expect(currentDayHtml).toContain('data-period="2026-12-06"');
 
     const prevLink = mocks.recordedLinks.find((l) => l.text === "上一期");
     expect(prevLink).toEqual({
@@ -178,9 +185,14 @@ describe("PopularPage (/popular)", () => {
       replace: true,
       text: "下一期",
     });
-    // Oldest retained week disables previous
+    // Navigate to oldest retained week (12 weeks before 2026-W49 = 2026-W37)
+    mocks.recordedLinks.length = 0;
+    const oldestWeekEl = await PopularPage({
+      searchParams: Promise.resolve({ window: "week", period: "2026-W37" }),
+    });
+    const oldestWeekHtml = renderToStaticMarkup(oldestWeekEl);
     expect(mocks.recordedLinks.find((l) => l.text === "上一期")).toBeUndefined();
-    expect(lastWeekHtml).toMatch(/aria-disabled="true"[^>]*>.*上一期/);
+    expect(oldestWeekHtml).toMatch(/aria-disabled="true"[^>]*>.*上一期/);
   });
 
   it("hides period stepper on all-time board and falls back safely to current period on invalid/future/expired period", async () => {
@@ -207,10 +219,10 @@ describe("PopularPage (/popular)", () => {
       })
     );
     expect(invalidMonthHtml).toContain("本月 2026年12月");
-    expect(invalidMonthHtml).toContain('data-period=""');
+    expect(invalidMonthHtml).toContain('data-period="2026-12"');
 
     const expiredDayEl = await PopularPage({
-      searchParams: Promise.resolve({ window: "day", period: "2026-12-01" }),
+      searchParams: Promise.resolve({ window: "day", period: "2026-11-01" }),
     });
     const expiredDayHtml = renderToStaticMarkup(expiredDayEl);
     expect(mocks.getPopularGalleries).toHaveBeenLastCalledWith(
@@ -236,5 +248,34 @@ describe("PopularPage (/popular)", () => {
       replace: true,
       text: "查看本期榜单",
     });
+  });
+
+  it("remounts InfinitePopular with a distinct React key whenever window or period changes", async () => {
+    const findInfiniteKey = (node: ReactNode): string | null => {
+      if (!node) return null;
+      if (Array.isArray(node)) {
+        for (const child of node) {
+          const hit = findInfiniteKey(child);
+          if (hit !== null) return hit;
+        }
+        return null;
+      }
+      if (!React.isValidElement(node)) return null;
+      const props = node.props as { window?: string; children?: ReactNode };
+      if (typeof props.window === "string" && node.key !== null) {
+        return String(node.key);
+      }
+      return findInfiniteKey(props.children);
+    };
+
+    const dayEl = await PopularPage({
+      searchParams: Promise.resolve({ window: "day" }),
+    });
+    const weekEl = await PopularPage({
+      searchParams: Promise.resolve({ window: "week", period: "2026-W48" }),
+    });
+
+    expect(findInfiniteKey(dayEl)).toBe("day:2026-12-06");
+    expect(findInfiniteKey(weekEl)).toBe("week:2026-W48");
   });
 });

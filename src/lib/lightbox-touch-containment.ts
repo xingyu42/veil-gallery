@@ -32,33 +32,39 @@ export function resolveTouchDirectionLock(
   return absX > absY ? "horizontal" : "vertical";
 }
 
+function canScrollAxis(
+  scrollPos: number,
+  maxScrollPos: number,
+  touchDelta: number
+): boolean {
+  if (maxScrollPos <= SCROLL_EPSILON_PX) return false;
+  if (touchDelta === 0) return true;
+  const scrollsForward = touchDelta < 0;
+  return scrollsForward
+    ? scrollPos < maxScrollPos - SCROLL_EPSILON_PX
+    : scrollPos > SCROLL_EPSILON_PX;
+}
+
 export function canElementScrollInDirection(
   metrics: ScrollableMetrics,
   axis: LockedTouchAxis,
-  delta: number
+  touchDelta: number
 ): boolean {
   if (axis === "vertical") {
     if (!SCROLLABLE_OVERFLOW_VALUES.has(metrics.overflowY)) return false;
-    const maxScrollTop = metrics.scrollHeight - metrics.clientHeight;
-    if (maxScrollTop <= SCROLL_EPSILON_PX) return false;
-    if (delta === 0) return true;
-    // Finger moving up (delta < 0) scrolls content downward (scrollTop increases).
-    if (delta < 0) {
-      return metrics.scrollTop < maxScrollTop - SCROLL_EPSILON_PX;
-    }
-    // Finger moving down (delta > 0) scrolls content upward (scrollTop decreases).
-    return metrics.scrollTop > SCROLL_EPSILON_PX;
+    return canScrollAxis(
+      metrics.scrollTop,
+      metrics.scrollHeight - metrics.clientHeight,
+      touchDelta
+    );
   }
 
   if (!SCROLLABLE_OVERFLOW_VALUES.has(metrics.overflowX)) return false;
-  const maxScrollLeft = metrics.scrollWidth - metrics.clientWidth;
-  if (maxScrollLeft <= SCROLL_EPSILON_PX) return false;
-  if (delta === 0) return true;
-  // Finger moving left (delta < 0) scrolls content rightward (scrollLeft increases).
-  if (delta < 0) {
-    return metrics.scrollLeft < maxScrollLeft - SCROLL_EPSILON_PX;
-  }
-  return metrics.scrollLeft > SCROLL_EPSILON_PX;
+  return canScrollAxis(
+    metrics.scrollLeft,
+    metrics.scrollWidth - metrics.clientWidth,
+    touchDelta
+  );
 }
 
 export function shouldPreventLightboxTouchMove({
@@ -92,36 +98,38 @@ function hasScrollableAncestorForAxis(
   target: EventTarget | null,
   boundary: Element,
   axis: LockedTouchAxis,
-  delta: number,
+  touchDelta: number,
   getStyle: (el: Element) => Pick<CSSStyleDeclaration, "overflowX" | "overflowY">
 ): boolean {
   let current = resolveStartElement(target);
   while (current && current !== boundary) {
     const style = getStyle(current);
-    const metrics: ScrollableMetrics = {
-      overflowX: style.overflowX ?? "visible",
-      overflowY: style.overflowY ?? "visible",
-      scrollWidth: current.scrollWidth,
-      clientWidth: current.clientWidth,
-      scrollHeight: current.scrollHeight,
-      clientHeight: current.clientHeight,
-      scrollLeft: current.scrollLeft,
-      scrollTop: current.scrollTop,
-    };
-    if (canElementScrollInDirection(metrics, axis, delta)) {
-      return true;
+    const overflow =
+      axis === "vertical"
+        ? (style.overflowY ?? "visible")
+        : (style.overflowX ?? "visible");
+    if (SCROLLABLE_OVERFLOW_VALUES.has(overflow)) {
+      const canScroll =
+        axis === "vertical"
+          ? canScrollAxis(
+              current.scrollTop,
+              current.scrollHeight - current.clientHeight,
+              touchDelta
+            )
+          : canScrollAxis(
+              current.scrollLeft,
+              current.scrollWidth - current.clientWidth,
+              touchDelta
+            );
+      if (canScroll) {
+        return true;
+      }
     }
     current = current.parentElement;
   }
   return false;
 }
 
-/**
- * Attaches iOS Safari touch scroll containment & page-zoom isolation to the
- * lightbox portal root. Preserves native vertical scrolling inside scrollable
- * drawers and horizontal scrolling inside the thumbnail filmstrip while
- * isolating non-scrollable HUD drags and Safari gesture pinch zoom.
- */
 export function attachLightboxTouchContainment(
   rootEl: HTMLElement,
   options?: TouchContainmentOptions

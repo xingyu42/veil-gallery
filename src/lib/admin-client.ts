@@ -145,29 +145,40 @@ export interface AdminBatchResult<TItem> {
   succeeded: number;
   failed: number;
   skipped: number;
+  aborted?: boolean;
   errors: Array<{ item: TItem; error: string }>;
 }
 
-/**
- * Execute administrative mutations sequentially over a selected list so each
- * actual change records its own audit entry without overwhelming upstream limits.
- */
 export async function runAdminBatch<TItem>(
   items: readonly TItem[],
   worker: (item: TItem) => Promise<AdminBatchItemOutcome>,
   options: {
     onProgress?: (completed: number, total: number) => void;
+    signal?: AbortSignal;
   } = {}
 ): Promise<AdminBatchResult<TItem>> {
   const total = items.length;
   let succeeded = 0;
   let failed = 0;
   let skipped = 0;
+  let aborted = false;
   const errors: Array<{ item: TItem; error: string }> = [];
 
   for (let i = 0; i < total; i += 1) {
+    if (options.signal?.aborted) {
+      aborted = true;
+      break;
+    }
     const item = items[i]!;
-    const outcome = await worker(item);
+    let outcome: AdminBatchItemOutcome;
+    try {
+      outcome = await worker(item);
+    } catch (err) {
+      outcome = {
+        ok: false,
+        error: err instanceof Error && err.message ? err.message : "操作失败",
+      };
+    }
     if (outcome.ok) {
       if (outcome.skipped) {
         skipped += 1;
@@ -184,7 +195,23 @@ export async function runAdminBatch<TItem>(
     options.onProgress?.(i + 1, total);
   }
 
-  return { total, succeeded, failed, skipped, errors };
+  return aborted
+    ? { total, succeeded, failed, skipped, aborted: true, errors }
+    : { total, succeeded, failed, skipped, errors };
+}
+
+export function formatBatchFailureDetails<TItem>(
+  errors: ReadonlyArray<{ item: TItem; error: string }>,
+  formatItem: (item: TItem) => string,
+  maxItems = 3
+): string {
+  if (errors.length === 0) return "";
+  const shown = errors
+    .slice(0, maxItems)
+    .map((entry) => `${formatItem(entry.item)}：${entry.error}`);
+  const remaining = errors.length - shown.length;
+  const suffix = remaining > 0 ? `；另有 ${remaining} 项失败` : "";
+  return `部分失败（共 ${errors.length} 项）：${shown.join("；")}${suffix}`;
 }
 
 export interface AdminBatchSummary {
@@ -192,9 +219,6 @@ export interface AdminBatchSummary {
   message: string;
 }
 
-/**
- * Build a concise, jargon-free summary toast for completed admin batch actions.
- */
 export function formatBatchSummary(
   actionLabel: string,
   counts: { succeeded: number; failed: number; skipped?: number }

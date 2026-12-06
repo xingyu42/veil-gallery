@@ -2,19 +2,22 @@ import { NextRequest, NextResponse } from "next/server";
 import { parsePositiveIntId } from "@/lib/account-types";
 import { getDb } from "@/lib/db";
 import { sanitizeDbErrorMessage } from "@/lib/db-error";
-import { filterHiddenGalleryItems, isGalleryHidden } from "@/lib/gallery-hidden";
+import {
+  checkGalleryVisibility,
+  filterHiddenGalleryItems,
+} from "@/lib/gallery-hidden";
 import {
   DEFAULT_RELATED_LIMIT,
   findRelatedGalleries,
   MAX_RELATED_LIMIT,
 } from "@/lib/related-galleries";
-import { withSearchCache } from "@/lib/search-cache";
+import { withSearchCacheMeta } from "@/lib/search-cache";
 import { parseStrictPositiveInt } from "@/lib/search-sql";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
-const CDN_CACHE_CONTROL = "public, s-maxage=300, stale-while-revalidate=1800";
+const RESPONSE_CACHE_CONTROL = "private, no-store";
 
 function degradedResponse() {
   return NextResponse.json(
@@ -55,11 +58,15 @@ export async function GET(
     limit = Math.min(MAX_RELATED_LIMIT, parsedLimit);
   }
 
-  if (await isGalleryHidden(galleryId)) {
+  const targetVisibility = await checkGalleryVisibility(galleryId);
+  if (targetVisibility === "hidden") {
     return NextResponse.json(
       { error: "Not Found" },
       { status: 404, headers: { "Cache-Control": "no-store" } }
     );
+  }
+  if (targetVisibility === "unknown") {
+    return degradedResponse();
   }
 
   try {
@@ -68,7 +75,7 @@ export async function GET(
       return degradedResponse();
     }
 
-    const result = await withSearchCache(
+    const { data: result, fromCache } = await withSearchCacheMeta(
       ["gallery-related", String(galleryId), String(limit)],
       300,
       () => findRelatedGalleries(db, galleryId, limit)
@@ -81,10 +88,19 @@ export async function GET(
       );
     }
 
-    const filtered = await filterHiddenGalleryItems(result.items, {
-      db: null,
-    });
-    const visibleItems = filtered.items
+    let visibleCandidates = result.items;
+    if (visibleCandidates.length > 0) {
+      const filtered = await filterHiddenGalleryItems(visibleCandidates, {
+        db: fromCache ? db : null,
+        preferRedisCache: true,
+        strict: fromCache,
+      });
+      if (fromCache && !filtered.ok) {
+        return degradedResponse();
+      }
+      visibleCandidates = filtered.items;
+    }
+    const visibleItems = visibleCandidates
       .filter((item) => item.id !== galleryId)
       .slice(0, limit);
     const sameModelSet = new Set(result.sameModelIds);
@@ -101,7 +117,7 @@ export async function GET(
       },
       {
         headers: {
-          "Cache-Control": CDN_CACHE_CONTROL,
+          "Cache-Control": RESPONSE_CACHE_CONTROL,
         },
       }
     );

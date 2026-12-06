@@ -39,3 +39,27 @@ export async function withSearchCache<T>(
     throw error;
   }
 }
+
+/**
+ * Same as `withSearchCache`, while reporting whether the returned value was served
+ * from Next.js Data Cache (`fromCache: true`) or freshly loaded from the origin
+ * loader (`fromCache: false`).
+ */
+export async function withSearchCacheMeta<T>(
+  keyParts: readonly string[],
+  revalidateSeconds: number,
+  loader: () => Promise<T>,
+  extraTags?: readonly string[]
+): Promise<{ data: T; fromCache: boolean }> {
+  let ranLoader = false;
+  const data = await withSearchCache(
+    keyParts,
+    revalidateSeconds,
+    async () => {
+      ranLoader = true;
+      return loader();
+    },
+    extraTags
+  );
+  return { data, fromCache: !ranLoader };
+}

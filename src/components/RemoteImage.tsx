@@ -160,13 +160,26 @@ export default function RemoteImage({
     );
   }
 
+  const hasOpacityTransition = className
+    .split(/\s+/)
+    .some(
+      (token) =>
+        token === "transition" ||
+        token === "transition-opacity" ||
+        token === "transition-all"
+    );
+
+  // Above-the-fold priority images (LCP candidates) must never start at opacity-0
+  // in SSR HTML, otherwise Chrome defers LCP until client JS hydration finishes.
+  const hideUntilLoaded = !loaded && !priority;
+
   const imgClassName = [
     fill ? "relative" : "",
-    /\btransition(?:-opacity|-all)?\b/.test(className)
+    priority || hasOpacityTransition
       ? ""
       : "transition-opacity duration-150 ease-[var(--ease-out)]",
     className,
-    !loaded ? "opacity-0" : "",
+    hideUntilLoaded ? "opacity-0" : "",
   ]
     .filter(Boolean)
     .join(" ");

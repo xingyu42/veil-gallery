@@ -293,4 +293,19 @@ describe("RemoteImage fill fade-in, warm cache, and Canonical Image URL contract
     expect(String(retriedImg!.props.src)).not.toContain("?");
     expect(String(retriedImg!.props.className)).toContain("opacity-0");
   });
+
+  it("renders priority LCP images without opacity-0 in SSR HTML so preloaded covers paint before hydration", () => {
+    const ssrHtml = renderToStaticMarkup(
+      createElement(RemoteImage, {
+        id: 4044,
+        alt: "Hero LCP cover",
+        className: "h-full w-full object-cover",
+        priority: true,
+      })
+    );
+    expect(ssrHtml).toContain('src="/api/image/4044"');
+    expect(ssrHtml).toContain('loading="eager"');
+    expect(ssrHtml).toContain('fetchPriority="high"');
+    expect(ssrHtml).not.toMatch(/<img[^>]*class="[^"]*\bopacity-0\b[^"]*"/);
+  });
 });

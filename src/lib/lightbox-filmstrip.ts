@@ -88,10 +88,6 @@ function findLastVisibleIndex(
   return result;
 }
 
-/**
- * Computes the mounted thumbnail index range around the current scroll viewport
- * using O(log N) binary search over precomputed monotonic offsets.
- */
 export function computeFilmstripVirtualRange({
   starts,
   widths,

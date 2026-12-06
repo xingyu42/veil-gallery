@@ -18,7 +18,11 @@ import {
   User,
 } from "lucide-react";
 import { saveAdminReturnPath } from "@/lib/admin-client";
-import { notifyBeforeFeedLeave } from "@/lib/feed-scroll-cache";
+import {
+  canonicalizeRelativeUrl,
+  getCurrentRelativeUrl,
+  notifyBeforeFeedLeave,
+} from "@/lib/feed-scroll-cache";
 import { markInAppNavigation } from "@/lib/in-app-navigation";
 import { useSearchHistory } from "@/lib/search-history";
 import {
@@ -26,7 +30,9 @@ import {
   shouldHandleSearchShortcut,
 } from "@/lib/search-jump";
 import { useAuth } from "./AuthProvider";
-import SearchHistoryDropdown from "./SearchHistoryDropdown";
+import SearchHistoryDropdown, {
+  useSearchHistoryListbox,
+} from "./SearchHistoryDropdown";
 import { useTheme } from "./ThemeProvider";
 
 const HEADER_SCROLL_THRESHOLD_PX = 8;
@@ -159,7 +165,7 @@ export default function Header() {
     }
     const target = trimmed ? `/search?q=${encodeURIComponent(trimmed)}` : "/search";
     if (pathname === "/search" && typeof window !== "undefined") {
-      if (window.location.pathname + window.location.search !== target) {
+      if (getCurrentRelativeUrl() !== canonicalizeRelativeUrl(target)) {
         window.history.pushState(null, "", target);
       }
       window.dispatchEvent(
@@ -174,6 +180,23 @@ export default function Header() {
     e.preventDefault();
     navigateSearch(query);
   };
+
+  const historyOpen = searchFocused && !query.trim() && history.length > 0;
+  const historyListbox = useSearchHistoryListbox({
+    open: historyOpen,
+    items: history,
+    onSelect: (term) => {
+      setQuery(term);
+      navigateSearch(term);
+    },
+    onRemove: removeTerm,
+    onClose: () => setSearchFocused(false),
+    onOpen: () => {
+      if (!query.trim() && history.length > 0) {
+        setSearchFocused(true);
+      }
+    },
+  });
 
   return (
     <header
@@ -224,12 +247,15 @@ export default function Header() {
           className="hidden w-full min-w-0 justify-center md:flex"
         >
           <SearchHistoryDropdown
-            open={searchFocused && !query.trim() && history.length > 0}
+            open={historyOpen}
             onOpenChange={(nextOpen) => {
               if (!nextOpen) setSearchFocused(false);
             }}
             anchorClassName="relative flex w-full max-w-md items-center"
             items={history}
+            listboxId={historyListbox.listboxId}
+            activeIndex={historyListbox.activeIndex}
+            onActiveIndexChange={historyListbox.setActiveIndex}
             onSelect={(term) => {
               setQuery(term);
               navigateSearch(term);
@@ -245,15 +271,12 @@ export default function Header() {
             <input
               ref={searchInputRef}
               type="search"
+              {...historyListbox.inputAriaProps}
               value={query}
               onChange={(e) => setQuery(e.target.value)}
               onFocus={() => setSearchFocused(true)}
               onBlur={() => setSearchFocused(false)}
-              onKeyDown={(e) => {
-                if (e.key === "Escape") {
-                  setSearchFocused(false);
-                }
-              }}
+              onKeyDown={historyListbox.handleKeyDown}
               placeholder="搜索模特、厂牌、期号..."
               aria-label="搜索图集"
               aria-keyshortcuts="/ Control+K Meta+K"

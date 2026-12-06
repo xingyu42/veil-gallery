@@ -26,6 +26,8 @@ function safeRevalidate(fn: () => void): void {
   }
 }
 
+export type GalleryVisibilityState = "visible" | "hidden" | "unknown";
+
 export function safeRevalidateCatalogCaches(galleryId: number): void {
   safeRevalidate(() => revalidatePath(`/gallery/${galleryId}`));
   safeRevalidate(() => revalidateTag(PUBLIC_CATALOG_CACHE_TAG));
@@ -33,6 +35,7 @@ export function safeRevalidateCatalogCaches(galleryId: number): void {
   safeRevalidate(() => revalidatePath("/search"));
   safeRevalidate(() => revalidatePath("/popular"));
   safeRevalidate(() => revalidatePath(`/api/gallery/${galleryId}/images`));
+  safeRevalidate(() => revalidatePath(`/api/gallery/${galleryId}/related`));
 }
 
 async function backfillVisibilityCache(
@@ -253,10 +256,11 @@ async function readHiddenIdsFromRedis(
   ids: readonly number[]
 ): Promise<{ ok: boolean; hiddenIds: Set<number> }> {
   const hiddenIds = new Set<number>();
-  const unresolved: number[] = [];
+  const needSetCheck: number[] = [];
+  const unresolvedSet = new Set<number>();
   let checkedAny = false;
   let setChecked = false;
-  let setHitCount = 0;
+  let unresolvedHitCount = 0;
 
   try {
     if (typeof (redis as { mget?: unknown }).mget === "function") {
@@ -269,8 +273,13 @@ async function readHiddenIdsFromRedis(
         const val = Array.isArray(values) ? values[i] : null;
         if (val === "hidden") {
           hiddenIds.add(id);
-        } else if (val !== "visible") {
-          unresolved.push(id);
+        } else {
+          // Even cached "visible" entries must be cross-checked against gallery:hidden
+          // so a stale visibility mirror can never bypass a confirmed hide.
+          needSetCheck.push(id);
+          if (val !== "visible") {
+            unresolvedSet.add(id);
+          }
         }
       }
     } else if (typeof (redis as { get?: unknown }).get === "function") {
@@ -283,27 +292,37 @@ async function readHiddenIdsFromRedis(
         const val = values[i];
         if (val === "hidden") {
           hiddenIds.add(id);
-        } else if (val !== "visible") {
-          unresolved.push(id);
+        } else {
+          needSetCheck.push(id);
+          if (val !== "visible") {
+            unresolvedSet.add(id);
+          }
         }
       }
     } else {
-      unresolved.push(...ids);
+      for (const id of ids) {
+        needSetCheck.push(id);
+        unresolvedSet.add(id);
+      }
     }
 
-    if (unresolved.length > 0) {
+    if (needSetCheck.length > 0) {
       if (typeof (redis as { smismember?: unknown }).smismember === "function") {
         checkedAny = true;
         setChecked = true;
         const flags = await redis.smismember(
           GALLERY_HIDDEN_SET_KEY,
-          unresolved.map(String)
+          needSetCheck.map(String)
         );
-        if (Array.isArray(flags)) {
-          for (let i = 0; i < unresolved.length; i += 1) {
-            if (Number(flags[i]) === 1) {
-              hiddenIds.add(unresolved[i]!);
-              setHitCount += 1;
+        if (!Array.isArray(flags) || flags.length !== needSetCheck.length) {
+          return { ok: false, hiddenIds };
+        }
+        for (let i = 0; i < needSetCheck.length; i += 1) {
+          const id = needSetCheck[i]!;
+          if (Number(flags[i]) === 1) {
+            hiddenIds.add(id);
+            if (unresolvedSet.has(id)) {
+              unresolvedHitCount += 1;
             }
           }
         }
@@ -313,28 +332,34 @@ async function readHiddenIdsFromRedis(
         checkedAny = true;
         setChecked = true;
         const flags = await Promise.all(
-          unresolved.map((id) =>
+          needSetCheck.map((id) =>
             redis.sismember(GALLERY_HIDDEN_SET_KEY, String(id))
           )
         );
-        for (let i = 0; i < unresolved.length; i += 1) {
+        for (let i = 0; i < needSetCheck.length; i += 1) {
+          const id = needSetCheck[i]!;
           if (Number(flags[i]) === 1) {
-            hiddenIds.add(unresolved[i]!);
-            setHitCount += 1;
+            hiddenIds.add(id);
+            if (unresolvedSet.has(id)) {
+              unresolvedHitCount += 1;
+            }
           }
         }
+      } else if (unresolvedSet.size > 0) {
+        return { ok: false, hiddenIds };
       }
     }
 
     if (!checkedAny) {
-      return { ok: false, hiddenIds: new Set<number>() };
+      return { ok: false, hiddenIds };
     }
 
-    if (unresolved.length > 0) {
+    if (unresolvedSet.size > 0) {
       if (!setChecked) {
-        return { ok: false, hiddenIds: new Set<number>() };
+        return { ok: false, hiddenIds };
       }
-      const allUnresolvedConfirmedHidden = setHitCount === unresolved.length;
+      const allUnresolvedConfirmedHidden =
+        unresolvedHitCount === unresolvedSet.size;
       if (!allUnresolvedConfirmedHidden) {
         const canProbeReady =
           typeof (redis as { get?: unknown }).get === "function" ||
@@ -342,10 +367,10 @@ async function readHiddenIdsFromRedis(
         if (canProbeReady) {
           const initialized = await isRedisHiddenSetInitialized(redis);
           if (!initialized) {
-            return { ok: false, hiddenIds: new Set<number>() };
+            return { ok: false, hiddenIds };
           }
-        } else if (setHitCount === 0) {
-          return { ok: false, hiddenIds: new Set<number>() };
+        } else {
+          return { ok: false, hiddenIds };
         }
       }
     }
@@ -356,13 +381,14 @@ async function readHiddenIdsFromRedis(
       "[gallery-hidden] Redis batch lookup failed:",
       sanitizeDbErrorMessage(error)
     );
-    return { ok: false, hiddenIds: new Set<number>() };
+    return { ok: false, hiddenIds };
   }
 }
 
 async function resolveHiddenGalleryIds(
   galleryIds: readonly number[],
-  dbClient?: DbClient | null
+  dbClient?: DbClient | null,
+  options?: { preferRedisCache?: boolean }
 ): Promise<{ ok: boolean; hiddenIds: Set<number> }> {
   const ids = Array.from(
     new Set(
@@ -373,6 +399,14 @@ async function resolveHiddenGalleryIds(
   );
   if (ids.length === 0) {
     return { ok: true, hiddenIds: new Set<number>() };
+  }
+
+  const redis = getRedis();
+  if (options?.preferRedisCache && redis) {
+    const redisResult = await readHiddenIdsFromRedis(redis, ids);
+    if (redisResult.ok) {
+      return redisResult;
+    }
   }
 
   let db: DbClient | null = null;
@@ -407,7 +441,6 @@ async function resolveHiddenGalleryIds(
           hiddenIds.add(hiddenId);
         }
       }
-      const redis = getRedis();
       if (redis) {
         await syncHiddenIdsFromDbRead(redis, hiddenIds);
       }
@@ -420,8 +453,7 @@ async function resolveHiddenGalleryIds(
     }
   }
 
-  const redis = getRedis();
-  if (redis) {
+  if (!options?.preferRedisCache && redis) {
     const redisResult = await readHiddenIdsFromRedis(redis, ids);
     if (redisResult.ok) {
       return redisResult;
@@ -429,7 +461,7 @@ async function resolveHiddenGalleryIds(
     return { ok: false, hiddenIds: new Set<number>() };
   }
 
-  if (!dbConfigured) {
+  if (!dbConfigured && !redis) {
     return { ok: true, hiddenIds: new Set<number>() };
   }
 
@@ -455,24 +487,27 @@ export interface FilterHiddenGalleryItemsResult<T> {
 
 /**
  * Filter hidden galleries out of a list of catalog items.
- * When `strict: true` and at least one backing store (DB or Redis) is configured but ALL
- * configured stores fail, returns `{ ok: false, items: [] }` (fail-closed) so unfiltered
- * upstream fallback payloads are never exposed.
+ * Defaults to `strict: true` (fail-closed): when backing stores are configured
+ * but visibility cannot be confirmed, returns `{ ok: false, items: [] }`.
+ * Set `preferRedisCache: true` for post-cache verification (checks Redis mirror
+ * first, then falls back to one authoritative batch Neon query when cold).
  */
 export async function filterHiddenGalleryItems<T extends { id: number }>(
   items: readonly T[],
-  options?: { db?: DbClient | null; strict?: boolean }
+  options?: { db?: DbClient | null; strict?: boolean; preferRedisCache?: boolean }
 ): Promise<FilterHiddenGalleryItemsResult<T>> {
   if (items.length === 0) {
     return { ok: true, items: [] };
   }
 
+  const strict = options?.strict ?? true;
   const result = await resolveHiddenGalleryIds(
     items.map((item) => item.id),
-    options?.db
+    options?.db,
+    { preferRedisCache: options?.preferRedisCache }
   );
 
-  if (!result.ok && options?.strict) {
+  if (!result.ok && strict) {
     return { ok: false, items: [] };
   }
 
@@ -487,27 +522,41 @@ export async function filterHiddenGalleryItems<T extends { id: number }>(
 }
 
 /**
- * Determine whether a gallery is currently hidden (`hidden_at IS NOT NULL`).
- * 1. Checks TTL-bounded Redis visibility key `gallery:vis:{id}` (`"hidden"` / `"visible"` —
- *    zero DB queries on both hidden and visible cache hits).
- * 2. On cache miss, queries Neon Postgres authoritatively and backfills via
- *    `SET gallery:vis:{id} <status> EX 300 NX` to avoid clobbering concurrent hide/unhide writes.
- * 3. Falls back to Redis Set `gallery:hidden` only when DB is unavailable or errors.
+ * Resolve tri-state gallery visibility (`"visible" | "hidden" | "unknown"`):
+ * 1. Checks Redis `gallery:vis:{id}` and cross-checks `gallery:hidden` so a stale
+ *    `"visible"` cache mirror can never bypass a confirmed hide.
+ * 2. On miss or Redis error, queries Neon Postgres authoritatively and backfills
+ *    via `SET gallery:vis:{id} <status> EX 300 NX`.
+ * 3. When DB is unavailable or errors, falls back to Redis `gallery:hidden` ONLY
+ *    if the member is confirmed hidden (`1`) or the full mirror is marked ready
+ *    (`gallery:hidden:ready = "1"`).
+ * 4. Returns `"unknown"` whenever visibility cannot be confirmed from a configured
+ *    store, allowing callers to fail closed.
  */
-export async function isGalleryHidden(
+export async function checkGalleryVisibility(
   galleryId: number,
   dbClient?: DbClient | null
-): Promise<boolean> {
+): Promise<GalleryVisibilityState> {
   const id = parsePositiveIntId(galleryId);
-  if (id === null) return false;
+  if (id === null) return "unknown";
 
   const member = String(id);
   const redis = getRedis();
   if (redis && typeof (redis as { get?: unknown }).get === "function") {
     try {
       const cached = await redis.get<string | null>(galleryVisibilityKey(id));
-      if (cached === "hidden") return true;
-      if (cached === "visible") return false;
+      if (cached === "hidden") return "hidden";
+      if (cached === "visible") {
+        if (typeof (redis as { sismember?: unknown }).sismember === "function") {
+          const inHiddenSet = await redis.sismember(
+            GALLERY_HIDDEN_SET_KEY,
+            member
+          );
+          if (Number(inHiddenSet) === 1) return "hidden";
+          return "visible";
+        }
+        return "visible";
+      }
     } catch (error) {
       console.warn(
         "[gallery-hidden] Redis visibility get failed:",
@@ -517,12 +566,16 @@ export async function isGalleryHidden(
   }
 
   let db: DbClient | null = null;
+  let dbConfigured = false;
   if (dbClient !== undefined) {
     db = dbClient;
+    dbConfigured = dbClient !== null;
   } else {
     try {
       db = getDb();
+      dbConfigured = db !== null;
     } catch (error) {
+      dbConfigured = true;
       console.warn(
         "[gallery-hidden] getDb failed:",
         sanitizeDbErrorMessage(error)
@@ -551,7 +604,7 @@ export async function isGalleryHidden(
           }
         }
       }
-      return isHidden;
+      return isHidden ? "hidden" : "visible";
     } catch (error) {
       console.warn(
         "[gallery-hidden] DB lookup failed:",
@@ -564,17 +617,42 @@ export async function isGalleryHidden(
     try {
       const isMember = await redis.sismember(GALLERY_HIDDEN_SET_KEY, member);
       if (Number(isMember) === 1) {
-        return true;
+        return "hidden";
       }
+      const canProbeReady =
+        typeof (redis as { get?: unknown }).get === "function" ||
+        typeof (redis as { exists?: unknown }).exists === "function";
+      if (canProbeReady && (await isRedisHiddenSetInitialized(redis))) {
+        return "visible";
+      }
+      return "unknown";
     } catch (error) {
       console.warn(
         "[gallery-hidden] Redis sismember failed:",
         sanitizeDbErrorMessage(error)
       );
+      return "unknown";
     }
   }
 
-  return false;
+  if (!dbConfigured && !redis) {
+    return "visible";
+  }
+
+  return "unknown";
+}
+
+/**
+ * Fail-closed boolean check: returns `true` when a valid positive gallery ID is
+ * confirmed hidden OR its visibility cannot be verified from configured stores.
+ */
+export async function isGalleryHidden(
+  galleryId: number,
+  dbClient?: DbClient | null
+): Promise<boolean> {
+  const id = parsePositiveIntId(galleryId);
+  if (id === null) return false;
+  return (await checkGalleryVisibility(id, dbClient)) !== "visible";
 }
 
 export interface GalleryVisibilityMutationOptions {

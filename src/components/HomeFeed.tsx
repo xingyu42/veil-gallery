@@ -23,6 +23,8 @@ import {
 import {
   buildDiscoverFeedCacheKey,
   deleteFeedScrollSnapshot,
+  isPopRestorePendingForUrl,
+  readFeedScrollSnapshot,
 } from "@/lib/feed-scroll-cache";
 import { useMeCollection } from "@/lib/use-me-collection";
 import type {
@@ -141,10 +143,74 @@ export default function HomeFeed({
     reload: reloadSaved,
   } = savedCollection;
 
+  const loadFeedRef = useRef<((category: string | null) => Promise<void>) | null>(
+    null
+  );
+
   useEffect(() => {
     cancelPendingSwitch();
     setLoadingCategory(false);
     setCategoryPickerMode("closed");
+
+    if (typeof window !== "undefined" && window.location.pathname === "/") {
+      const params = new URLSearchParams(window.location.search);
+      const urlTab: "feed" | "saved" =
+        params.get("tab") === "saved" ? "saved" : "feed";
+      const urlCategory = params.get("category")?.trim() || null;
+
+      if (urlTab !== initialTab || urlCategory !== initialCategory) {
+        if (!initialCategory && initialPage) {
+          setLatestPage(initialPage);
+        }
+        if (urlTab === "saved") {
+          setActiveTab("saved");
+          setActiveCategory(null);
+          return;
+        }
+        setActiveTab("feed");
+        setActiveCategory(urlCategory);
+        setCategoryError(null);
+        setRetryError(null);
+
+        const urlExpected = urlCategory
+          ? `/?category=${encodeURIComponent(urlCategory)}`
+          : "/";
+        const snapshot = isPopRestorePendingForUrl(urlExpected)
+          ? readFeedScrollSnapshot<{
+              items: GalleryListItem[];
+              offset: number;
+              source: "index" | "upstream";
+              hasMore: boolean;
+            }>(buildDiscoverFeedCacheKey(urlCategory))
+          : null;
+
+        if (snapshot && Array.isArray(snapshot.state?.items) && snapshot.state.items.length > 0) {
+          setDisplayedFeed({
+            category: urlCategory,
+            page: {
+              items: snapshot.state.items,
+              total: snapshot.state.items.length,
+              limit: 24,
+              offset: 0,
+              next_offset: snapshot.state.offset,
+              has_next: Boolean(snapshot.state.hasMore),
+              source: snapshot.state.source ?? "index",
+            },
+          });
+          return;
+        }
+
+        if (urlCategory === null && initialCategory === null && initialPage) {
+          setDisplayedFeed({ category: null, page: initialPage });
+          return;
+        }
+
+        setDisplayedFeed(null);
+        void loadFeedRef.current?.(urlCategory);
+        return;
+      }
+    }
+
     setActiveTab(initialTab);
     setActiveCategory(initialCategory);
     setDisplayedFeed(
@@ -249,6 +315,8 @@ export default function HomeFeed({
     },
     [startTransition]
   );
+
+  loadFeedRef.current = loadFeed;
 
   const scheduleLoadFeed = useCallback(
     (category: string | null) => {

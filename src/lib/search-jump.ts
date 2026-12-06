@@ -1,8 +1,6 @@
 import { parsePositiveIntId } from "./account-types";
 import { isEditableElement } from "./dom-helpers";
 
-export { isEditableElement };
-
 export interface DirectGalleryJump {
   galleryId: number;
   source: "id-prefix" | "gallery-url";
@@ -46,10 +44,6 @@ function normalizeOrigin(origin: string | null | undefined): string | null {
   }
 }
 
-/**
- * Parse explicit `id:<number>` syntax or same-site `/gallery/<number>` detail URLs.
- * Intentionally returns `null` for pure numeric strings so series-number search is never hijacked.
- */
 export function parseDirectGalleryJump(
   raw: string,
   options?: DirectGalleryJumpOptions
@@ -89,9 +83,6 @@ export function parseDirectGalleryJump(
   return null;
 }
 
-/**
- * Determine whether a global desktop keydown event should focus the top search input.
- */
 export function shouldHandleSearchShortcut(
   event: SearchShortcutEventLike,
   context?: SearchShortcutContext

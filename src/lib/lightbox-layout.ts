@@ -1,5 +1,5 @@
 import { parseGalleryTitle, type ParsedGalleryTitle } from "@/lib/gallery-title";
-import { cleanDisplayTags } from "@/lib/search-tag-utils";
+import { cleanDisplayTags, dedupeTags } from "@/lib/search-tag-utils";
 import type { GalleryImage, ImageMeta } from "@/lib/types";
 
 export const LIGHTBOX_DESKTOP_SIDEBAR_WIDTH_PX = 320;
@@ -234,23 +234,13 @@ function formatReleaseDateLabel(raw?: string | null): string | null {
 
 function collectUniqueModels(meta: ImageMeta | null): string[] {
   if (!meta) return [];
-  const seen = new Set<string>();
-  const models: string[] = [];
   const candidates = [
     meta.model_name_cn,
     meta.model_name,
     meta.gallery?.model_name_cn,
     meta.gallery?.model_name,
-  ];
-  for (const raw of candidates) {
-    const trimmed = raw?.trim();
-    if (!trimmed) continue;
-    const key = trimmed.normalize("NFKC").toLowerCase();
-    if (seen.has(key)) continue;
-    seen.add(key);
-    models.push(trimmed);
-  }
-  return models;
+  ].filter((v): v is string => typeof v === "string");
+  return dedupeTags(candidates);
 }
 
 export function resolveImageMetadataSections({

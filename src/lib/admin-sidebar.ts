@@ -1,10 +1,16 @@
 import { isEditableElement } from "./dom-helpers";
 
 export const ADMIN_SIDEBAR_COLLAPSED_KEY = "veil:admin-sidebar-collapsed";
+export const ADMIN_SIDEBAR_PREF_KEY = "veil_admin_sidebar";
 
-/**
- * Read persisted desktop sidebar collapse state safely in SSR and restricted storage.
- */
+export function parseAdminSidebarPreference(
+  raw: string | undefined | null
+): boolean | undefined {
+  if (raw === "1") return true;
+  if (raw === "0") return false;
+  return undefined;
+}
+
 export function readAdminSidebarCollapsed(): boolean {
   if (typeof window === "undefined") return false;
   try {
@@ -14,19 +20,17 @@ export function readAdminSidebarCollapsed(): boolean {
   }
 }
 
-/**
- * Persist desktop sidebar collapse state safely without failing in private browsing.
- */
 export function writeAdminSidebarCollapsed(collapsed: boolean): void {
   if (typeof window === "undefined") return;
+  const value = collapsed ? "1" : "0";
   try {
-    window.localStorage.setItem(
-      ADMIN_SIDEBAR_COLLAPSED_KEY,
-      collapsed ? "1" : "0"
-    );
-  } catch {
-    // Ignore storage quota or private-mode restrictions.
-  }
+    window.localStorage.setItem(ADMIN_SIDEBAR_COLLAPSED_KEY, value);
+  } catch {}
+  try {
+    if (typeof document !== "undefined") {
+      document.cookie = `${ADMIN_SIDEBAR_PREF_KEY}=${value}; path=/; max-age=31536000; samesite=lax`;
+    }
+  } catch {}
 }
 
 interface SidebarShortcutEventLike {
@@ -39,9 +43,6 @@ interface SidebarShortcutEventLike {
   target?: EventTarget | null;
 }
 
-/**
- * Match `Cmd + B` (macOS) or `Ctrl + B` (Windows/Linux) outside editable controls.
- */
 export function isSidebarToggleShortcut(
   event: SidebarShortcutEventLike
 ): boolean {

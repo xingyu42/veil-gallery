@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ACCOUNT_UNAVAILABLE_MESSAGE } from "@/lib/account-types";
 import {
   ADMIN_RETURN_STORAGE_KEY,
+  formatBatchFailureDetails,
   formatBatchSummary,
   formatUtc8DateTime,
   requestAdminJson,
@@ -182,11 +183,17 @@ describe("admin-client", () => {
   it("runAdminBatch executes sequentially, reports progress, and aggregates succeeded/failed/skipped outcomes", async () => {
     const order: number[] = [];
     const progressCalls: Array<[number, number]> = [];
+    let inFlight = 0;
+    let maxInFlight = 0;
 
     const result = await runAdminBatch(
       [10, 20, 30, 40],
       async (id) => {
+        inFlight += 1;
+        maxInFlight = Math.max(maxInFlight, inFlight);
+        await Promise.resolve();
         order.push(id);
+        inFlight -= 1;
         if (id === 20) return { ok: false, error: "无权限" };
         if (id === 30) return { ok: true, skipped: true };
         return { ok: true };
@@ -196,6 +203,7 @@ describe("admin-client", () => {
       }
     );
 
+    expect(maxInFlight).toBe(1);
     expect(order).toEqual([10, 20, 30, 40]);
     expect(progressCalls).toEqual([
       [1, 4],
@@ -208,6 +216,37 @@ describe("admin-client", () => {
     expect(result.failed).toBe(1);
     expect(result.skipped).toBe(1);
     expect(result.errors).toEqual([{ item: 20, error: "无权限" }]);
+
+    // Stops cleanly on AbortSignal and converts thrown errors into failed outcomes
+    const controller = new AbortController();
+    const seen: number[] = [];
+    const abortedRes = await runAdminBatch(
+      [1, 2, 3],
+      async (id) => {
+        seen.push(id);
+        if (id === 1) throw new Error("网络超时");
+        controller.abort();
+        return { ok: true };
+      },
+      { signal: controller.signal }
+    );
+    expect(seen).toEqual([1, 2]);
+    expect(abortedRes.aborted).toBe(true);
+    expect(abortedRes.failed).toBe(1);
+    expect(abortedRes.succeeded).toBe(1);
+    expect(abortedRes.errors).toEqual([{ item: 1, error: "网络超时" }]);
+
+    expect(
+      formatBatchFailureDetails(
+        [
+          { item: 101, error: "无权限" },
+          { item: 102, error: "网络超时" },
+          { item: 103, error: "已删除" },
+          { item: 104, error: "限流" },
+        ],
+        (id) => `#${id}`
+      )
+    ).toBe("部分失败（共 4 项）：#101：无权限；#102：网络超时；#103：已删除；另有 1 项失败");
   });
 
   it("formatBatchSummary classifies full success, partial failure, total failure, and all-skipped outcomes", () => {

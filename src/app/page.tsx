@@ -12,7 +12,7 @@ import {
 } from "@/lib/search-categories";
 import {
   isGalleryIndexReady,
-  loadCachedGallerySearch,
+  loadCachedGallerySearchMeta,
 } from "@/lib/search-galleries";
 import { firstQueryParam } from "@/lib/search-sql";
 import { resolveGalleryBoundaryOffset } from "@/lib/start-offset";
@@ -67,8 +67,8 @@ export default async function HomePage({ searchParams }: Props) {
 
   if (db) {
     try {
-      const [indexPage, indexCategories, baselineReady] = await Promise.all([
-        loadCachedGallerySearch(db, "home-ssr", {
+      const [indexSearch, indexCategories, baselineReady] = await Promise.all([
+        loadCachedGallerySearchMeta(db, "home-ssr", {
           category: category || undefined,
           sort: "latest",
           limit: 24,
@@ -81,21 +81,32 @@ export default async function HomePage({ searchParams }: Props) {
           isGalleryIndexReady(db)
         ),
       ]);
+      const indexPage = indexSearch.data;
       const ready =
         baselineReady ||
         (Boolean(category) && indexPage.total > 0) ||
         indexPage.items.length > 0;
       if (ready) {
-        const cacheFiltered = await filterHiddenGalleryItems(indexPage.items, {
-          db: null,
-        });
-        initialPage = {
-          ...indexPage,
-          items: cacheFiltered.items,
-          source: "index",
-        };
-        categories = indexCategories;
-        usingIndex = true;
+        let verifiedItems = indexPage.items;
+        let verifiedOk = true;
+        if (indexSearch.fromCache && verifiedItems.length > 0) {
+          const cacheFiltered = await filterHiddenGalleryItems(verifiedItems, {
+            db,
+            preferRedisCache: true,
+            strict: true,
+          });
+          verifiedOk = cacheFiltered.ok;
+          verifiedItems = cacheFiltered.items;
+        }
+        if (verifiedOk) {
+          initialPage = {
+            ...indexPage,
+            items: verifiedItems,
+            source: "index",
+          };
+          categories = indexCategories;
+          usingIndex = true;
+        }
       }
     } catch (error) {
       console.warn(

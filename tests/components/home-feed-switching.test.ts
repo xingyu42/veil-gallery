@@ -558,7 +558,7 @@ describe("HomeFeed in-place category picker & smooth debounced switching", () =>
   });
 
   it("ignores clicking the already-active category and aborts an in-flight category fetch when another category is chosen", async () => {
-    installFakeWindow("/");
+    installFakeWindow("/?category=Cosplay");
     const signals: AbortSignal[] = [];
     const resolvers: Array<(value: unknown) => void> = [];
     const fetchMock = vi.fn((_url: string, init?: { signal?: AbortSignal }) => {

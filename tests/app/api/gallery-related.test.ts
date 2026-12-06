@@ -141,9 +141,7 @@ describe("GET /api/gallery/[id]/related", () => {
       params: Promise.resolve({ id: "99999" }),
     });
     expect(res.status).toBe(200);
-    expect(res.headers.get("Cache-Control")).toBe(
-      "public, s-maxage=300, stale-while-revalidate=1800"
-    );
+    expect(res.headers.get("Cache-Control")).toBe("private, no-store");
     await expect(res.json()).resolves.toEqual({
       items: [],
       matched_model: null,
@@ -198,9 +196,7 @@ describe("GET /api/gallery/[id]/related", () => {
       params: Promise.resolve({ id: "447" }),
     });
     expect(res.status).toBe(200);
-    expect(res.headers.get("Cache-Control")).toBe(
-      "public, s-maxage=300, stale-while-revalidate=1800"
-    );
+    expect(res.headers.get("Cache-Control")).toBe("private, no-store");
 
     const body = await res.json();
     expect(body.matched_model).toBe("李丽莎");
@@ -327,9 +323,7 @@ describe("GET /api/gallery/[id]/related", () => {
       params: Promise.resolve({ id: "447" }),
     });
     expect(res.status).toBe(200);
-    expect(res.headers.get("Cache-Control")).toBe(
-      "public, s-maxage=300, stale-while-revalidate=1800"
-    );
+    expect(res.headers.get("Cache-Control")).toBe("private, no-store");
 
     const body = await res.json();
     const ids = body.items.map((item: { id: number }) => item.id);

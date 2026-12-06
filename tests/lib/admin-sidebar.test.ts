@@ -1,7 +1,9 @@
 import { afterEach, describe, expect, it } from "vitest";
 import {
   ADMIN_SIDEBAR_COLLAPSED_KEY,
+  ADMIN_SIDEBAR_PREF_KEY,
   isSidebarToggleShortcut,
+  parseAdminSidebarPreference,
   readAdminSidebarCollapsed,
   writeAdminSidebarCollapsed,
 } from "@/lib/admin-sidebar";
@@ -54,6 +56,10 @@ describe("admin-sidebar persistence & Cmd/Ctrl+B shortcut", () => {
     };
     expect(readAdminSidebarCollapsed()).toBe(false);
     expect(() => writeAdminSidebarCollapsed(true)).not.toThrow();
+    expect(ADMIN_SIDEBAR_PREF_KEY).toBe("veil_admin_sidebar");
+    expect(parseAdminSidebarPreference("1")).toBe(true);
+    expect(parseAdminSidebarPreference("0")).toBe(false);
+    expect(parseAdminSidebarPreference(undefined)).toBeUndefined();
   });
 
   it("matches Cmd+B and Ctrl+B outside editable targets and ignores other combinations", () => {

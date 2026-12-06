@@ -1,6 +1,11 @@
 "use client";
 
 import {
+  matchesMediaQueryOrMinWidth,
+  subscribeMediaQueryChange,
+  type ViewportQueryEnv,
+} from "./dom-helpers";
+import {
   canonicalizeRelativeUrl,
   type FeedStorageLike,
 } from "./feed-scroll-cache";
@@ -10,10 +15,7 @@ export const DESKTOP_NEW_TAB_MEDIA_QUERY =
 export const IN_APP_NAV_STORAGE_KEY = "veil:in-app-nav:v1";
 export const IN_APP_NAV_MAX_DEPTH = 20;
 
-export interface CardNavigationEnv {
-  matchMedia?: ((query: string) => { matches: boolean }) | null;
-  innerWidth?: number | null;
-}
+export type CardNavigationEnv = ViewportQueryEnv;
 
 export interface BackNavigationEnv {
   historyLength?: number;
@@ -85,15 +87,16 @@ function readInAppNavStack(
       return [];
     }
     const parsed: unknown = JSON.parse(raw);
-    const records: InAppNavRecord[] = [];
-    if (Array.isArray(parsed)) {
-      for (const item of parsed) {
-        const rec = parseNavRecord(item);
-        if (rec) records.push(rec);
+    if (!Array.isArray(parsed)) {
+      if (storage === undefined) {
+        inMemoryNavStack = [];
       }
-    } else {
-      const legacy = parseNavRecord(parsed);
-      if (legacy) records.push(legacy);
+      return [];
+    }
+    const records: InAppNavRecord[] = [];
+    for (const item of parsed) {
+      const rec = parseNavRecord(item);
+      if (rec) records.push(rec);
     }
     const bounded = records.slice(-IN_APP_NAV_MAX_DEPTH);
     if (storage === undefined) {
@@ -153,34 +156,40 @@ function findBackTargetIndex(
 }
 
 export function shouldOpenCardInNewTab(env?: CardNavigationEnv): boolean {
-  const hasExplicitMatchMedia = env !== undefined && "matchMedia" in env;
-  const matchMediaFn = hasExplicitMatchMedia
-    ? env.matchMedia
-    : typeof window !== "undefined" && typeof window.matchMedia === "function"
-      ? (query: string) => window.matchMedia(query)
-      : null;
+  return matchesMediaQueryOrMinWidth(DESKTOP_NEW_TAB_MEDIA_QUERY, 768, env);
+}
 
-  if (typeof matchMediaFn === "function") {
-    try {
-      const result = matchMediaFn(DESKTOP_NEW_TAB_MEDIA_QUERY);
-      if (result && typeof result.matches === "boolean") {
-        return result.matches;
+let newTabListenerWindow: unknown = null;
+let newTabUnsubscribe: (() => void) | null = null;
+const newTabSubscribers = new Set<() => void>();
+
+export function subscribeOpenCardInNewTab(listener: () => void): () => void {
+  if (typeof window === "undefined") {
+    return () => {};
+  }
+  if (newTabListenerWindow !== window) {
+    newTabUnsubscribe?.();
+    newTabUnsubscribe = null;
+    newTabSubscribers.clear();
+    newTabListenerWindow = window;
+  }
+  newTabSubscribers.add(listener);
+  if (!newTabUnsubscribe) {
+    newTabUnsubscribe = subscribeMediaQueryChange(
+      DESKTOP_NEW_TAB_MEDIA_QUERY,
+      () => {
+        for (const cb of newTabSubscribers) cb();
       }
-    } catch {}
+    );
   }
-
-  const width =
-    env !== undefined && "innerWidth" in env
-      ? env.innerWidth
-      : typeof window !== "undefined"
-        ? window.innerWidth
-        : null;
-
-  if (typeof width === "number" && Number.isFinite(width) && width > 0) {
-    return width >= 768;
-  }
-
-  return true;
+  return () => {
+    newTabSubscribers.delete(listener);
+    if (newTabSubscribers.size === 0) {
+      newTabUnsubscribe?.();
+      newTabUnsubscribe = null;
+      newTabListenerWindow = null;
+    }
+  };
 }
 
 export function markInAppNavigation(
@@ -252,10 +261,6 @@ export function canNavigateBackInSite(env?: BackNavigationEnv): boolean {
   return false;
 }
 
-/**
- * Consume the top in-site origin from the navigation stack right before calling `history.back()`,
- * preserving deeper trail entries for multi-hop back navigation.
- */
 export function consumeInAppBackNavigation(
   env?: BackNavigationEnv
 ): string | null {

@@ -128,11 +128,6 @@ const DASH_TITLE_SPLIT_RE = /\s+[-–—]\s+/;
 const MAX_TITLE_MODEL_LENGTH = 28;
 const MAX_TITLE_MODEL_WORDS = 4;
 
-/**
- * Extract a probable model name candidate from a raw gallery title when
- * Gallery Enrichment (`model_name_cn` / `model_name`) is not yet populated.
- * Returns `null` for generic titles lacking studio, issue, handle, or dash markers.
- */
 export function extractTitleModelCandidate(
   rawTitle: string,
   seriesNumber?: string | null

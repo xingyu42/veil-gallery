@@ -106,6 +106,19 @@ describe("GET /api/search", () => {
     const negativeOffset = await GET(makeRequest("q=test&offset=-1"));
     expect(negativeOffset.status).toBe(400);
 
+    const deepOffset = await GET(makeRequest("q=test&offset=5001"));
+    expect(deepOffset.status).toBe(400);
+
+    const tooLongQuery = await GET(makeRequest(`q=${"a".repeat(121)}`));
+    expect(tooLongQuery.status).toBe(400);
+
+    const tooManyTags = await GET(
+      makeRequest(
+        Array.from({ length: 9 }, (_, idx) => `tag=t${idx + 1}`).join("&")
+      )
+    );
+    expect(tooManyTags.status).toBe(400);
+
     expect(query).not.toHaveBeenCalled();
   });
 
@@ -138,9 +151,7 @@ describe("GET /api/search", () => {
       )
     );
     expect(res.status).toBe(200);
-    expect(res.headers.get("Cache-Control")).toBe(
-      "public, s-maxage=300, stale-while-revalidate=1800"
-    );
+    expect(res.headers.get("Cache-Control")).toBe("private, no-store");
 
     const body = await res.json();
     expect(body).toEqual({
@@ -668,9 +679,7 @@ describe("GET /api/search", () => {
 
     const res = await GET(makeRequest("q=cosplay&limit=12&offset=0"));
     expect(res.status).toBe(200);
-    expect(res.headers.get("Cache-Control")).toBe(
-      "public, s-maxage=300, stale-while-revalidate=1800"
-    );
+    expect(res.headers.get("Cache-Control")).toBe("private, no-store");
     const body = await res.json();
     expect(body.items.map((item: { id: number }) => item.id)).toEqual([301]);
   });
@@ -787,5 +796,31 @@ describe("GET /api/search", () => {
     expect(overflowRes.status).toBe(200);
     expect((await overflowRes.json()).exact_gallery).toBeUndefined();
     expect(executed.some((e) => isExactIdLookupSql(e.sql))).toBe(false);
+  });
+
+  it("isolates optional exact_gallery errors so numeric series search still succeeds with 200", async () => {
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const query = vi.fn(async (sql: string) => {
+      if (/FROM\s+sync_state/i.test(sql)) {
+        return [{ value: { pg_trgm: true } }];
+      }
+      if (isCategoryAggSql(sql)) return [];
+      if (/FROM\s+tags/i.test(sql)) return [];
+      if (isExactIdLookupSql(sql)) {
+        throw new Error("exact_gallery point lookup timeout");
+      }
+      if (/FROM\s+galleries/i.test(sql)) {
+        return [makeDbRow(1401, { title: "Vol.447 Series Hit", total_count: 1 })];
+      }
+      return [];
+    });
+    mocks.getDb.mockReturnValue({ query });
+
+    const res = await GET(makeRequest("q=447&sort=latest&limit=12&offset=0"));
+    expect(res.status).toBe(200);
+    const body = await res.json();
+    expect(body.exact_gallery).toBeUndefined();
+    expect(body.items.map((item: { id: number }) => item.id)).toEqual([1401]);
+    warnSpy.mockRestore();
   });
 });

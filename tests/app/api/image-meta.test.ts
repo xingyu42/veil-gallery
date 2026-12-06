@@ -65,28 +65,27 @@ describe("GET /api/image/[id]/meta", () => {
     });
 
     expect(res.status).toBe(200);
-    expect(res.headers.get("Cache-Control")).toBe(
-      "public, s-maxage=86400, stale-while-revalidate=604800"
-    );
+    expect(res.headers.get("Cache-Control")).toBe("private, no-store");
     await expect(res.json()).resolves.toEqual(meta);
 
     expect(mocks.after).toHaveBeenCalledTimes(1);
-    expect(queries).toHaveLength(0);
+    expect(queries).toHaveLength(1);
+    expect(queries[0]!.sql).toMatch(/SELECT\s+hidden_at\s+FROM\s+galleries/i);
 
     const task = mocks.after.mock.calls[0]![0] as () => Promise<void>;
     await task();
 
-    expect(queries).toHaveLength(1);
-    expect(queries[0]!.sql).toMatch(/INSERT\s+INTO\s+galleries/i);
-    expect(queries[0]!.sql).not.toMatch(/enriched_at\s*=\s*NOW\(\)/i);
-    expect(queries[0]!.sql).toMatch(/enriched_at\s*=\s*galleries\.enriched_at/i);
-    const tagsParam = queries[0]!.params.find((p) => Array.isArray(p)) as string[];
+    expect(queries).toHaveLength(2);
+    expect(queries[1]!.sql).toMatch(/INSERT\s+INTO\s+galleries/i);
+    expect(queries[1]!.sql).not.toMatch(/enriched_at\s*=\s*NOW\(\)/i);
+    expect(queries[1]!.sql).toMatch(/enriched_at\s*=\s*galleries\.enriched_at/i);
+    const tagsParam = queries[1]!.params.find((p) => Array.isArray(p)) as string[];
     expect(tagsParam).toEqual([
       "[XingYan星颜社] Vol.447 Coser@星之迟迟Hoshilily (70P)",
       "丝袜",
       "Cosplay",
     ]);
-    expect(queries[0]!.params).toContain("丝袜 cosplay");
+    expect(queries[1]!.params).toContain("丝袜 cosplay");
   });
 
   it("does not schedule after() on invalid id or upstream failure", async () => {
@@ -106,10 +105,11 @@ describe("GET /api/image/[id]/meta", () => {
     expect(mocks.after).not.toHaveBeenCalled();
   });
 
-  it("remains strictly fail-open when Neon is unconfigured or async write throws", async () => {
+  it("blocks hidden or unverified galleries with 404 private, no-store without scheduling after(), while keeping async enrichment fail-open", async () => {
     const meta = makeMeta();
     mocks.getImageMeta.mockResolvedValue(meta);
 
+    // 1. Unconfigured Neon/Redis -> allowed in local dev
     mocks.getDb.mockReturnValue(null);
     const res1 = await GET(
       new Request("http://localhost:3000/api/image/12345/meta"),
@@ -121,13 +121,44 @@ describe("GET /api/image/[id]/meta", () => {
       (mocks.after.mock.calls[0]![0] as () => Promise<void>)()
     ).resolves.toBeUndefined();
 
+    // 2. Hidden gallery -> blocked 404 private, no-store, no enrichment scheduled
+    vi.clearAllMocks();
+    mocks.getImageMeta.mockResolvedValue(meta);
+    mocks.getDb.mockReturnValue({
+      query: vi.fn().mockResolvedValue([{ hidden_at: "2026-12-06T00:00:00.000Z" }]),
+    });
+    const hiddenRes = await GET(
+      new Request("http://localhost:3000/api/image/12345/meta"),
+      { params: Promise.resolve({ id: "12345" }) }
+    );
+    expect(hiddenRes.status).toBe(404);
+    expect(hiddenRes.headers.get("Cache-Control")).toBe("private, no-store");
+    expect(mocks.after).not.toHaveBeenCalled();
+
+    // 3. Visibility DB lookup throws -> fail-closed 404 (cannot confirm visibility)
     vi.clearAllMocks();
     const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
     mocks.getImageMeta.mockResolvedValue(meta);
     mocks.getDb.mockReturnValue({
       query: vi.fn().mockRejectedValue(new Error("neon quota exceeded")),
     });
+    const unknownRes = await GET(
+      new Request("http://localhost:3000/api/image/12345/meta"),
+      { params: Promise.resolve({ id: "12345" }) }
+    );
+    expect(unknownRes.status).toBe(404);
+    expect(unknownRes.headers.get("Cache-Control")).toBe("private, no-store");
+    expect(mocks.after).not.toHaveBeenCalled();
 
+    // 4. Visibility confirmed visible, then async enrichment write throws -> still 200 and fail-open in after()
+    vi.clearAllMocks();
+    mocks.getImageMeta.mockResolvedValue(meta);
+    mocks.getDb.mockReturnValue({
+      query: vi.fn(async (sql: string) => {
+        if (/SELECT\s+hidden_at/i.test(sql)) return [{ hidden_at: null }];
+        throw new Error("neon quota exceeded");
+      }),
+    });
     const res2 = await GET(
       new Request("http://localhost:3000/api/image/12345/meta"),
       { params: Promise.resolve({ id: "12345" }) }

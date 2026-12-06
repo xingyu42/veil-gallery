@@ -139,9 +139,6 @@ export function reconcileSelection<T extends string | number>(
   };
 }
 
-/**
- * Prevent native browser text highlighting when Shift-clicking table checkboxes.
- */
 export function preventShiftTextSelection(event: {
   shiftKey?: boolean;
   preventDefault?: () => void;
@@ -154,7 +151,6 @@ export function preventShiftTextSelection(event: {
 export interface UseShiftRangeSelectionOptions<T extends string | number> {
   orderedIds: readonly T[];
   selectableIds?: readonly T[];
-  /** Changing this key (for example filter, search query, or page offset) clears selection. */
   resetKey: string;
 }
 
@@ -167,6 +163,7 @@ export interface UseShiftRangeSelectionResult<T extends string | number> {
   isSelected: (id: T) => boolean;
   toggleItem: (id: T, shiftKey: boolean) => void;
   toggleAll: () => void;
+  selectOnly: (ids: readonly T[]) => void;
   clear: () => void;
 }
 
@@ -189,7 +186,11 @@ export function useShiftRangeSelection<T extends string | number>({
   useEffect(() => {
     if (lastResetKeyRef.current !== resetKey) {
       lastResetKeyRef.current = resetKey;
-      setState(createEmptySelection<T>());
+      setState((prev) =>
+        prev.selectedIds.size === 0 && prev.anchorId === null
+          ? prev
+          : createEmptySelection<T>()
+      );
       return;
     }
     setState((prev) => reconcileSelection(prev, effectiveSelectableIds));
@@ -212,6 +213,23 @@ export function useShiftRangeSelection<T extends string | number>({
   const toggleAll = useCallback(() => {
     setState((prev) => applyToggleAllPage(prev, effectiveSelectableIds));
   }, [effectiveSelectableIds]);
+
+  const selectOnly = useCallback(
+    (ids: readonly T[]) => {
+      const next = new Set<T>();
+      for (const id of ids) {
+        if (selectableSet.has(id)) {
+          next.add(id);
+        }
+      }
+      const first = next.values().next();
+      setState({
+        selectedIds: next,
+        anchorId: first.done ? null : first.value,
+      });
+    },
+    [selectableSet]
+  );
 
   const clear = useCallback(() => {
     setState(createEmptySelection<T>());
@@ -238,6 +256,7 @@ export function useShiftRangeSelection<T extends string | number>({
     isSelected,
     toggleItem,
     toggleAll,
+    selectOnly,
     clear,
   };
 }

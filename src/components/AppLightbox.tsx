@@ -24,6 +24,8 @@ import {
   ChevronLeft,
   ChevronRight,
   ExternalLink,
+  Eye,
+  EyeOff,
   Info,
   Minus,
   PanelBottom,
@@ -68,6 +70,7 @@ const THUMB_DEFAULT_WIDTH_PX = 36;
 const THUMB_GAP_PX = 8;
 const STRIP_DRAG_THRESHOLD_PX = 5;
 const SHEET_DISMISS_THRESHOLD_PX = 48;
+const LIGHTBOX_IMMERSIVE_HINT_HIDE_MS = 2200;
 
 interface Props {
   images: GalleryImage[];
@@ -231,6 +234,7 @@ export default function AppLightbox({
   const [chromeVisible, setChromeVisible] = useState(true);
   const [zoomLevel, setZoomLevel] = useState(1);
   const [zoomPillVisible, setZoomPillVisible] = useState(false);
+  const [immersiveHintVisible, setImmersiveHintVisible] = useState(false);
   const [loadedThumbIds, setLoadedThumbIds] = useState<Set<number>>(
     () => new Set()
   );
@@ -253,11 +257,14 @@ export default function AppLightbox({
     scrollLeft: 0,
     clientWidth: FILMSTRIP_DEFAULT_VIEWPORT_WIDTH_PX,
   });
+  const stripViewportRef = useRef(stripViewport);
+  stripViewportRef.current = stripViewport;
 
   const controllerRef = useRef<ControllerRef | null>(null);
   const zoomRef = useRef<ZoomRef | null>(null);
   const stripRef = useRef<HTMLDivElement | null>(null);
   const zoomPillTimerRef = useRef<number | null>(null);
+  const immersiveHintTimerRef = useRef<number | null>(null);
   const prevZoomLevelRef = useRef(1);
   const pendingAdvanceAfterLoadRef = useRef(false);
   const prevImagesLenRef = useRef(images.length);
@@ -403,7 +410,29 @@ export default function AppLightbox({
     }
   }, []);
 
+  const clearImmersiveHintTimer = useCallback(() => {
+    if (immersiveHintTimerRef.current !== null) {
+      window.clearTimeout(immersiveHintTimerRef.current);
+      immersiveHintTimerRef.current = null;
+    }
+  }, []);
+
   useEffect(() => clearZoomPillTimer, [clearZoomPillTimer]);
+  useEffect(() => clearImmersiveHintTimer, [clearImmersiveHintTimer]);
+
+  useEffect(() => {
+    clearImmersiveHintTimer();
+    if (!open || chromeVisible) {
+      setImmersiveHintVisible(false);
+      return;
+    }
+    setImmersiveHintVisible(true);
+    immersiveHintTimerRef.current = window.setTimeout(() => {
+      immersiveHintTimerRef.current = null;
+      setImmersiveHintVisible(false);
+    }, LIGHTBOX_IMMERSIVE_HINT_HIDE_MS);
+    return clearImmersiveHintTimer;
+  }, [open, chromeVisible, clearImmersiveHintTimer]);
 
   useEffect(() => {
     isExitingRef.current = false;
@@ -430,14 +459,16 @@ export default function AppLightbox({
     const portalEl = portalHost as HTMLElement;
     let containerObserver: MutationObserver | null = null;
     let hostObserver: MutationObserver | null = null;
+    const reducedMotionMql =
+      typeof window !== "undefined" && typeof window.matchMedia === "function"
+        ? window.matchMedia("(prefers-reduced-motion: reduce)")
+        : null;
 
     const applyPullState = (containerEl: HTMLElement) => {
       if (isExitingRef.current) return;
       const rawOffset = containerEl.style.getPropertyValue("--yarl__pull_offset");
       const offsetPx = parsePullOffsetPx(rawOffset);
-      const reducedMotion =
-        typeof window !== "undefined" &&
-        window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+      const reducedMotion = Boolean(reducedMotionMql?.matches);
       const pullState = computePullDismissState(offsetPx, { reducedMotion });
 
       if (pullState.active) {
@@ -540,13 +571,14 @@ export default function AppLightbox({
   const syncVisibleThumbnails = useCallback(() => {
     if (!open || !stripOpen || images.length === 0) return;
     const el = stripRef.current;
-    let viewLeft = stripViewport.scrollLeft;
-    let viewWidth = stripViewport.clientWidth;
+    let viewLeft = stripViewportRef.current.scrollLeft;
+    let viewWidth = stripViewportRef.current.clientWidth;
     if (el) {
       const canScroll = el.scrollWidth > el.clientWidth + 1;
       setStripCanScroll((prev) => (prev === canScroll ? prev : canScroll));
       viewLeft = el.scrollLeft;
       viewWidth = el.clientWidth > 0 ? el.clientWidth : FILMSTRIP_DEFAULT_VIEWPORT_WIDTH_PX;
+      stripViewportRef.current = { scrollLeft: viewLeft, clientWidth: viewWidth };
       setStripViewport((prev) =>
         Math.abs(prev.scrollLeft - viewLeft) < 0.5 &&
         Math.abs(prev.clientWidth - viewWidth) < 0.5
@@ -596,8 +628,6 @@ export default function AppLightbox({
     thumbOffsets,
     thumbWidths,
     currentIndex,
-    stripViewport.scrollLeft,
-    stripViewport.clientWidth,
   ]);
 
   useEffect(() => {
@@ -766,6 +796,10 @@ export default function AppLightbox({
     const portalEl = portalHost as HTMLElement;
     let hostObserver: MutationObserver | null = null;
     let boundContainer: HTMLElement | null = null;
+    const reducedMotionMql =
+      typeof window !== "undefined" && typeof window.matchMedia === "function"
+        ? window.matchMedia("(prefers-reduced-motion: reduce)")
+        : null;
     let singleTapTimer: number | null = null;
     let lastTap: { time: number; x: number; y: number } | null = null;
     let multiTouch = false;
@@ -888,7 +922,6 @@ export default function AppLightbox({
       if (event.pointerType === "mouse" && event.button !== 0) return;
       if (isInteractiveTarget(event.target)) return;
 
-      // Cancel any pending single-tap toggle as soon as another press begins.
       clearSingleTapTimer();
 
       activePointerIds.add(event.pointerId);
@@ -919,9 +952,7 @@ export default function AppLightbox({
 
       const dx = event.clientX - activePointer.startX;
       const dy = event.clientY - activePointer.startY;
-      const reducedMotion =
-        typeof window !== "undefined" &&
-        window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+      const reducedMotion = Boolean(reducedMotionMql?.matches);
 
       if (dy < -LIGHTBOX_SHEET_PULL_START_PX && -dy > Math.abs(dx) * 1.2) {
         activePointer.pullingSheet = true;
@@ -1668,6 +1699,20 @@ export default function AppLightbox({
               <button
                 type="button"
                 onClick={(e) => {
+                  setMetaOpen(false);
+                  setChromeVisible(false);
+                  if (e.detail > 0) controllerRef.current?.focus();
+                }}
+                aria-label="隐藏界面进入纯净看图"
+                title="纯净看图 (H)"
+                className="flex h-9 w-9 items-center justify-center rounded-full text-muted transition-[background-color,color,transform] duration-150 ease-[var(--ease-out)] hover:bg-surface-hover hover:text-foreground active:scale-95 md:h-8 md:w-8"
+              >
+                <EyeOff className="h-4 w-4" strokeWidth={1.75} aria-hidden="true" />
+              </button>
+
+              <button
+                type="button"
+                onClick={(e) => {
                   if (sheetOccludesStrip) {
                     setMetaOpen(false);
                     setStripOpen(true);
@@ -1726,6 +1771,39 @@ export default function AppLightbox({
               >
                 <X className="h-4 w-4" strokeWidth={1.75} />
               </button>
+            </div>
+
+            {chromeHidden && isDesktop && (
+              <button
+                type="button"
+                data-lightbox-immersive-restore="true"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setChromeVisible(true);
+                  if (e.detail > 0) controllerRef.current?.focus();
+                }}
+                onPointerDown={(e) => e.stopPropagation()}
+                aria-label="恢复界面"
+                title="恢复界面 (H / Esc)"
+                className="absolute right-4 top-4 z-[10003] flex h-9 w-9 cursor-pointer items-center justify-center rounded-full border border-border bg-surface text-muted opacity-0 transition-[opacity,background-color,color] duration-150 ease-[var(--ease-out)] hover:bg-surface-hover hover:text-foreground hover:opacity-100 focus-visible:opacity-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-foreground"
+              >
+                <Eye className="h-4 w-4" strokeWidth={1.75} aria-hidden="true" />
+              </button>
+            )}
+
+            <div
+              data-lightbox-immersive-hint="true"
+              data-visible={immersiveHintVisible ? "true" : "false"}
+              role="status"
+              aria-live="polite"
+              aria-hidden={!immersiveHintVisible || undefined}
+              className={`pointer-events-none absolute bottom-[calc(1rem+env(safe-area-inset-bottom))] left-1/2 z-[10003] -translate-x-1/2 whitespace-nowrap rounded-full border border-border bg-surface px-3.5 py-1.5 text-xs text-muted transition-[opacity,transform] duration-150 ease-[var(--ease-out)] motion-reduce:transition-opacity md:bottom-5 ${
+                immersiveHintVisible
+                  ? "translate-y-0 opacity-100"
+                  : "translate-y-1 opacity-0 motion-reduce:translate-y-0"
+              }`}
+            >
+              {isDesktop ? "按 H 或 Esc 恢复界面" : "轻点画面恢复界面"}
             </div>
 
             {showBatchEdgeBanner && (

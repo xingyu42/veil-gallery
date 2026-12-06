@@ -35,10 +35,15 @@ interface PendingPopIntent {
 }
 
 const memoryCache = new Map<string, FeedScrollSnapshot<unknown>>();
+let lastWrittenStorageRef: FeedStorageLike | null = null;
+let lastWrittenSerialized: string | null = null;
 let trackerWindowRef: unknown = null;
 let popStateListener: (() => void) | null = null;
 let pendingPopIntent: PendingPopIntent | null = null;
 let consumedBackForwardWindowRef: unknown = null;
+let initialDocumentNavWindowRef: unknown = null;
+let initialDocumentNavConsumed = false;
+let initialDocumentUrl: string | null = null;
 
 function isClientAvailable(storage?: FeedStorageLike | null): boolean {
   return typeof window !== "undefined" || storage !== undefined;
@@ -104,6 +109,11 @@ function readStorageEntries(
   }
 }
 
+function touchLruEntry(key: string, entry: FeedScrollSnapshot<unknown>): void {
+  memoryCache.delete(key);
+  memoryCache.set(key, entry);
+}
+
 function writeStorageEntries(
   storage: FeedStorageLike | null,
   entries: readonly FeedScrollSnapshot<unknown>[]
@@ -112,12 +122,15 @@ function writeStorageEntries(
   try {
     if (entries.length === 0) {
       storage.removeItem(FEED_SCROLL_CACHE_STORAGE_KEY);
+      lastWrittenStorageRef = storage;
+      lastWrittenSerialized = null;
       return;
     }
-    storage.setItem(FEED_SCROLL_CACHE_STORAGE_KEY, JSON.stringify(entries));
-  } catch {
-    // Degrade silently to in-memory cache when sessionStorage throws or is full.
-  }
+    const serialized = JSON.stringify(entries);
+    storage.setItem(FEED_SCROLL_CACHE_STORAGE_KEY, serialized);
+    lastWrittenStorageRef = storage;
+    lastWrittenSerialized = serialized;
+  } catch {}
 }
 
 function hydrateMemoryFromStorage(
@@ -127,6 +140,18 @@ function hydrateMemoryFromStorage(
   maxEntries: number
 ): void {
   if (!storage) return;
+  if (
+    lastWrittenStorageRef === storage &&
+    lastWrittenSerialized !== null &&
+    memoryCache.size > 0
+  ) {
+    try {
+      if (storage.getItem(FEED_SCROLL_CACHE_STORAGE_KEY) === lastWrittenSerialized) {
+        pruneMemory(now, ttlMs, maxEntries);
+        return;
+      }
+    } catch {}
+  }
   const stored = readStorageEntries(storage, now, ttlMs);
   for (const entry of stored) {
     if (!memoryCache.has(entry.key)) {
@@ -177,10 +202,6 @@ export function buildSearchFeedCacheKey(params: {
   return `search:${JSON.stringify([q, category, tags, sort])}`;
 }
 
-/**
- * Canonicalize a relative URL so `%20` vs `+` query encoding and parameter order
- * compare identically across browser locations and URLSearchParams builders.
- */
 export function canonicalizeRelativeUrl(rawUrl: string): string {
   const trimmed = rawUrl.trim();
   if (!trimmed) return "";
@@ -216,8 +237,7 @@ export function saveFeedScrollSnapshot<T>(
     state: snapshot.state,
   };
 
-  memoryCache.delete(key);
-  memoryCache.set(key, entry);
+  touchLruEntry(key, entry);
   pruneMemory(now, ttlMs, maxEntries);
   writeStorageEntries(storage, Array.from(memoryCache.values()));
   return true;
@@ -250,9 +270,7 @@ export function readFeedScrollSnapshot<T>(
     return null;
   }
 
-  // Refresh LRU recency on hit
-  memoryCache.delete(key);
-  memoryCache.set(key, entry);
+  touchLruEntry(key, entry);
   writeStorageEntries(storage, Array.from(memoryCache.values()));
   return entry as FeedScrollSnapshot<T>;
 }
@@ -277,6 +295,8 @@ export function clearFeedScrollCache(options?: {
   storage?: FeedStorageLike | null;
 }): void {
   memoryCache.clear();
+  lastWrittenStorageRef = null;
+  lastWrittenSerialized = null;
   if (!isClientAvailable(options?.storage)) return;
   const storage = resolveStorage(options?.storage);
   writeStorageEntries(storage, []);
@@ -286,30 +306,41 @@ export function notifyBeforeFeedLeave(): void {
   if (typeof window === "undefined") return;
   try {
     window.dispatchEvent(new Event(FEED_BEFORE_LEAVE_EVENT));
-  } catch {
-    // Ignore dispatch failures in restricted environments.
-  }
+  } catch {}
 }
 
-function readNavigationEntryType(): string | null {
-  if (typeof window === "undefined") return null;
+function readNavigationEntry(): { type: string | null; url: string | null } {
+  if (typeof window === "undefined") return { type: null, url: null };
   try {
     const perf = window.performance;
-    if (!perf || typeof perf.getEntriesByType !== "function") return null;
+    if (!perf || typeof perf.getEntriesByType !== "function") {
+      return { type: null, url: null };
+    }
     const entries = perf.getEntriesByType("navigation");
-    const first = entries[0] as { type?: unknown } | undefined;
-    return typeof first?.type === "string" ? first.type : null;
+    const first = entries[0] as { type?: unknown; name?: unknown } | undefined;
+    const type = typeof first?.type === "string" ? first.type : null;
+    let url: string | null = null;
+    if (typeof first?.name === "string" && first.name.trim()) {
+      try {
+        const parsed = new URL(first.name, "http://localhost");
+        url = canonicalizeRelativeUrl(`${parsed.pathname}${parsed.search}`);
+      } catch {
+        url = null;
+      }
+    }
+    return { type, url };
   } catch {
-    return null;
+    return { type: null, url: null };
   }
 }
 
-export function isReloadNavigation(): boolean {
-  return readNavigationEntryType() === "reload";
-}
-
-export function isBackForwardNavigation(): boolean {
-  return readNavigationEntryType() === "back_forward";
+function ensureInitialDocumentNavState(): void {
+  if (typeof window === "undefined") return;
+  if (initialDocumentNavWindowRef === window) return;
+  initialDocumentNavWindowRef = window;
+  initialDocumentNavConsumed = false;
+  const entry = readNavigationEntry();
+  initialDocumentUrl = entry.url ?? getCurrentRelativeUrl();
 }
 
 export function getCurrentRelativeUrl(): string {
@@ -319,8 +350,19 @@ export function getCurrentRelativeUrl(): string {
   );
 }
 
+function normalizeExpectedUrls(
+  expectedUrl?: string | readonly string[]
+): string[] {
+  return expectedUrl === undefined
+    ? [getCurrentRelativeUrl()]
+    : Array.isArray(expectedUrl)
+      ? expectedUrl.map((u) => canonicalizeRelativeUrl(u)).filter(Boolean)
+      : [canonicalizeRelativeUrl(expectedUrl as string)];
+}
+
 export function installFeedNavigationTracker(): void {
   if (typeof window === "undefined") return;
+  ensureInitialDocumentNavState();
   if (trackerWindowRef === window && popStateListener) return;
   if (
     trackerWindowRef &&
@@ -333,6 +375,7 @@ export function installFeedNavigationTracker(): void {
     );
   }
   const onPopState = () => {
+    initialDocumentNavConsumed = true;
     pendingPopIntent = {
       url: getCurrentRelativeUrl(),
       at: Date.now(),
@@ -351,45 +394,93 @@ export function markPopNavigationExpected(targetUrl?: string | null): void {
   };
 }
 
+export function isPopRestorePendingForUrl(
+  expectedUrl?: string | readonly string[],
+  now = Date.now()
+): boolean {
+  if (typeof window === "undefined") return false;
+  ensureInitialDocumentNavState();
+  const targetUrls = normalizeExpectedUrls(expectedUrl);
+
+  if (pendingPopIntent && now - pendingPopIntent.at > POP_INTENT_TTL_MS) {
+    pendingPopIntent = null;
+  }
+
+  const entry = readNavigationEntry();
+  const matchesInitialDocUrl =
+    !initialDocumentUrl || targetUrls.includes(initialDocumentUrl);
+
+  if (!initialDocumentNavConsumed && entry.type === "reload" && matchesInitialDocUrl) {
+    return false;
+  }
+
+  if (pendingPopIntent) {
+    return (
+      pendingPopIntent.url === null ||
+      targetUrls.includes(canonicalizeRelativeUrl(pendingPopIntent.url))
+    );
+  }
+
+  if (
+    !initialDocumentNavConsumed &&
+    entry.type === "back_forward" &&
+    matchesInitialDocUrl &&
+    consumedBackForwardWindowRef !== window
+  ) {
+    return true;
+  }
+
+  return false;
+}
+
 export function consumePopRestoreEligibility(
   expectedUrl?: string | readonly string[],
   now = Date.now()
 ): "restore" | "discard" {
   if (typeof window === "undefined") return "discard";
+  ensureInitialDocumentNavState();
 
-  if (isReloadNavigation()) {
+  const targetUrls = normalizeExpectedUrls(expectedUrl);
+  const entry = readNavigationEntry();
+  const matchesInitialDocUrl =
+    !initialDocumentNavConsumed &&
+    (!initialDocumentUrl || targetUrls.includes(initialDocumentUrl));
+
+  if (!initialDocumentNavConsumed && entry.type === "reload" && matchesInitialDocUrl) {
+    initialDocumentNavConsumed = true;
     pendingPopIntent = null;
     return "discard";
   }
 
-  const targetUrls =
-    expectedUrl === undefined
-      ? [getCurrentRelativeUrl()]
-      : Array.isArray(expectedUrl)
-        ? expectedUrl.map((u) => canonicalizeRelativeUrl(u)).filter(Boolean)
-        : [canonicalizeRelativeUrl(expectedUrl as string)];
-
-  if (pendingPopIntent) {
-    const age = now - pendingPopIntent.at;
-    const intent = pendingPopIntent;
-    if (age <= POP_INTENT_TTL_MS) {
-      if (
-        intent.url === null ||
-        targetUrls.includes(canonicalizeRelativeUrl(intent.url))
-      ) {
-        pendingPopIntent = null;
-        return "restore";
-      }
-      return "discard";
-    }
+  if (pendingPopIntent && now - pendingPopIntent.at > POP_INTENT_TTL_MS) {
     pendingPopIntent = null;
   }
 
-  if (isBackForwardNavigation() && consumedBackForwardWindowRef !== window) {
+  if (pendingPopIntent) {
+    const intent = pendingPopIntent;
+    if (
+      intent.url === null ||
+      targetUrls.includes(canonicalizeRelativeUrl(intent.url))
+    ) {
+      initialDocumentNavConsumed = true;
+      pendingPopIntent = null;
+      return "restore";
+    }
+    return "discard";
+  }
+
+  if (
+    !initialDocumentNavConsumed &&
+    entry.type === "back_forward" &&
+    matchesInitialDocUrl &&
+    consumedBackForwardWindowRef !== window
+  ) {
+    initialDocumentNavConsumed = true;
     consumedBackForwardWindowRef = window;
     return "restore";
   }
 
+  initialDocumentNavConsumed = true;
   return "discard";
 }
 
@@ -432,25 +523,19 @@ export function scheduleScrollRestore(scrollY: number): () => void {
 }
 
 export interface UseFeedScrollSnapshotOptions<T> {
-  /** Cache key used for POP restore on mount (and default persist key). */
   restoreKey: string;
-  /** Expected relative URL(s) used to validate POP navigation eligibility. */
   expectedUrl?: string | readonly string[];
-  /** Optional dynamic cache key getter for persistence (e.g. after in-place filter updates). */
+  resolveRestoreTarget?: () => {
+    restoreKey: string;
+    expectedUrl?: string | readonly string[];
+  } | null;
   getPersistKey?: () => string;
-  /** Returns current feed state to persist, or null when nothing should be saved. */
   getSnapshotState: () => T | null;
-  /** Returns true when current state has extra loaded items beyond initial render. */
   hasExtraItems?: () => boolean;
-  /** Validates and applies a restored snapshot; return true when restored. */
   onRestore: (state: T, scrollY: number) => boolean;
+  onRestoreMiss?: () => void;
 }
 
-/**
- * Shared POP-only feed scroll & pagination snapshot hook across Discover, Popular, and Search feeds.
- * Restores snapshots strictly on matching POP navigations and persists via debounced scroll,
- * `FEED_BEFORE_LEAVE_EVENT`, and `pagehide`.
- */
 export function useFeedScrollSnapshot<T>(
   options: UseFeedScrollSnapshotOptions<T>
 ): void {
@@ -480,18 +565,26 @@ export function useFeedScrollSnapshot<T>(
   useEffect(() => {
     if (typeof window === "undefined") return;
     installFeedNavigationTracker();
+    const resolvedTarget = optionsRef.current.resolveRestoreTarget
+      ? optionsRef.current.resolveRestoreTarget()
+      : { restoreKey, expectedUrl: optionsRef.current.expectedUrl };
+    if (!resolvedTarget) return;
+
+    const effectiveKey = resolvedTarget.restoreKey;
     const eligibility = consumePopRestoreEligibility(
-      optionsRef.current.expectedUrl
+      resolvedTarget.expectedUrl
     );
     if (eligibility === "restore") {
-      const snapshot = readFeedScrollSnapshot<T>(restoreKey);
+      const snapshot = readFeedScrollSnapshot<T>(effectiveKey);
       if (snapshot && optionsRef.current.onRestore(snapshot.state, snapshot.scrollY)) {
         lastScrollYRef.current = snapshot.scrollY;
         return scheduleScrollRestore(snapshot.scrollY);
       }
+      optionsRef.current.onRestoreMiss?.();
       return;
     }
-    deleteFeedScrollSnapshot(restoreKey);
+    deleteFeedScrollSnapshot(effectiveKey);
+    optionsRef.current.onRestoreMiss?.();
   }, [restoreKey, expectedUrlKey]);
 
   useEffect(() => {
@@ -554,4 +647,7 @@ export function resetFeedNavigationTrackerForTests(): void {
   popStateListener = null;
   pendingPopIntent = null;
   consumedBackForwardWindowRef = null;
+  initialDocumentNavWindowRef = null;
+  initialDocumentNavConsumed = false;
+  initialDocumentUrl = null;
 }

@@ -1,9 +1,11 @@
 import { describe, expect, it } from "vitest";
 import {
+  buildDayCalendarMonthGrid,
   buildPopularHref,
   formatPopularPeriodLabel,
   getCurrentPopularPeriod,
   getPopularEmptyHint,
+  getRetainedPopularPeriods,
   resolvePopularPeriod,
   resolvePopularPeriodOrCurrent,
 } from "@/lib/popular-periods";
@@ -24,7 +26,7 @@ describe("popular-periods", () => {
     expect(getCurrentPopularPeriod("day", beforeCstMidnight)).toBe("2026-12-05");
   });
 
-  it("resolves omitted and valid retained historical periods for day (2d), week (14d), and month (62d)", () => {
+  it("resolves omitted and valid retained historical periods for day (31d), week (91d), and month (366d)", () => {
     const dayCurrent = resolvePopularPeriod("day", undefined, NOW);
     expect(dayCurrent).toEqual({
       ok: true,
@@ -43,8 +45,19 @@ describe("popular-periods", () => {
       period: "2026-12-05",
       currentPeriod: "2026-12-06",
       isCurrent: false,
-      prevPeriod: null,
+      prevPeriod: "2026-12-04",
       nextPeriod: "2026-12-06",
+    });
+
+    const dayOldest = resolvePopularPeriod("day", "2026-11-06", NOW);
+    expect(dayOldest).toEqual({
+      ok: true,
+      window: "day",
+      period: "2026-11-06",
+      currentPeriod: "2026-12-06",
+      isCurrent: false,
+      prevPeriod: null,
+      nextPeriod: "2026-11-07",
     });
 
     const weekLast = resolvePopularPeriod("week", "2026-W48", NOW);
@@ -54,8 +67,19 @@ describe("popular-periods", () => {
       period: "2026-W48",
       currentPeriod: "2026-W49",
       isCurrent: false,
-      prevPeriod: null,
+      prevPeriod: "2026-W47",
       nextPeriod: "2026-W49",
+    });
+
+    const weekOldest = resolvePopularPeriod("week", "2026-W37", NOW);
+    expect(weekOldest).toEqual({
+      ok: true,
+      window: "week",
+      period: "2026-W37",
+      currentPeriod: "2026-W49",
+      isCurrent: false,
+      prevPeriod: null,
+      nextPeriod: "2026-W38",
     });
 
     const monthLast = resolvePopularPeriod("month", "2026-11", NOW);
@@ -65,9 +89,24 @@ describe("popular-periods", () => {
       period: "2026-11",
       currentPeriod: "2026-12",
       isCurrent: false,
-      prevPeriod: null,
+      prevPeriod: "2026-10",
       nextPeriod: "2026-12",
     });
+
+    const monthOldest = resolvePopularPeriod("month", "2026-01", NOW);
+    expect(monthOldest).toEqual({
+      ok: true,
+      window: "month",
+      period: "2026-01",
+      currentPeriod: "2026-12",
+      isCurrent: false,
+      prevPeriod: null,
+      nextPeriod: "2026-02",
+    });
+
+    expect(getRetainedPopularPeriods("day", NOW)).toHaveLength(31);
+    expect(getRetainedPopularPeriods("week", NOW)).toHaveLength(13);
+    expect(getRetainedPopularPeriods("month", NOW)).toHaveLength(12);
 
     const allDefault = resolvePopularPeriod("all", undefined, NOW);
     expect(allDefault).toEqual({
@@ -146,16 +185,16 @@ describe("popular-periods", () => {
       reason: "future_period",
     });
 
-    // Beyond retention windows (2d / 14d / 62d)
-    expect(resolvePopularPeriod("day", "2026-12-04", NOW)).toMatchObject({
+    // Beyond retention windows (30d / 12w / 11m before current)
+    expect(resolvePopularPeriod("day", "2026-11-05", NOW)).toMatchObject({
       ok: false,
       reason: "out_of_retention",
     });
-    expect(resolvePopularPeriod("week", "2026-W47", NOW)).toMatchObject({
+    expect(resolvePopularPeriod("week", "2026-W36", NOW)).toMatchObject({
       ok: false,
       reason: "out_of_retention",
     });
-    expect(resolvePopularPeriod("month", "2026-10", NOW)).toMatchObject({
+    expect(resolvePopularPeriod("month", "2025-12", NOW)).toMatchObject({
       ok: false,
       reason: "out_of_retention",
     });
@@ -218,13 +257,42 @@ describe("popular-periods", () => {
 
     for (const text of [
       ...labels,
-      getPopularEmptyHint("day", true),
-      getPopularEmptyHint("day", false),
-      getPopularEmptyHint("week", false),
-      getPopularEmptyHint("month", false),
+      getPopularEmptyHint("day", true, "2026-12-06", NOW),
+      getPopularEmptyHint("day", false, "2026-12-05", NOW),
+      getPopularEmptyHint("day", false, "2026-12-01", NOW),
+      getPopularEmptyHint("week", false, "2026-W48", NOW),
+      getPopularEmptyHint("week", false, "2026-W45", NOW),
+      getPopularEmptyHint("month", false, "2026-11", NOW),
+      getPopularEmptyHint("month", false, "2026-09", NOW),
       getPopularEmptyHint("all", true),
     ]) {
       expect(text).not.toMatch(/[·→]|Redis|API|Neon|Postgres|数据库|索引|接口/);
     }
+    expect(getPopularEmptyHint("day", false, "2026-12-01", NOW)).toBe("该日期暂无上榜数据");
+    expect(getPopularEmptyHint("week", false, "2026-W45", NOW)).toBe("该周暂无上榜数据");
+    expect(getPopularEmptyHint("month", false, "2026-09", NOW)).toBe("该月暂无上榜数据");
+  });
+
+  it("builds a Monday-first calendar month grid with strict selectable bounds", () => {
+    const cells = buildDayCalendarMonthGrid(2026, 12, "2026-11-06", "2026-12-06");
+    expect(cells.length % 7).toBe(0);
+    // 2026-12-01 is Tuesday -> first cell is Monday 2026-11-30
+    expect(cells[0]).toEqual({
+      dateStr: "2026-11-30",
+      day: 30,
+      inMonth: false,
+      selectable: true,
+      isToday: false,
+    });
+    const todayCell = cells.find((c) => c.dateStr === "2026-12-06");
+    expect(todayCell).toEqual({
+      dateStr: "2026-12-06",
+      day: 6,
+      inMonth: true,
+      selectable: true,
+      isToday: true,
+    });
+    const tomorrowCell = cells.find((c) => c.dateStr === "2026-12-07");
+    expect(tomorrowCell?.selectable).toBe(false);
   });
 });

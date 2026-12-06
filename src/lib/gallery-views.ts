@@ -74,7 +74,9 @@ export type PopularWindow = AdminPopularWindow;
 
 export { POPULAR_WINDOWS };
 
-/** Retention TTL for window keys (day: 2d, week: 14d, month: 62d). */
+const LIKE_RECEIPT_TTL_S = POPULAR_WINDOW_RETENTION_DAYS.month * 86_400;
+const LIKE_WINDOW_LOCK_TTL_S = 62 * 86_400;
+
 const WINDOW_TTL_S: Record<Exclude<PopularWindow, "all">, number> = {
   day: POPULAR_WINDOW_RETENTION_DAYS.day * 86_400,
   week: POPULAR_WINDOW_RETENTION_DAYS.week * 86_400,
@@ -132,7 +134,10 @@ export async function recordGalleryView(input: GalleryViewInput): Promise<void> 
     p.eval(MERGE_INFO_SCRIPT, [INFO_HASH], [member, JSON.stringify(snapshot)]);
     await p.exec();
   } catch (error) {
-    console.error("[gallery-views] record failed:", error);
+    console.error(
+      "[gallery-views] record failed:",
+      sanitizeDbErrorMessage(error)
+    );
   }
 }
 
@@ -267,41 +272,14 @@ export async function getPopularGalleries(opts?: {
     if (!ids.length) return emptyPage(total);
 
     const hiddenIds = new Set<number>();
-    let resolvedViaDb = false;
+    let visibilityVerified = false;
 
-    let db: DbClient | null = null;
-    try {
-      db = getDb();
-    } catch (error) {
-      console.warn(
-        "[gallery-views] getDb failed during popular hidden filter:",
-        sanitizeDbErrorMessage(error)
-      );
-    }
+    // 1. Prefer verified Redis hidden mirror first (avoids Neon point query on every popular read)
+    const redisVisCheck = async (): Promise<boolean> => {
+      const needSetCheck: number[] = [];
+      const unresolvedSet = new Set<number>();
+      let unresolvedHitCount = 0;
 
-    if (db) {
-      try {
-        const hiddenRows = await db.query(
-          "SELECT id FROM galleries WHERE id = ANY($1::int[]) AND hidden_at IS NOT NULL",
-          [ids]
-        );
-        for (const row of hiddenRows) {
-          const hiddenId = parsePositiveIntId(row.id);
-          if (hiddenId !== null) {
-            hiddenIds.add(hiddenId);
-          }
-        }
-        resolvedViaDb = true;
-      } catch (error) {
-        console.warn(
-          "[gallery-views] DB hidden filter failed, falling back to Redis:",
-          sanitizeDbErrorMessage(error)
-        );
-      }
-    }
-
-    if (!resolvedViaDb) {
-      const unresolved: number[] = [];
       if (typeof (redis as { mget?: unknown }).mget === "function") {
         try {
           const visValues = await redis.mget<(string | null)[]>(
@@ -312,8 +290,9 @@ export async function getPopularGalleries(opts?: {
             const val = Array.isArray(visValues) ? visValues[i] : null;
             if (val === "hidden") {
               hiddenIds.add(id);
-            } else if (val !== "visible") {
-              unresolved.push(id);
+            } else {
+              needSetCheck.push(id);
+              if (val !== "visible") unresolvedSet.add(id);
             }
           }
         } catch (error) {
@@ -321,26 +300,34 @@ export async function getPopularGalleries(opts?: {
             "[gallery-views] visibility mget failed:",
             sanitizeDbErrorMessage(error)
           );
-          unresolved.push(...ids);
+          return false;
         }
       } else {
-        unresolved.push(...ids);
+        for (const id of ids) {
+          needSetCheck.push(id);
+          unresolvedSet.add(id);
+        }
       }
 
-      if (
-        unresolved.length > 0 &&
-        typeof (redis as { smismember?: unknown }).smismember === "function"
-      ) {
+      if (needSetCheck.length > 0) {
+        if (
+          typeof (redis as { smismember?: unknown }).smismember !== "function"
+        ) {
+          return false;
+        }
         try {
           const flags = await redis.smismember(
             HIDDEN_SET_KEY,
-            unresolved.map(String)
+            needSetCheck.map(String)
           );
-          if (Array.isArray(flags)) {
-            for (let i = 0; i < unresolved.length; i++) {
-              if (Number(flags[i]) === 1) {
-                hiddenIds.add(unresolved[i]!);
-              }
+          if (!Array.isArray(flags) || flags.length !== needSetCheck.length) {
+            return false;
+          }
+          for (let i = 0; i < needSetCheck.length; i++) {
+            const id = needSetCheck[i]!;
+            if (Number(flags[i]) === 1) {
+              hiddenIds.add(id);
+              if (unresolvedSet.has(id)) unresolvedHitCount += 1;
             }
           }
         } catch (error) {
@@ -348,8 +335,108 @@ export async function getPopularGalleries(opts?: {
             "[gallery-views] hidden check failed:",
             sanitizeDbErrorMessage(error)
           );
+          return false;
         }
       }
+
+      if (unresolvedSet.size > 0 && unresolvedHitCount < unresolvedSet.size) {
+        const canProbeReady =
+          typeof (redis as { get?: unknown }).get === "function" ||
+          typeof (redis as { exists?: unknown }).exists === "function";
+        if (!canProbeReady) return false;
+        try {
+          let ready = false;
+          if (typeof (redis as { get?: unknown }).get === "function") {
+            const marker = await redis.get<string | number | boolean | null>(
+              "gallery:hidden:ready"
+            );
+            ready = marker === "1" || marker === 1 || marker === true;
+          } else if (
+            typeof (redis as { exists?: unknown }).exists === "function"
+          ) {
+            const count = await (
+              redis as { exists: (key: string) => Promise<number> }
+            ).exists("gallery:hidden:ready");
+            ready = Number(count) > 0;
+          }
+          if (!ready) return false;
+        } catch (error) {
+          console.warn(
+            "[gallery-views] hidden ready probe failed:",
+            sanitizeDbErrorMessage(error)
+          );
+          return false;
+        }
+      }
+
+      return true;
+    };
+
+    visibilityVerified = await redisVisCheck();
+
+    // 2. Fallback to authoritative batch Neon lookup when Redis mirror is cold or unavailable
+    if (!visibilityVerified) {
+      hiddenIds.clear();
+      let db: DbClient | null = null;
+      let dbConfigured = false;
+      try {
+        db = getDb();
+        dbConfigured = db !== null;
+      } catch (error) {
+        dbConfigured = true;
+        console.warn(
+          "[gallery-views] getDb failed during popular hidden filter:",
+          sanitizeDbErrorMessage(error)
+        );
+      }
+
+      if (db) {
+        try {
+          const hiddenRows = await db.query(
+            "SELECT id FROM galleries WHERE id = ANY($1::int[]) AND hidden_at IS NOT NULL",
+            [ids]
+          );
+          for (const row of hiddenRows) {
+            const hiddenId = parsePositiveIntId(row.id);
+            if (hiddenId !== null) {
+              hiddenIds.add(hiddenId);
+            }
+          }
+          visibilityVerified = true;
+        } catch (error) {
+          console.warn(
+            "[gallery-views] DB hidden filter failed:",
+            sanitizeDbErrorMessage(error)
+          );
+        }
+      } else if (!dbConfigured) {
+        // Neither DB nor Redis hidden-ready mirror is configured (local dev / unit tests without DB)
+        if (typeof (redis as { smismember?: unknown }).smismember === "function") {
+          try {
+            const flags = await redis.smismember(
+              HIDDEN_SET_KEY,
+              ids.map(String)
+            );
+            if (Array.isArray(flags)) {
+              for (let i = 0; i < ids.length; i++) {
+                if (Number(flags[i]) === 1) hiddenIds.add(ids[i]!);
+              }
+            }
+            visibilityVerified = true;
+          } catch (error) {
+            console.warn(
+              "[gallery-views] hidden check failed:",
+              sanitizeDbErrorMessage(error)
+            );
+          }
+        } else {
+          visibilityVerified = true;
+        }
+      }
+    }
+
+    if (!visibilityVerified) {
+      return emptyPage();
     }
 
     const visibleIds =
@@ -384,7 +471,10 @@ export async function getPopularGalleries(opts?: {
       period: activePeriod,
     };
   } catch (error) {
-    console.error("[gallery-views] getPopular failed:", error);
+    console.error(
+      "[gallery-views] getPopular failed:",
+      sanitizeDbErrorMessage(error)
+    );
     return emptyPage();
   }
 }
@@ -741,7 +831,7 @@ export async function applyGalleryLikeScore(
       all: true,
       windows: appliedWindows,
     };
-    p.set(appliedKey, JSON.stringify(receipt), { ex: WINDOW_TTL_S.month });
+    p.set(appliedKey, JSON.stringify(receipt), { ex: LIKE_RECEIPT_TTL_S });
     p.del(likesCacheKey(galleryId));
     await p.exec();
   } catch (error) {
@@ -869,6 +959,34 @@ async function rollbackSingleGalleryLike(
 
     let addedLock = false;
     const appliedWindowSet = receipt ? new Set(receipt.windows) : null;
+    const decrementedKeys = new Set<string>();
+
+    const resolveWindowFromKey = (
+      key: string
+    ): (typeof TIME_WINDOWS)[number] | null => {
+      if (key.startsWith("gallery:pv:day:")) return "day";
+      if (key.startsWith("gallery:pv:week:")) return "week";
+      if (key.startsWith("gallery:pv:month:")) return "month";
+      return null;
+    };
+
+    // Roll back every calendar window recorded in the applied receipt,
+    // including historical day/week/month boards that are still queryable.
+    if (appliedWindowSet) {
+      for (const recordedKey of appliedWindowSet) {
+        const scope = resolveWindowFromKey(recordedKey);
+        if (!scope || decrementedKeys.has(recordedKey)) continue;
+        if (!isClearedAtOrAfterLike(scope)) {
+          p.eval(
+            SAFE_ZINCRBY_FLOOR_SCRIPT,
+            [recordedKey],
+            [member, String(-LIKE_WEIGHT)]
+          );
+          decrementedKeys.add(recordedKey);
+        }
+      }
+    }
+
     for (const w of TIME_WINDOWS) {
       const currKey = currentKeys[w];
       const isLocked = lockedKeys.has(currKey);
@@ -877,12 +995,13 @@ async function rollbackSingleGalleryLike(
         : hasValidCreated && windowKey(w, createdDate) === currKey && !isLocked;
 
       if (appliedInCurrentWindow) {
-        if (!isClearedAtOrAfterLike(w)) {
+        if (!decrementedKeys.has(currKey) && !isClearedAtOrAfterLike(w)) {
           p.eval(
             SAFE_ZINCRBY_FLOOR_SCRIPT,
             [currKey],
             [member, String(-LIKE_WEIGHT)]
           );
+          decrementedKeys.add(currKey);
         }
       } else if (recordWindowLock && !isLocked) {
         lockedKeys.add(currKey);
@@ -897,7 +1016,7 @@ async function rollbackSingleGalleryLike(
         validCurrentKeys.has(k)
       );
       p.set(lockKey, JSON.stringify(boundedLocks), {
-        ex: WINDOW_TTL_S.month,
+        ex: LIKE_WINDOW_LOCK_TTL_S,
       });
     }
 
@@ -982,7 +1101,7 @@ export async function removeGalleryFromPopular(
       for (const w of POPULAR_WINDOWS) {
         p.zrem(windowKey(w, now), member);
         p.set(popularClearedKey(w, galleryId), clearedAt, {
-          ex: WINDOW_TTL_S.month,
+          ex: LIKE_RECEIPT_TTL_S,
         });
       }
       await p.exec();
@@ -995,7 +1114,7 @@ export async function removeGalleryFromPopular(
     const p = redis.pipeline();
     p.zrem(windowKey(validWindow, now), member);
     p.set(popularClearedKey(validWindow, galleryId), clearedAt, {
-      ex: WINDOW_TTL_S.month,
+      ex: LIKE_RECEIPT_TTL_S,
     });
     await p.exec();
     return { ok: true };

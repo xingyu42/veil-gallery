@@ -80,7 +80,23 @@ export default function MobileBottomNav() {
     if (typeof window === "undefined") return;
     if (pathname.startsWith("/admin")) return;
 
+    const desktopMq =
+      typeof window.matchMedia === "function"
+        ? window.matchMedia("(min-width: 768px)")
+        : null;
+
     let rafId: number | null = null;
+    let listening = false;
+
+    const cancelPendingRaf = () => {
+      if (
+        rafId !== null &&
+        typeof window.cancelAnimationFrame === "function"
+      ) {
+        window.cancelAnimationFrame(rafId);
+        rafId = null;
+      }
+    };
 
     const syncScroll = () => {
       rafId = null;
@@ -101,15 +117,40 @@ export default function MobileBottomNav() {
       }
     };
 
-    window.addEventListener("scroll", handleScroll, { passive: true });
-    return () => {
+    const attachScroll = () => {
+      if (listening) return;
+      listening = true;
+      window.addEventListener("scroll", handleScroll, { passive: true });
+    };
+
+    const detachScroll = () => {
+      if (!listening) return;
+      listening = false;
       window.removeEventListener("scroll", handleScroll);
-      if (
-        rafId !== null &&
-        typeof window.cancelAnimationFrame === "function"
-      ) {
-        window.cancelAnimationFrame(rafId);
+      cancelPendingRaf();
+    };
+
+    const syncViewportBinding = () => {
+      const isDesktop = Boolean(desktopMq?.matches);
+      if (!isDesktop) {
+        attachScroll();
+      } else {
+        detachScroll();
+        scrollStateRef.current = {
+          lastY: Math.max(0, window.scrollY || 0),
+          downDistance: 0,
+          visible: true,
+        };
+        setVisible(true);
       }
+    };
+
+    syncViewportBinding();
+    desktopMq?.addEventListener?.("change", syncViewportBinding);
+
+    return () => {
+      desktopMq?.removeEventListener?.("change", syncViewportBinding);
+      detachScroll();
     };
   }, [pathname]);
 

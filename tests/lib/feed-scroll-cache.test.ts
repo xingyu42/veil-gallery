@@ -356,5 +356,14 @@ describe("feed-scroll-cache", () => {
     installFeedNavigationTracker();
     expect(consumePopRestoreEligibility("/search?q=447")).toBe("restore");
     expect(consumePopRestoreEligibility("/search?q=447")).toBe("discard");
+
+    // 6. After an initial reload is discarded, subsequent in-session POP navigation still restores
+    const reloaded = installFakeWindow({ pathname: "/", search: "", navType: "reload" });
+    installFeedNavigationTracker();
+    expect(consumePopRestoreEligibility("/")).toBe("discard");
+    reloaded.setUrl("/gallery/447", "");
+    reloaded.firePopState("/", "");
+    expect(consumePopRestoreEligibility("/")).toBe("restore");
+    expect(consumePopRestoreEligibility("/")).toBe("discard");
   });
 });

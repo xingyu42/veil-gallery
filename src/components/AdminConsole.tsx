@@ -75,15 +75,13 @@ export interface AdminConsoleProps {
   initialTab?: AdminTab;
   initialUserFilter?: AdminUserFilter;
   initialGalleryFilter?: AdminGalleryFilter;
+  initialSidebarCollapsed?: boolean;
 }
 
 export type AdminDrillDownTarget =
   | { tab: "members"; filter: AdminUserFilter }
   | { tab: "catalog"; filter: AdminGalleryFilter };
 
-/**
- * Build a clean `/admin` URL for a given tab and optional non-default list filter.
- */
 export function buildAdminTabUrl(
   tab: AdminTab,
   filter?: AdminUserFilter | AdminGalleryFilter
@@ -888,12 +886,119 @@ export function AdminAuditSection({
   );
 }
 
+function AdminServiceStatusSummary({
+  overview,
+  className,
+}: {
+  overview: AdminOverviewResponse;
+  className: string;
+}) {
+  const serviceDot = (ok: boolean, configured: boolean) =>
+    ok ? "bg-foreground" : configured ? "bg-status-danger" : "bg-subtle";
+
+  return (
+    <div
+      aria-label="服务状态摘要"
+      className={`grid grid-cols-4 gap-1 rounded-md border border-border px-2 py-1.5 font-mono text-[11px] text-muted ${className}`}
+    >
+      <span
+        className="inline-flex items-center justify-center gap-1"
+        title={
+          overview.services.db.ok
+            ? "DB 正常"
+            : overview.services.db.configured
+              ? "DB 异常"
+              : "DB 未配置"
+        }
+      >
+        <span
+          className={`h-1.5 w-1.5 shrink-0 rounded-full ${serviceDot(overview.services.db.ok, overview.services.db.configured)}`}
+          aria-hidden="true"
+        />
+        <span>DB</span>
+      </span>
+      <span
+        className="inline-flex items-center justify-center gap-1"
+        title={
+          overview.services.redis.ok
+            ? "Redis 正常"
+            : overview.services.redis.configured
+              ? "Redis 异常"
+              : "Redis 未配置"
+        }
+      >
+        <span
+          className={`h-1.5 w-1.5 shrink-0 rounded-full ${serviceDot(overview.services.redis.ok, overview.services.redis.configured)}`}
+          aria-hidden="true"
+        />
+        <span>Redis</span>
+      </span>
+      <span
+        className="inline-flex items-center justify-center gap-1"
+        title={overview.services.emailEnabled ? "邮件已启用" : "邮件未启用"}
+      >
+        <span
+          className={`h-1.5 w-1.5 shrink-0 rounded-full ${
+            overview.services.emailEnabled ? "bg-foreground" : "bg-subtle"
+          }`}
+          aria-hidden="true"
+        />
+        <span>邮件</span>
+      </span>
+      <span
+        className="inline-flex items-center justify-center gap-1"
+        title={overview.services.registrationPaused ? "注册已暂停" : "注册开放中"}
+      >
+        <span
+          className={`h-1.5 w-1.5 shrink-0 rounded-full ${
+            overview.services.registrationPaused
+              ? "bg-status-warning"
+              : "bg-foreground"
+          }`}
+          aria-hidden="true"
+        />
+        <span>注册</span>
+      </span>
+    </div>
+  );
+}
+
+function AdminThemeToggleButton({
+  onClick,
+  className = "h-8 w-8 bg-background",
+}: {
+  onClick: () => void;
+  className?: string;
+}) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      aria-label="切换明暗主题"
+      title="切换明暗主题"
+      className={`flex shrink-0 items-center justify-center rounded-md border border-border text-muted transition-colors duration-150 ease-[var(--ease-out)] hover:bg-surface-hover hover:text-foreground active:scale-95 ${className}`}
+    >
+      <Sun
+        className="theme-icon-dark h-3.5 w-3.5"
+        strokeWidth={1.75}
+        aria-hidden="true"
+      />
+      <Moon
+        className="theme-icon-light h-3.5 w-3.5"
+        strokeWidth={1.75}
+        aria-hidden="true"
+      />
+    </button>
+  );
+}
+
 export function AdminMobileNavDrawer({
   open,
   activeTab,
   operatorUsername,
   returnHref,
   overview,
+  batchBusy = false,
   onOpenChange,
   onSelectTab,
   onToggleTheme,
@@ -903,6 +1008,7 @@ export function AdminMobileNavDrawer({
   operatorUsername: string;
   returnHref: string;
   overview: AdminOverviewResponse | null;
+  batchBusy?: boolean;
   onOpenChange: (open: boolean) => void;
   onSelectTab: (tab: AdminTab) => void;
   onToggleTheme: () => void;
@@ -935,12 +1041,13 @@ export function AdminMobileNavDrawer({
             <button
               key={tab}
               type="button"
+              disabled={batchBusy && !active}
               aria-current={active ? "page" : undefined}
               onClick={() => {
                 onSelectTab(tab);
                 onOpenChange(false);
               }}
-              className={`flex h-10 w-full items-center gap-2.5 rounded-md px-3 text-left text-[13px] transition-colors duration-150 ease-[var(--ease-out)] ${
+              className={`flex h-10 w-full items-center gap-2.5 rounded-md px-3 text-left text-[13px] transition-colors duration-150 ease-[var(--ease-out)] disabled:cursor-not-allowed disabled:opacity-45 ${
                 active
                   ? "bg-background font-medium text-foreground ring-1 ring-inset ring-border"
                   : "text-muted hover:bg-surface-hover/70 hover:text-foreground"
@@ -961,59 +1068,10 @@ export function AdminMobileNavDrawer({
 
       <div className="mt-auto space-y-3 border-t border-border pt-4">
         {overview && (
-          <div
-            aria-label="服务状态摘要"
-            className="grid grid-cols-4 gap-1 rounded-md border border-border bg-surface/50 px-2 py-1.5 font-mono text-[11px] text-muted"
-          >
-            <span className="inline-flex items-center justify-center gap-1">
-              <span
-                className={`h-1.5 w-1.5 shrink-0 rounded-full ${
-                  overview.services.db.ok
-                    ? "bg-foreground"
-                    : overview.services.db.configured
-                      ? "bg-status-danger"
-                      : "bg-subtle"
-                }`}
-                aria-hidden="true"
-              />
-              <span>DB</span>
-            </span>
-            <span className="inline-flex items-center justify-center gap-1">
-              <span
-                className={`h-1.5 w-1.5 shrink-0 rounded-full ${
-                  overview.services.redis.ok
-                    ? "bg-foreground"
-                    : overview.services.redis.configured
-                      ? "bg-status-danger"
-                      : "bg-subtle"
-                }`}
-                aria-hidden="true"
-              />
-              <span>Redis</span>
-            </span>
-            <span className="inline-flex items-center justify-center gap-1">
-              <span
-                className={`h-1.5 w-1.5 shrink-0 rounded-full ${
-                  overview.services.emailEnabled
-                    ? "bg-foreground"
-                    : "bg-subtle"
-                }`}
-                aria-hidden="true"
-              />
-              <span>邮件</span>
-            </span>
-            <span className="inline-flex items-center justify-center gap-1">
-              <span
-                className={`h-1.5 w-1.5 shrink-0 rounded-full ${
-                  overview.services.registrationPaused
-                    ? "bg-status-warning"
-                    : "bg-foreground"
-                }`}
-                aria-hidden="true"
-              />
-              <span>注册</span>
-            </span>
-          </div>
+          <AdminServiceStatusSummary
+            overview={overview}
+            className="bg-surface/50"
+          />
         )}
 
         <div className="flex items-center justify-between gap-2">
@@ -1029,24 +1087,7 @@ export function AdminMobileNavDrawer({
             </span>
           </div>
 
-          <button
-            type="button"
-            onClick={onToggleTheme}
-            aria-label="切换明暗主题"
-            title="切换明暗主题"
-            className="flex h-8 w-8 shrink-0 items-center justify-center rounded-md border border-border bg-background text-muted transition-colors duration-150 ease-[var(--ease-out)] hover:bg-surface-hover hover:text-foreground active:scale-95"
-          >
-            <Sun
-              className="theme-icon-dark h-3.5 w-3.5"
-              strokeWidth={1.75}
-              aria-hidden="true"
-            />
-            <Moon
-              className="theme-icon-light h-3.5 w-3.5"
-              strokeWidth={1.75}
-              aria-hidden="true"
-            />
-          </button>
+          <AdminThemeToggleButton onClick={onToggleTheme} />
         </div>
 
         <Link
@@ -1071,6 +1112,7 @@ export default function AdminConsole({
   initialTab = "overview",
   initialUserFilter = "all",
   initialGalleryFilter = "all",
+  initialSidebarCollapsed,
 }: AdminConsoleProps) {
   const { user: authUser, refreshSession } = useAuth();
   const { toggle: toggleTheme } = useTheme();
@@ -1081,8 +1123,11 @@ export default function AdminConsole({
     useState<AdminUserFilter>(initialUserFilter);
   const [catalogFilter, setCatalogFilter] =
     useState<AdminGalleryFilter>(initialGalleryFilter);
-  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(
+    initialSidebarCollapsed ?? false
+  );
   const [mobileDrawerOpen, setMobileDrawerOpen] = useState(false);
+  const [batchBusy, setBatchBusy] = useState(false);
 
   const [pwDialogOpen, setPwDialogOpen] = useState(false);
   const [currentPassword, setCurrentPassword] = useState("");
@@ -1108,8 +1153,12 @@ export default function AdminConsole({
 
   useEffect(() => {
     setReturnHref(resolveAdminReturnPath());
-    setSidebarCollapsed(readAdminSidebarCollapsed());
-  }, []);
+    if (initialSidebarCollapsed === undefined) {
+      const stored = readAdminSidebarCollapsed();
+      setSidebarCollapsed(stored);
+      writeAdminSidebarCollapsed(stored);
+    }
+  }, [initialSidebarCollapsed]);
 
   const toggleSidebarCollapsed = useCallback(() => {
     setSidebarCollapsed((prev) => {
@@ -1247,6 +1296,10 @@ export default function AdminConsole({
   const handleTabChange = useCallback(
     (value: string) => {
       const nextTab = normalizeAdminTab(value);
+      if (batchBusy && nextTab !== activeTab) {
+        toast.warning("批量操作进行中，请等待完成后再切换栏目");
+        return;
+      }
       if (nextTab === "members") {
         setMembersFilter("all");
       } else if (nextTab === "catalog") {
@@ -1255,11 +1308,15 @@ export default function AdminConsole({
       syncAdminUrl(nextTab, "push");
       setActiveTab(nextTab);
     },
-    [syncAdminUrl]
+    [activeTab, batchBusy, syncAdminUrl]
   );
 
   const handleDrillDown = useCallback(
     (target: AdminDrillDownTarget) => {
+      if (batchBusy) {
+        toast.warning("批量操作进行中，请等待完成后再切换栏目");
+        return;
+      }
       if (target.tab === "members") {
         setMembersFilter(target.filter);
         syncAdminUrl("members", "push", target.filter);
@@ -1270,7 +1327,7 @@ export default function AdminConsole({
         setActiveTab("catalog");
       }
     },
-    [syncAdminUrl]
+    [batchBusy, syncAdminUrl]
   );
 
   const handleMembersFilterChange = useCallback(
@@ -1419,12 +1476,20 @@ export default function AdminConsole({
           >
             {ADMIN_TABS.map((tab) => {
               const Icon = TAB_ICONS[tab];
+              const disabled = batchBusy && activeTab !== tab;
               return (
                 <Tabs.Trigger
                   key={tab}
                   value={tab}
-                  title={sidebarCollapsed ? TAB_LABELS[tab] : undefined}
-                  className={`group flex h-9 min-w-0 items-center whitespace-nowrap rounded-md text-[13px] text-muted transition-colors duration-150 ease-[var(--ease-out)] hover:bg-surface-hover/70 hover:text-foreground focus-visible:outline-offset-[-2px] data-[state=active]:bg-surface data-[state=active]:font-medium data-[state=active]:text-foreground data-[state=active]:ring-1 data-[state=active]:ring-inset data-[state=active]:ring-border ${
+                  disabled={disabled}
+                  title={
+                    disabled
+                      ? "批量操作进行中，暂不可切换栏目"
+                      : sidebarCollapsed
+                        ? TAB_LABELS[tab]
+                        : undefined
+                  }
+                  className={`group flex h-9 min-w-0 items-center whitespace-nowrap rounded-md text-[13px] text-muted transition-colors duration-150 ease-[var(--ease-out)] hover:bg-surface-hover/70 hover:text-foreground focus-visible:outline-offset-[-2px] disabled:cursor-not-allowed disabled:opacity-45 data-[state=active]:bg-surface data-[state=active]:font-medium data-[state=active]:text-foreground data-[state=active]:ring-1 data-[state=active]:ring-inset data-[state=active]:ring-border ${
                     sidebarCollapsed
                       ? "justify-center px-0"
                       : "justify-start gap-2.5 px-2.5"
@@ -1450,89 +1515,10 @@ export default function AdminConsole({
           }`}
         >
           {!sidebarCollapsed && overview && (
-            <div
-              aria-label="服务状态摘要"
-              className="grid grid-cols-4 gap-1 rounded-md border border-border bg-background/60 px-2 py-1.5 font-mono text-[11px] text-muted"
-            >
-              <span
-                className="inline-flex items-center justify-center gap-1"
-                title={
-                  overview.services.db.ok
-                    ? "DB 正常"
-                    : overview.services.db.configured
-                      ? "DB 异常"
-                      : "DB 未配置"
-                }
-              >
-                <span
-                  className={`h-1.5 w-1.5 shrink-0 rounded-full ${
-                    overview.services.db.ok
-                      ? "bg-foreground"
-                      : overview.services.db.configured
-                        ? "bg-status-danger"
-                        : "bg-subtle"
-                  }`}
-                  aria-hidden="true"
-                />
-                <span>DB</span>
-              </span>
-              <span
-                className="inline-flex items-center justify-center gap-1"
-                title={
-                  overview.services.redis.ok
-                    ? "Redis 正常"
-                    : overview.services.redis.configured
-                      ? "Redis 异常"
-                      : "Redis 未配置"
-                }
-              >
-                <span
-                  className={`h-1.5 w-1.5 shrink-0 rounded-full ${
-                    overview.services.redis.ok
-                      ? "bg-foreground"
-                      : overview.services.redis.configured
-                        ? "bg-status-danger"
-                        : "bg-subtle"
-                  }`}
-                  aria-hidden="true"
-                />
-                <span>Redis</span>
-              </span>
-              <span
-                className="inline-flex items-center justify-center gap-1"
-                title={
-                  overview.services.emailEnabled ? "邮件已启用" : "邮件未启用"
-                }
-              >
-                <span
-                  className={`h-1.5 w-1.5 shrink-0 rounded-full ${
-                    overview.services.emailEnabled
-                      ? "bg-foreground"
-                      : "bg-subtle"
-                  }`}
-                  aria-hidden="true"
-                />
-                <span>邮件</span>
-              </span>
-              <span
-                className="inline-flex items-center justify-center gap-1"
-                title={
-                  overview.services.registrationPaused
-                    ? "注册已暂停"
-                    : "注册开放中"
-                }
-              >
-                <span
-                  className={`h-1.5 w-1.5 shrink-0 rounded-full ${
-                    overview.services.registrationPaused
-                      ? "bg-status-warning"
-                      : "bg-foreground"
-                  }`}
-                  aria-hidden="true"
-                />
-                <span>注册</span>
-              </span>
-            </div>
+            <AdminServiceStatusSummary
+              overview={overview}
+              className="bg-background/60"
+            />
           )}
 
           {sidebarCollapsed ? (
@@ -1549,24 +1535,7 @@ export default function AdminConsole({
                   aria-hidden="true"
                 />
               </Link>
-              <button
-                type="button"
-                onClick={toggleTheme}
-                aria-label="切换明暗主题"
-                title="切换明暗主题"
-                className="flex h-8 w-8 items-center justify-center rounded-md border border-border bg-background text-muted transition-colors duration-150 ease-[var(--ease-out)] hover:bg-surface-hover hover:text-foreground active:scale-95"
-              >
-                <Sun
-                  className="theme-icon-dark h-3.5 w-3.5"
-                  strokeWidth={1.75}
-                  aria-hidden="true"
-                />
-                <Moon
-                  className="theme-icon-light h-3.5 w-3.5"
-                  strokeWidth={1.75}
-                  aria-hidden="true"
-                />
-              </button>
+              <AdminThemeToggleButton onClick={toggleTheme} />
             </div>
           ) : (
             <div className="flex items-center justify-between gap-2">
@@ -1582,24 +1551,10 @@ export default function AdminConsole({
                 </span>
               </div>
 
-              <button
-                type="button"
+              <AdminThemeToggleButton
                 onClick={toggleTheme}
-                aria-label="切换明暗主题"
-                title="切换明暗主题"
-                className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md border border-border bg-background text-muted transition-colors duration-150 ease-[var(--ease-out)] hover:bg-surface-hover hover:text-foreground active:scale-95"
-              >
-                <Sun
-                  className="theme-icon-dark h-3.5 w-3.5"
-                  strokeWidth={1.75}
-                  aria-hidden="true"
-                />
-                <Moon
-                  className="theme-icon-light h-3.5 w-3.5"
-                  strokeWidth={1.75}
-                  aria-hidden="true"
-                />
-              </button>
+                className="h-7 w-7 bg-background"
+              />
             </div>
           )}
         </div>
@@ -1633,29 +1588,15 @@ export default function AdminConsole({
           </div>
 
           <div className="flex items-center gap-2">
-            <button
-              type="button"
+            <AdminThemeToggleButton
               onClick={toggleTheme}
-              aria-label="切换明暗主题"
-              title="切换明暗主题"
-              className="flex h-8 w-8 shrink-0 items-center justify-center rounded-md border border-border bg-surface text-muted transition-colors duration-150 ease-[var(--ease-out)] hover:bg-surface-hover hover:text-foreground active:scale-95 lg:hidden"
-            >
-              <Sun
-                className="theme-icon-dark h-3.5 w-3.5"
-                strokeWidth={1.75}
-                aria-hidden="true"
-              />
-              <Moon
-                className="theme-icon-light h-3.5 w-3.5"
-                strokeWidth={1.75}
-                aria-hidden="true"
-              />
-            </button>
+              className="h-8 w-8 bg-surface lg:hidden"
+            />
 
             <button
               type="button"
               onClick={handleManualRefresh}
-              disabled={isRefreshing}
+              disabled={isRefreshing || batchBusy}
               className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-md border border-border bg-surface px-3 text-xs font-medium text-foreground transition-colors duration-150 ease-[var(--ease-out)] hover:bg-surface-hover active:scale-95 disabled:opacity-60"
             >
               <RefreshCw
@@ -1722,6 +1663,7 @@ export default function AdminConsole({
               refreshSignal={membersRefreshKey}
               initialFilter={membersFilter}
               onFilterChange={handleMembersFilterChange}
+              onBatchBusyChange={setBatchBusy}
             />
           )}
         </Tabs.Content>
@@ -1732,6 +1674,7 @@ export default function AdminConsole({
               refreshSignal={catalogRefreshKey}
               initialFilter={catalogFilter}
               onFilterChange={handleCatalogFilterChange}
+              onBatchBusyChange={setBatchBusy}
             />
           )}
         </Tabs.Content>
@@ -1756,6 +1699,7 @@ export default function AdminConsole({
         operatorUsername={activeUser.username}
         returnHref={returnHref}
         overview={overview}
+        batchBusy={batchBusy}
         onOpenChange={setMobileDrawerOpen}
         onSelectTab={handleTabChange}
         onToggleTheme={toggleTheme}

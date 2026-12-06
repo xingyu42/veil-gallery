@@ -1,3 +1,4 @@
+import { matchesMediaQueryOrMinWidth, type ViewportQueryEnv } from "./dom-helpers";
 import { FALLBACK_ASPECT_RATIO } from "./justified";
 
 export type GalleryReadingMode = "collage" | "single";
@@ -5,42 +6,12 @@ export type GalleryReadingMode = "collage" | "single";
 export const GALLERY_READING_MODE_STORAGE_KEY = "veil-gallery-reading-mode";
 export const DESKTOP_READING_MODE_MEDIA_QUERY = "(min-width: 768px)";
 
-export interface ReadingModeViewportEnv {
-  matchMedia?: ((query: string) => { matches: boolean }) | null;
-  innerWidth?: number | null;
-}
+export type ReadingModeViewportEnv = ViewportQueryEnv;
 
 export function isDesktopReadingModeViewport(
   env?: ReadingModeViewportEnv
 ): boolean {
-  const hasExplicitMatchMedia = env !== undefined && "matchMedia" in env;
-  const matchMediaFn = hasExplicitMatchMedia
-    ? env.matchMedia
-    : typeof window !== "undefined" && typeof window.matchMedia === "function"
-      ? (query: string) => window.matchMedia(query)
-      : null;
-
-  if (typeof matchMediaFn === "function") {
-    try {
-      const result = matchMediaFn(DESKTOP_READING_MODE_MEDIA_QUERY);
-      if (result && typeof result.matches === "boolean") {
-        return result.matches;
-      }
-    } catch {}
-  }
-
-  const width =
-    env !== undefined && "innerWidth" in env
-      ? env.innerWidth
-      : typeof window !== "undefined"
-        ? window.innerWidth
-        : null;
-
-  if (typeof width === "number" && Number.isFinite(width) && width > 0) {
-    return width >= 768;
-  }
-
-  return true;
+  return matchesMediaQueryOrMinWidth(DESKTOP_READING_MODE_MEDIA_QUERY, 768, env);
 }
 
 export function resolveEffectiveGalleryReadingMode(
@@ -96,15 +67,9 @@ export function writeGalleryReadingMode(
   if (!target) return;
   try {
     target.setItem(GALLERY_READING_MODE_STORAGE_KEY, mode);
-  } catch {
-    // Switching reading mode still works when storage is blocked or full.
-  }
+  } catch {}
 }
 
-/**
- * Uncropped native width / height for single-column long-scroll reading.
- * Falls back to 3/4 when dimensions are missing or non-positive.
- */
 export function nativeImageAspectRatio(
   width: number | null | undefined,
   height: number | null | undefined
@@ -121,10 +86,6 @@ export function nativeImageAspectRatio(
   return Number.isFinite(ratio) && ratio > 0 ? ratio : FALLBACK_ASPECT_RATIO;
 }
 
-/**
- * Returns true once the page has scrolled past the initial viewport fold,
- * calibrated between 320px (short screens) and 560px (tall desktops).
- */
 export function hasScrolledPastFirstScreen(
   scrollY: number,
   viewportHeight: number
@@ -141,12 +102,6 @@ export function hasScrolledPastFirstScreen(
   return scrollY >= threshold;
 }
 
-/**
- * Selects the primary frame currently occupying the central viewport band.
- * - Preserves a clamped previousIndex when no frame currently intersects (e.g. gap between tall photos).
- * - Prefers the frame with larger overlap height in the central band.
- * - Breaks same-row ties (within 1px subpixel rounding) in reading order (lowest index).
- */
 export function pickPrimaryVisibleFrameIndex(
   observations: Iterable<VisibleFrameObservation>,
   previousIndex: number,

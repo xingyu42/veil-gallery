@@ -100,9 +100,7 @@ describe("GET /api/galleries", () => {
     const res = await GET(makeRequest("limit=2&offset=0"));
 
     expect(res.status).toBe(200);
-    expect(res.headers.get("Cache-Control")).toBe(
-      "public, s-maxage=300, stale-while-revalidate=600"
-    );
+    expect(res.headers.get("Cache-Control")).toBe("private, no-store");
     const body = await res.json();
     expect(body.items.map((i: GalleryListItem) => i.id)).toEqual([1001, 1002]);
     expect(body.total).toBe(25);

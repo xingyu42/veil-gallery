@@ -350,7 +350,7 @@ describe("gallery info storage", () => {
     expect(hmget).not.toHaveBeenCalled();
   });
 
-  it("fails open when smismember throws", async () => {
+  it("fails closed when smismember throws and DB is unavailable", async () => {
     const boardPipeline = {
       zcard: vi.fn(),
       zrange: vi.fn(),
@@ -375,7 +375,7 @@ describe("gallery info storage", () => {
 
     const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
     const fallbackPage = await getPopularGalleries({ window: "all", limit: 2 });
-    expect(fallbackPage.items.map((item) => item.id)).toEqual([10088]);
+    expect(fallbackPage.items).toEqual([]);
     warnSpy.mockRestore();
   });
 
@@ -748,7 +748,7 @@ describe("like counts & composite popularity score", () => {
         "gallery:pv:month:2026-12",
       ],
     });
-    expect(redis.ttls.get("gallery:like:applied:7:447")).toBe(62 * 86_400);
+    expect(redis.ttls.get("gallery:like:applied:7:447")).toBe(366 * 86_400);
 
     await recordGalleryView({
       id: 447,
@@ -761,6 +761,7 @@ describe("like counts & composite popularity score", () => {
       { userId: 7, galleryId: 447, createdAt: "2026-12-05T15:59:59.000Z" },
     ]);
     expect(redis.zsets.get("gallery:pv")?.get("447")).toBe(1);
+    expect(redis.zsets.get("gallery:pv:day:2026-12-05")?.has("447") ?? false).toBe(false);
     expect(redis.zsets.get("gallery:pv:day:2026-12-06")?.get("447")).toBe(1);
     expect(redis.kv.has("gallery:like:applied:7:447")).toBe(false);
     expect(redis.kv.get("gallery:like:revoked:7:447")).toBe(
@@ -1054,7 +1055,7 @@ describe("admin popular board controls", () => {
       expect(redis.kv.get(popularClearedKey(scope, 600))).toBe(
         String(Date.parse(clearTime))
       );
-      expect(redis.ttls.get(popularClearedKey(scope, 600))).toBe(62 * 86_400);
+      expect(redis.ttls.get(popularClearedKey(scope, 600))).toBe(366 * 86_400);
     }
 
     vi.setSystemTime(new Date("2026-12-06T02:10:00.000Z"));

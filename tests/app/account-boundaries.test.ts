@@ -122,6 +122,7 @@ describe("Account & Personal Library architectural boundaries", () => {
       "src/app/me/page.tsx",
       "src/app/popular/page.tsx",
       "src/components/InfinitePopular.tsx",
+      "src/components/PopularPeriodPicker.tsx",
       "src/components/MeClient.tsx",
       "src/components/MeSettingsPanel.tsx",
       "src/components/AuthModal.tsx",

@@ -8,10 +8,8 @@ export interface HorizontalScrollMetrics {
   scrollLeft: number;
 }
 
-/**
- * Determine whether a horizontal scroll container still has clipped columns to the right.
- * Uses a 1px tolerance to absorb fractional DPR rounding on scaled displays.
- */
+const DPR_ROUNDING_TOLERANCE_PX = 1;
+
 export function hasHorizontalOverflowRight(
   metrics: HorizontalScrollMetrics
 ): boolean {
@@ -22,7 +20,10 @@ export function hasHorizontalOverflowRight(
   ) {
     return false;
   }
-  return metrics.scrollWidth - metrics.clientWidth - metrics.scrollLeft > 1;
+  return (
+    metrics.scrollWidth - metrics.clientWidth - metrics.scrollLeft >
+    DPR_ROUNDING_TOLERANCE_PX
+  );
 }
 
 export interface AdminStickyTableWrapProps {

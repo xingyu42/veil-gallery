@@ -41,9 +41,7 @@ function notifyHistoryChange(next: readonly string[]): void {
     window.dispatchEvent(
       new CustomEvent(SEARCH_HISTORY_EVENT, { detail: { items: [...next] } })
     );
-  } catch {
-    // Ignore event dispatch failures in restricted environments.
-  }
+  } catch {}
 }
 
 export function addHistoryTerm(

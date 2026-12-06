@@ -1,4 +1,5 @@
 import type { Metadata } from "next";
+import { cookies } from "next/headers";
 import { notFound } from "next/navigation";
 import AdminConsole from "@/components/AdminConsole";
 import {
@@ -7,6 +8,10 @@ import {
   normalizeAdminUserFilter,
 } from "@/lib/account-types";
 import { resolveServerAdmin } from "@/lib/admin-auth";
+import {
+  ADMIN_SIDEBAR_PREF_KEY,
+  parseAdminSidebarPreference,
+} from "@/lib/admin-sidebar";
 
 export const dynamic = "force-dynamic";
 
@@ -30,6 +35,15 @@ export default async function AdminPage({ searchParams }: Props) {
 
   const params = await searchParams;
   const initialTab = normalizeAdminTab(params.tab);
+  let initialSidebarCollapsed: boolean | undefined;
+  try {
+    const cookieStore = await cookies();
+    initialSidebarCollapsed = parseAdminSidebarPreference(
+      cookieStore.get(ADMIN_SIDEBAR_PREF_KEY)?.value
+    );
+  } catch {
+    initialSidebarCollapsed = undefined;
+  }
   const initialUserFilter =
     initialTab === "members" ? normalizeAdminUserFilter(params.filter) : "all";
   const initialGalleryFilter =
@@ -44,6 +58,7 @@ export default async function AdminPage({ searchParams }: Props) {
         initialTab={initialTab}
         initialUserFilter={initialUserFilter}
         initialGalleryFilter={initialGalleryFilter}
+        initialSidebarCollapsed={initialSidebarCollapsed}
       />
     </div>
   );

@@ -16,7 +16,6 @@ export interface ModalDialogProps {
   children?: ReactNode;
   /** Surface style: storefront rounded card (`default`) vs sharp admin workbench (`admin`). */
   variant?: "default" | "admin";
-  /** Positioning and motion preset: centered modal (`center`), bottom drawer (`bottom`), or left drawer (`left`). */
   placement?: ModalDialogPlacement;
   /** Accessible label for the top-right close button. */
   closeLabel?: string;
@@ -26,10 +25,6 @@ export interface ModalDialogProps {
   contentClassName?: string;
 }
 
-/**
- * Thin shared wrapper around Radix UI Dialog so storefront and admin modals
- * and responsive drawers stay consistent in backdrop, enter/exit motion, focus ring, and close affordance.
- */
 export default function ModalDialog({
   open,
   onOpenChange,
