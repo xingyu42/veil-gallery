@@ -8,6 +8,7 @@ import {
   useMemo,
   useRef,
   useState,
+  type CSSProperties,
   type MouseEvent as ReactMouseEvent,
   type PointerEvent as ReactPointerEvent,
   type WheelEvent as ReactWheelEvent,
@@ -34,7 +35,12 @@ import "yet-another-react-lightbox/styles.css";
 
 import { imageUrl } from "@/lib/image-url";
 import { parseGalleryTitle } from "@/lib/gallery-title";
-import { cleanDisplayTags } from "@/lib/search-tag-utils";
+import {
+  computePullDismissState,
+  parsePullOffsetPx,
+  resolveImageMetadataSections,
+  resolveLightboxHudState,
+} from "@/lib/lightbox-layout";
 import type { GalleryImage, ImageMeta } from "@/lib/types";
 
 const THUMB_HEIGHT_PX = 48;
@@ -90,60 +96,12 @@ function useYarlPortalHost(open: boolean): Element | null {
   return host;
 }
 
-function formatOrientation(
-  orientation?: string | null,
-  width?: number | null,
-  height?: number | null
-): string {
-  const raw = orientation?.trim().toLowerCase();
-  if (raw === "portrait") return "竖构图";
-  if (raw === "landscape") return "横构图";
-  if (raw === "square") return "方构图";
-  if (width && height) {
-    if (height > width) return "竖构图";
-    if (width > height) return "横构图";
-    return "方构图";
-  }
-  return "—";
-}
-
 function thumbWidthForImage(img: GalleryImage): number {
   if (img.width && img.height && img.width > 0 && img.height > 0) {
     const ratio = Math.min(1.5, Math.max(0.65, img.width / img.height));
     return Math.round(THUMB_HEIGHT_PX * ratio);
   }
   return THUMB_DEFAULT_WIDTH_PX;
-}
-
-function formatReleaseDate(raw?: string | null): string | null {
-  const trimmed = raw?.trim();
-  if (!trimmed) return null;
-  const datePrefix = trimmed.match(/^(\d{4}-\d{2}-\d{2})/)?.[1];
-  if (datePrefix) return datePrefix;
-  const parsed = Date.parse(trimmed);
-  if (!Number.isFinite(parsed)) return null;
-  return new Date(parsed).toISOString().slice(0, 10);
-}
-
-function collectUniqueModels(meta: ImageMeta | null): string[] {
-  if (!meta) return [];
-  const seen = new Set<string>();
-  const models: string[] = [];
-  const candidates = [
-    meta.model_name_cn,
-    meta.model_name,
-    meta.gallery?.model_name_cn,
-    meta.gallery?.model_name,
-  ];
-  for (const raw of candidates) {
-    const trimmed = raw?.trim();
-    if (!trimmed) continue;
-    const key = trimmed.normalize("NFKC").toLowerCase();
-    if (seen.has(key)) continue;
-    seen.add(key);
-    models.push(trimmed);
-  }
-  return models;
 }
 
 function FilmstripThumb({
@@ -304,6 +262,10 @@ export default function AppLightbox({
   const gallerySeedRef = useRef<number | undefined>(images[0]?.id);
   const savedScrollYRef = useRef(0);
   const triggerElementRef = useRef<HTMLElement | null>(null);
+  const isExitingRef = useRef(false);
+  const metaToggleButtonRef = useRef<HTMLButtonElement | null>(null);
+  const metaAsideRef = useRef<HTMLElement | null>(null);
+  const prevMetaOpenRef = useRef(false);
 
   const open = index !== null;
   const currentIndex = index ?? 0;
@@ -394,6 +356,7 @@ export default function AppLightbox({
   useEffect(() => resetStripDrag, [resetStripDrag]);
 
   useEffect(() => {
+    isExitingRef.current = false;
     if (!open) {
       setMetaOpen(false);
       setMeta(null);
@@ -403,8 +366,76 @@ export default function AppLightbox({
       setSheetDragY(0);
       sheetDragRef.current.pointerId = null;
       pendingAdvanceAfterLoadRef.current = false;
+      prevMetaOpenRef.current = false;
     }
   }, [open]);
+
+  useEffect(() => {
+    if (!open || !portalHost) return;
+    const portalEl = portalHost as HTMLElement;
+    let containerObserver: MutationObserver | null = null;
+    let hostObserver: MutationObserver | null = null;
+
+    const applyPullState = (containerEl: HTMLElement) => {
+      if (isExitingRef.current) return;
+      const rawOffset = containerEl.style.getPropertyValue("--yarl__pull_offset");
+      const offsetPx = parsePullOffsetPx(rawOffset);
+      const reducedMotion =
+        typeof window !== "undefined" &&
+        window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+      const pullState = computePullDismissState(offsetPx, { reducedMotion });
+
+      if (pullState.active) {
+        portalEl.setAttribute("data-pulling", "true");
+      } else {
+        portalEl.removeAttribute("data-pulling");
+      }
+      portalEl.style.setProperty("--veil-pull-scale", String(pullState.photoScale));
+      portalEl.style.setProperty(
+        "--veil-pull-backdrop-opacity",
+        String(pullState.backdropOpacity)
+      );
+      portalEl.style.setProperty(
+        "--veil-pull-hud-opacity",
+        String(pullState.hudOpacity)
+      );
+    };
+
+    const bindContainer = (): boolean => {
+      const containerEl = portalHost.querySelector(
+        ".yarl__container"
+      ) as HTMLElement | null;
+      if (!containerEl) return false;
+      applyPullState(containerEl);
+      containerObserver = new MutationObserver(() => applyPullState(containerEl));
+      containerObserver.observe(containerEl, {
+        attributes: true,
+        attributeFilter: ["style"],
+      });
+      return true;
+    };
+
+    if (!bindContainer()) {
+      hostObserver = new MutationObserver(() => {
+        if (bindContainer()) {
+          hostObserver?.disconnect();
+          hostObserver = null;
+        }
+      });
+      hostObserver.observe(portalEl, { childList: true, subtree: true });
+    }
+
+    return () => {
+      containerObserver?.disconnect();
+      hostObserver?.disconnect();
+      if (!isExitingRef.current) {
+        portalEl.removeAttribute("data-pulling");
+        portalEl.style.removeProperty("--veil-pull-scale");
+        portalEl.style.removeProperty("--veil-pull-backdrop-opacity");
+        portalEl.style.removeProperty("--veil-pull-hud-opacity");
+      }
+    };
+  }, [open, portalHost]);
 
   useEffect(() => {
     if (!metaOpen || isDesktop) {
@@ -581,18 +612,55 @@ export default function AppLightbox({
     }
   }, [onClose]);
 
-  const isZoomed = zoomLevel > 1.05;
+  const hudState = resolveLightboxHudState({
+    isDesktop,
+    metaOpen,
+    stripOpen,
+    zoomLevel,
+  });
+  const {
+    isZoomed,
+    dockInsetPx,
+    sheetOccludesStrip,
+    stripInert,
+    mobileTopHudHidden,
+  } = hudState;
 
   useEffect(() => {
     if (!open || !isZoomed) return;
     const activeEl = document.activeElement;
-    if (
-      activeEl instanceof HTMLElement &&
-      activeEl.closest("[data-lightbox-nav]")
-    ) {
+    if (!(activeEl instanceof HTMLElement)) return;
+    const inHiddenNavOrStrip = Boolean(
+      activeEl.closest("[data-lightbox-nav], [data-lightbox-strip]")
+    );
+    const inHiddenMobileTop =
+      mobileTopHudHidden &&
+      Boolean(
+        activeEl.closest(
+          "[data-lightbox-top-title], [data-lightbox-top-toolbar]"
+        )
+      );
+    if (inHiddenNavOrStrip || inHiddenMobileTop) {
       controllerRef.current?.focus();
     }
-  }, [open, isZoomed]);
+  }, [open, isZoomed, mobileTopHudHidden]);
+
+  useEffect(() => {
+    const wasOpen = prevMetaOpenRef.current;
+    prevMetaOpenRef.current = metaOpen;
+    if (!open || !wasOpen || metaOpen) return;
+    const activeEl = document.activeElement;
+    const focusInAside =
+      activeEl instanceof HTMLElement &&
+      Boolean(metaAsideRef.current?.contains(activeEl));
+    if (focusInAside || activeEl === document.body) {
+      if (!mobileTopHudHidden && metaToggleButtonRef.current) {
+        metaToggleButtonRef.current.focus({ preventScroll: true });
+      } else {
+        controllerRef.current?.focus();
+      }
+    }
+  }, [open, metaOpen, mobileTopHudHidden]);
 
   useEffect(() => {
     if (!open) return;
@@ -970,55 +1038,42 @@ export default function AppLightbox({
     []
   );
 
-  const isStaleMeta = Boolean(meta && current && meta.id !== current.id);
-  const hideStaleMeta = Boolean(metaError && isStaleMeta && !metaLoading);
-  const activeMeta = meta && !isStaleMeta ? meta : null;
-  const resolvedWidth = activeMeta?.width ?? current?.width ?? null;
-  const resolvedHeight = activeMeta?.height ?? current?.height ?? null;
-  const sizeLabel =
-    resolvedWidth && resolvedHeight
-      ? `${resolvedWidth} × ${resolvedHeight}`
-      : "—";
-  const orientationLabel = formatOrientation(
-    activeMeta?.orientation ?? current?.orientation,
-    resolvedWidth,
-    resolvedHeight
-  );
-  const releaseDateLabel = useMemo(
+  const metadataSections = useMemo(
     () =>
-      hideStaleMeta
-        ? null
-        : formatReleaseDate(meta?.release_time ?? meta?.gallery?.release_time),
-    [hideStaleMeta, meta]
+      resolveImageMetadataSections({
+        current,
+        meta,
+        metaLoading,
+        metaError,
+        galleryId,
+        seriesNumber,
+        title,
+      }),
+    [current, meta, metaLoading, metaError, galleryId, seriesNumber, title]
   );
-  const metaModels = useMemo(
-    () => (hideStaleMeta ? [] : collectUniqueModels(meta)),
-    [hideStaleMeta, meta]
-  );
-  const metaGalleryParsed = useMemo(
-    () =>
-      meta?.gallery
-        ? parseGalleryTitle(
-            meta.gallery.title,
-            meta.gallery.id === galleryId
-              ? (meta.gallery.series_number ?? seriesNumber)
-              : meta.gallery.series_number
-          )
-        : null,
-    [meta?.gallery, galleryId, seriesNumber]
-  );
-  const cleanedTags = useMemo(
-    () => cleanDisplayTags(meta?.tags, meta?.gallery?.title ?? title),
-    [meta?.tags, meta?.gallery?.title, title]
-  );
+  const {
+    isStaleMeta,
+    hideStaleMeta,
+    sizeLabel,
+    orientationLabel,
+    releaseDateLabel,
+    models: metaModels,
+    galleryParsed: metaGalleryParsed,
+    galleryCategory: metaGalleryCategory,
+    cleanedTags,
+    hasBasicsSection,
+    hasGallerySection,
+    hasTagsSection,
+    showEmptyFallback,
+  } = metadataSections;
 
   const canGoPrev = currentIndex > 0;
   const canGoNext = currentIndex < images.length - 1;
-  const sheetOccludesStrip = !isDesktop && metaOpen;
   const atBatchEdge =
     currentIndex === images.length - 1 && images.length > 0 && canLoadMore;
   const showBatchEdgeBanner =
     !sheetOccludesStrip &&
+    !isZoomed &&
     atBatchEdge &&
     (Boolean(loadMoreError && !loadingMore) ||
       (loadingMore && (!stripOpen || !isDesktop)) ||
@@ -1029,7 +1084,22 @@ export default function AppLightbox({
       ? createPortal(
           <>
             <div
-              className="pointer-events-auto absolute left-3 top-3 z-[10002] flex max-w-[calc(100vw-200px)] items-center gap-2 rounded-full border border-border bg-surface/85 px-3.5 py-1.5 backdrop-blur-md md:left-4 md:top-4 md:max-w-[min(28rem,calc(100vw-332px))]"
+              data-lightbox-top-title="true"
+              data-lightbox-pull-hud="true"
+              inert={mobileTopHudHidden}
+              aria-hidden={mobileTopHudHidden || undefined}
+              style={
+                isDesktop
+                  ? {
+                      maxWidth: `min(28rem, calc(100vw - ${dockInsetPx + 332}px))`,
+                    }
+                  : undefined
+              }
+              className={`absolute left-3 top-3 z-[10002] flex max-w-[calc(100vw-200px)] items-center gap-2 rounded-full border border-border bg-surface/85 px-3.5 py-1.5 backdrop-blur-md transition-[opacity,transform,max-width] duration-150 ease-[var(--ease-out)] motion-reduce:transition-opacity md:left-4 md:top-4 ${
+                mobileTopHudHidden
+                  ? "pointer-events-none -translate-y-2 opacity-0 motion-reduce:translate-y-0"
+                  : "pointer-events-auto translate-y-0 opacity-100"
+              }`}
               onClick={(e) => e.stopPropagation()}
             >
               <span className="min-w-0 truncate text-xs font-medium text-foreground">
@@ -1046,7 +1116,20 @@ export default function AppLightbox({
             </div>
 
             <div
-              className="pointer-events-auto absolute right-3 top-3 z-[10003] flex items-center gap-0.5 rounded-full border border-border bg-surface/85 p-1 backdrop-blur-md md:right-4 md:top-4 md:gap-1"
+              data-lightbox-top-toolbar="true"
+              data-lightbox-pull-hud="true"
+              inert={mobileTopHudHidden}
+              aria-hidden={mobileTopHudHidden || undefined}
+              style={
+                isDesktop
+                  ? { right: `${dockInsetPx + 16}px` }
+                  : undefined
+              }
+              className={`absolute right-3 top-3 z-[10003] flex items-center gap-0.5 rounded-full border border-border bg-surface/85 p-1 backdrop-blur-md transition-[right,opacity,transform] duration-200 ease-[var(--ease-out)] motion-reduce:transition-opacity md:top-4 md:gap-1 ${
+                mobileTopHudHidden
+                  ? "pointer-events-none -translate-y-2 opacity-0 motion-reduce:translate-y-0"
+                  : "pointer-events-auto translate-y-0 opacity-100"
+              }`}
               onClick={(e) => e.stopPropagation()}
             >
               <div className="hidden items-center md:inline-flex">
@@ -1134,6 +1217,7 @@ export default function AppLightbox({
               )}
 
               <button
+                ref={metaToggleButtonRef}
                 type="button"
                 onClick={() => setMetaOpen((v) => !v)}
                 aria-pressed={metaOpen}
@@ -1161,7 +1245,16 @@ export default function AppLightbox({
 
             {showBatchEdgeBanner && (
               <div
-                className={`pointer-events-auto absolute left-1/2 z-[10002] flex max-w-[calc(100vw-24px)] -translate-x-1/2 items-center gap-2.5 rounded-full border border-border bg-surface/90 px-3.5 py-1.5 text-xs backdrop-blur-md ${
+                data-lightbox-pull-hud="true"
+                style={
+                  isDesktop
+                    ? {
+                        left: `calc((100% - ${dockInsetPx}px) / 2)`,
+                        maxWidth: `calc(100vw - ${dockInsetPx + 24}px)`,
+                      }
+                    : undefined
+                }
+                className={`pointer-events-auto absolute left-1/2 z-[10002] flex max-w-[calc(100vw-24px)] -translate-x-1/2 items-center gap-2.5 rounded-full border border-border bg-surface/90 px-3.5 py-1.5 text-xs backdrop-blur-md transition-[left,max-width,opacity] duration-200 ease-[var(--ease-out)] motion-reduce:transition-opacity ${
                   stripOpen ? "bottom-[88px] md:bottom-24" : "bottom-4 md:bottom-5"
                 }`}
                 onClick={(e) => e.stopPropagation()}
@@ -1208,9 +1301,25 @@ export default function AppLightbox({
 
             {stripOpen && (
               <div
-                inert={sheetOccludesStrip}
-                aria-hidden={sheetOccludesStrip || undefined}
-                className="pointer-events-auto absolute bottom-3 left-1/2 z-[10002] w-fit max-w-[calc(100vw-24px)] -translate-x-1/2 rounded-2xl border border-border bg-surface/85 px-1.5 py-1.5 backdrop-blur-md md:bottom-4 md:max-w-[min(88vw,860px)]"
+                data-lightbox-strip="true"
+                data-lightbox-pull-hud="true"
+                inert={stripInert}
+                aria-hidden={stripInert || undefined}
+                style={
+                  isDesktop
+                    ? {
+                        left: `calc((100% - ${dockInsetPx}px) / 2)`,
+                        maxWidth: `min(860px, calc(100vw - ${dockInsetPx + 32}px))`,
+                      }
+                    : undefined
+                }
+                className={`absolute bottom-3 left-1/2 z-[10002] w-fit max-w-[calc(100vw-24px)] -translate-x-1/2 rounded-2xl border border-border bg-surface/85 px-1.5 py-1.5 backdrop-blur-md transition-[opacity,transform,left,max-width] duration-200 ease-[var(--ease-out)] motion-reduce:transition-opacity md:bottom-4 ${
+                  isZoomed
+                    ? "pointer-events-none translate-y-2 opacity-0 motion-reduce:translate-y-0"
+                    : sheetOccludesStrip
+                      ? "pointer-events-none translate-y-0 opacity-100"
+                      : "pointer-events-auto translate-y-0 opacity-100"
+                }`}
                 onClick={(e) => e.stopPropagation()}
                 onPointerDown={(e) => e.stopPropagation()}
               >
@@ -1295,6 +1404,9 @@ export default function AppLightbox({
             )}
 
             <aside
+              ref={metaAsideRef}
+              data-docked={isDesktop ? "true" : undefined}
+              data-lightbox-pull-hud="true"
               aria-label="图片信息"
               aria-hidden={!metaOpen}
               inert={!metaOpen}
@@ -1309,15 +1421,15 @@ export default function AppLightbox({
               }
               className={
                 isDesktop
-                  ? `absolute right-4 top-16 z-[10003] flex max-h-[calc(100vh-168px)] w-80 origin-top-right flex-col overflow-hidden rounded-2xl border border-border bg-surface/92 backdrop-blur-xl transition-[opacity,transform] duration-150 ease-[var(--ease-out)] motion-reduce:transition-none ${
+                  ? `absolute bottom-0 right-0 top-0 z-[10003] flex w-80 flex-col overflow-hidden border-l border-border bg-surface/95 backdrop-blur-xl transition-[transform,opacity] duration-200 ease-[var(--ease-out)] motion-reduce:transition-opacity ${
                       metaOpen
-                        ? "scale-100 opacity-100"
-                        : "pointer-events-none scale-95 opacity-0"
+                        ? "translate-x-0 opacity-100"
+                        : "pointer-events-none translate-x-full opacity-0 motion-reduce:translate-x-0"
                     }`
-                  : `absolute inset-x-3 bottom-3 z-[10003] flex max-h-[54vh] flex-col overflow-hidden rounded-2xl border border-border bg-surface/95 backdrop-blur-xl transition-[opacity,transform] duration-200 ease-[var(--ease-out)] motion-reduce:transition-none ${
+                  : `absolute inset-x-3 bottom-3 z-[10003] flex max-h-[54vh] flex-col overflow-hidden rounded-2xl border border-border bg-surface/95 backdrop-blur-xl transition-[opacity,transform] duration-200 ease-[var(--ease-out)] motion-reduce:transition-opacity ${
                       metaOpen
                         ? "translate-y-0 opacity-100"
-                        : "pointer-events-none translate-y-4 opacity-0"
+                        : "pointer-events-none translate-y-4 opacity-0 motion-reduce:translate-y-0"
                     }`
               }
             >
@@ -1373,54 +1485,63 @@ export default function AppLightbox({
               </div>
 
               <div className="flex-1 space-y-4 overflow-y-auto px-4 py-3 pb-[max(1rem,env(safe-area-inset-bottom))] text-xs">
-                <dl className="divide-y divide-border border-b border-border">
-                  <div className="flex items-center justify-between py-2">
-                    <dt className="text-[11px] text-muted">尺寸</dt>
-                    <dd className="font-medium tabular-nums text-foreground">
-                      {sizeLabel}
-                    </dd>
-                  </div>
-                  <div className="flex items-center justify-between py-2">
-                    <dt className="text-[11px] text-muted">画幅</dt>
-                    <dd className="font-medium text-foreground">
-                      {orientationLabel}
-                    </dd>
-                  </div>
-                  {releaseDateLabel && (
-                    <div className="flex items-center justify-between py-2">
-                      <dt className="text-[11px] text-muted">发布</dt>
-                      <dd
-                        className={`font-medium tabular-nums text-foreground ${
-                          isStaleMeta ? "opacity-60 transition-opacity duration-150" : ""
-                        }`}
-                      >
-                        {releaseDateLabel}
-                      </dd>
-                    </div>
-                  )}
-                  {metaModels.length > 0 && (
-                    <div className="flex items-start justify-between gap-3 py-2">
-                      <dt className="shrink-0 pt-0.5 text-[11px] text-muted">
-                        模特
-                      </dt>
-                      <dd
-                        className={`flex flex-wrap justify-end gap-1.5 ${
-                          isStaleMeta ? "opacity-60 transition-opacity duration-150" : ""
-                        }`}
-                      >
-                        {metaModels.map((model) => (
-                          <Link
-                            key={model}
-                            href={`/search?q=${encodeURIComponent(model)}`}
-                            className="rounded-md border border-border bg-background/70 px-2 py-0.5 text-foreground transition-colors duration-150 ease-[var(--ease-out)] hover:bg-surface-hover"
-                          >
-                            {model}
-                          </Link>
-                        ))}
-                      </dd>
-                    </div>
-                  )}
-                </dl>
+                {hasBasicsSection && (
+                  <dl
+                    data-meta-section="basics"
+                    className="divide-y divide-border"
+                  >
+                    {sizeLabel && (
+                      <div className="flex items-center justify-between py-2">
+                        <dt className="text-[11px] text-muted">尺寸</dt>
+                        <dd className="font-medium tabular-nums text-foreground">
+                          {sizeLabel}
+                        </dd>
+                      </div>
+                    )}
+                    {orientationLabel && (
+                      <div className="flex items-center justify-between py-2">
+                        <dt className="text-[11px] text-muted">画幅</dt>
+                        <dd className="font-medium text-foreground">
+                          {orientationLabel}
+                        </dd>
+                      </div>
+                    )}
+                    {releaseDateLabel && (
+                      <div className="flex items-center justify-between py-2">
+                        <dt className="text-[11px] text-muted">发布</dt>
+                        <dd
+                          className={`font-medium tabular-nums text-foreground ${
+                            isStaleMeta ? "opacity-60 transition-opacity duration-150" : ""
+                          }`}
+                        >
+                          {releaseDateLabel}
+                        </dd>
+                      </div>
+                    )}
+                    {metaModels.length > 0 && (
+                      <div className="flex items-start justify-between gap-3 py-2">
+                        <dt className="shrink-0 pt-0.5 text-[11px] text-muted">
+                          模特
+                        </dt>
+                        <dd
+                          className={`flex flex-wrap justify-end gap-1.5 ${
+                            isStaleMeta ? "opacity-60 transition-opacity duration-150" : ""
+                          }`}
+                        >
+                          {metaModels.map((model) => (
+                            <Link
+                              key={model}
+                              href={`/search?q=${encodeURIComponent(model)}`}
+                              className="rounded-md border border-border bg-background/70 px-2 py-0.5 text-foreground transition-colors duration-150 ease-[var(--ease-out)] hover:bg-surface-hover"
+                            >
+                              {model}
+                            </Link>
+                          ))}
+                        </dd>
+                      </div>
+                    )}
+                  </dl>
+                )}
 
                 {metaLoading && !meta && (
                   <p className="text-muted">加载标签与所属图集…</p>
@@ -1440,66 +1561,68 @@ export default function AppLightbox({
                   </div>
                 )}
 
-                {meta && !hideStaleMeta && (
+                {meta && !hideStaleMeta && hasGallerySection && meta.gallery && metaGalleryParsed && (
                   <div
-                    className={`space-y-4 ${
+                    data-meta-section="gallery"
+                    className={`${hasBasicsSection ? "border-t border-border pt-3" : ""} ${
                       isStaleMeta ? "opacity-60 transition-opacity duration-150" : ""
                     }`}
                   >
-                    {meta.gallery && metaGalleryParsed && (
-                      <div>
-                        <p className="text-[11px] text-muted">所属图集</p>
-                        <div className="mt-1.5 space-y-2">
-                          {galleryId !== undefined && meta.gallery.id === galleryId ? (
-                            <p className="font-medium text-foreground">
-                              {metaGalleryParsed.primaryTitle}
-                            </p>
-                          ) : (
-                            <Link
-                              href={`/gallery/${meta.gallery.id}`}
-                              className="block font-medium text-foreground underline-offset-4 transition-colors duration-150 hover:text-muted hover:underline"
-                            >
-                              {metaGalleryParsed.primaryTitle}
-                            </Link>
-                          )}
-                          {meta.gallery.category && (
-                            <div>
-                              <Link
-                                href={`/?category=${encodeURIComponent(meta.gallery.category)}`}
-                                className="inline-block rounded-md border border-border bg-background/70 px-2.5 py-1 text-muted transition-colors duration-150 ease-[var(--ease-out)] hover:bg-surface-hover hover:text-foreground"
-                              >
-                                {meta.gallery.category}
-                              </Link>
-                            </div>
-                          )}
+                    <p className="text-[11px] text-muted">所属图集</p>
+                    <div className="mt-1.5 space-y-2">
+                      {metaGalleryParsed.primaryTitle.trim().length > 0 &&
+                        (galleryId !== undefined && meta.gallery.id === galleryId ? (
+                          <p className="font-medium text-foreground">
+                            {metaGalleryParsed.primaryTitle}
+                          </p>
+                        ) : (
+                          <Link
+                            href={`/gallery/${meta.gallery.id}`}
+                            className="block font-medium text-foreground underline-offset-4 transition-colors duration-150 hover:text-muted hover:underline"
+                          >
+                            {metaGalleryParsed.primaryTitle}
+                          </Link>
+                        ))}
+                      {metaGalleryCategory && (
+                        <div>
+                          <Link
+                            href={`/?category=${encodeURIComponent(metaGalleryCategory)}`}
+                            className="inline-block rounded-md border border-border bg-background/70 px-2.5 py-1 text-muted transition-colors duration-150 ease-[var(--ease-out)] hover:bg-surface-hover hover:text-foreground"
+                          >
+                            {metaGalleryCategory}
+                          </Link>
                         </div>
-                      </div>
-                    )}
-
-                    {cleanedTags.length > 0 && (
-                      <div className="border-t border-border pt-3">
-                        <p className="text-[11px] text-muted">标签</p>
-                        <div className="mt-2 flex flex-wrap gap-1.5">
-                          {cleanedTags.map((tag) => (
-                            <Link
-                              key={tag}
-                              href={`/search?tag=${encodeURIComponent(tag)}`}
-                              className="rounded-md border border-border bg-background/70 px-2.5 py-1 text-muted transition-colors duration-150 ease-[var(--ease-out)] hover:bg-surface-hover hover:text-foreground"
-                            >
-                              #{tag}
-                            </Link>
-                          ))}
-                        </div>
-                      </div>
-                    )}
-
-                    {!metaLoading &&
-                      !metaError &&
-                      !meta.gallery &&
-                      cleanedTags.length === 0 && (
-                        <p className="text-muted">暂无扩展标签信息</p>
                       )}
+                    </div>
                   </div>
+                )}
+
+                {meta && !hideStaleMeta && hasTagsSection && (
+                  <div
+                    data-meta-section="tags"
+                    className={`${
+                      hasBasicsSection || hasGallerySection
+                        ? "border-t border-border pt-3"
+                        : ""
+                    } ${isStaleMeta ? "opacity-60 transition-opacity duration-150" : ""}`}
+                  >
+                    <p className="text-[11px] text-muted">标签</p>
+                    <div className="mt-2 flex flex-wrap gap-1.5">
+                      {cleanedTags.map((tag) => (
+                        <Link
+                          key={tag}
+                          href={`/search?tag=${encodeURIComponent(tag)}`}
+                          className="rounded-md border border-border bg-background/70 px-2.5 py-1 text-muted transition-colors duration-150 ease-[var(--ease-out)] hover:bg-surface-hover hover:text-foreground"
+                        >
+                          #{tag}
+                        </Link>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {showEmptyFallback && (
+                  <p className="text-muted">暂无图片信息</p>
                 )}
               </div>
             </aside>
@@ -1531,6 +1654,7 @@ export default function AppLightbox({
           view: handleView,
           zoom: ({ zoom }) => setZoomLevel(zoom),
           exiting: () => {
+            isExitingRef.current = true;
             if (Math.abs(window.scrollY - savedScrollYRef.current) > 1) {
               window.scrollTo(0, savedScrollYRef.current);
             }
@@ -1538,8 +1662,11 @@ export default function AppLightbox({
         }}
         portal={{
           container: {
-            className: "theme-dark",
-            style: { backgroundColor: "transparent" },
+            className: "theme-dark veil-lightbox-portal",
+            style: {
+              backgroundColor: "transparent",
+              "--veil-dock-inset": `${dockInsetPx}px`,
+            } as CSSProperties,
             onFocus: (event) => {
               if (
                 !triggerElementRef.current &&
@@ -1578,10 +1705,8 @@ export default function AppLightbox({
         }}
         styles={{
           container: {
-            backgroundColor:
-              "color-mix(in srgb, var(--background) 85%, transparent)",
-            backdropFilter: "blur(16px)",
-            WebkitBackdropFilter: "blur(16px)",
+            backgroundColor: "transparent",
+            right: `${dockInsetPx}px`,
           },
           slide: {
             paddingTop: isDesktop ? "64px" : "60px",
@@ -1628,6 +1753,7 @@ export default function AppLightbox({
               <button
                 type="button"
                 data-lightbox-nav="true"
+                data-lightbox-pull-hud="true"
                 disabled={isZoomed}
                 tabIndex={isZoomed ? -1 : undefined}
                 aria-hidden={isZoomed || undefined}
@@ -1649,6 +1775,7 @@ export default function AppLightbox({
               <button
                 type="button"
                 data-lightbox-nav="true"
+                data-lightbox-pull-hud="true"
                 disabled={isZoomed || (!canGoNext && loadingMore)}
                 tabIndex={isZoomed ? -1 : undefined}
                 aria-hidden={isZoomed || undefined}
@@ -1670,9 +1797,9 @@ export default function AppLightbox({
                       ? "下一张 (→ / D)"
                       : "加载后续图片"
                 }
-                className={`right-4 absolute top-1/2 z-10 hidden h-11 w-11 -translate-y-1/2 cursor-pointer items-center justify-center rounded-full border border-border bg-surface/85 text-foreground backdrop-blur-md transition-[background-color,transform,opacity] duration-150 ease-[var(--ease-out)] motion-reduce:transition-none hover:bg-surface-hover active:scale-95 disabled:pointer-events-none md:flex ${
-                  isDesktop && metaOpen ? "-translate-x-[336px]" : ""
-                } ${isZoomed ? "pointer-events-none opacity-0" : "opacity-100"}`}
+                className={`absolute right-4 top-1/2 z-10 hidden h-11 w-11 -translate-y-1/2 cursor-pointer items-center justify-center rounded-full border border-border bg-surface/85 text-foreground backdrop-blur-md transition-[background-color,transform,opacity] duration-150 ease-[var(--ease-out)] motion-reduce:transition-opacity hover:bg-surface-hover active:scale-95 disabled:pointer-events-none md:flex ${
+                  isZoomed ? "pointer-events-none opacity-0" : "opacity-100"
+                }`}
               >
                 {!canGoNext && loadingMore ? (
                   <span
