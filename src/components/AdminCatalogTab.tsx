@@ -27,6 +27,7 @@ import type {
 } from "@/lib/account-types";
 import { requestAdminJson } from "@/lib/admin-client";
 import AdminStatusPill from "./AdminStatusPill";
+import AdminStickyTableWrap from "./AdminStickyTableWrap";
 import ModalDialog, { ModalDialogClose } from "./ModalDialog";
 
 const GALLERY_PAGE_SIZE = 24;
@@ -36,6 +37,8 @@ export type AdminCatalogViewMode = "all" | "galleries" | "popular";
 
 export interface AdminCatalogTabProps {
   refreshSignal?: number;
+  initialFilter?: AdminGalleryFilter;
+  onFilterChange?: (filter: AdminGalleryFilter) => void;
 }
 
 export function getCatalogViewPanels(viewMode: AdminCatalogViewMode): {
@@ -449,8 +452,8 @@ export function AdminCatalogSection({
           未找到符合条件的图集
         </div>
       ) : galleries ? (
-        <div className="overflow-x-auto">
-          <table className="w-full min-w-[860px] table-fixed border-collapse text-left text-xs">
+        <AdminStickyTableWrap surface="background">
+          <table className="w-full min-w-[860px] table-fixed border-separate border-spacing-0 text-left text-xs [&_tbody_tr:not(:last-child)_td]:border-b [&_tbody_tr:not(:last-child)_td]:border-border/60 [&_thead_th]:border-b [&_thead_th]:border-border">
             <colgroup>
               <col className="w-[92px]" />
               <col />
@@ -461,27 +464,24 @@ export function AdminCatalogSection({
               <col className="w-[184px]" />
             </colgroup>
             <thead>
-              <tr className="border-b border-border bg-surface/35 text-[11px] font-medium text-muted">
+              <tr className="admin-sticky-head-row text-[11px] font-medium text-muted">
                 <th className="py-2.5 pl-4 pr-3 font-medium sm:pl-6">编号</th>
                 <th className="px-3 py-2.5 font-medium">标题</th>
                 <th className="px-3 py-2.5 font-medium">分类</th>
                 <th className="px-3 py-2.5 text-right font-medium">张数</th>
                 <th className="py-2.5 pl-5 pr-3 font-medium">状态</th>
                 <th className="px-3 py-2.5 text-right font-medium">赞数</th>
-                <th className="py-2.5 pl-3 pr-4 text-left font-medium sm:pr-6">
+                <th className="admin-sticky-action-cell sticky right-0 py-2.5 pl-3 pr-4 text-left font-medium sm:pr-6">
                   操作
                 </th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-border/60">
+            <tbody>
               {galleries.items.map((item) => {
                 const isBusy = busyGalleryIds.has(item.id);
                 const isHidden = item.hiddenAt !== null;
                 return (
-                  <tr
-                    key={item.id}
-                    className="transition-colors duration-150 ease-[var(--ease-out)] hover:bg-surface/60"
-                  >
+                  <tr key={item.id} className="admin-sticky-row">
                     <td className="whitespace-nowrap py-3 pl-4 pr-3 align-middle font-mono tabular-nums text-muted sm:pl-6">
                       {isHidden ? (
                         `#${item.id}`
@@ -526,11 +526,11 @@ export function AdminCatalogSection({
                     >
                       {item.likeCount.toLocaleString()}
                     </td>
-                    <td className="whitespace-nowrap py-3 pl-3 pr-4 text-left align-middle sm:pr-6">
+                    <td className="admin-sticky-action-cell sticky right-0 whitespace-nowrap py-3 pl-3 pr-4 text-left align-middle sm:pr-6">
                       <div
                         role="group"
                         aria-label={`图集 #${item.id} 操作`}
-                        className="grid h-7 w-[148px] grid-cols-[1fr_72px] divide-x divide-border overflow-hidden rounded-md border border-border bg-background/50"
+                        className="grid h-7 w-[148px] grid-cols-[1fr_72px] divide-x divide-border overflow-hidden rounded-md border border-border bg-background"
                       >
                         <button
                           type="button"
@@ -572,7 +572,7 @@ export function AdminCatalogSection({
               })}
             </tbody>
           </table>
-        </div>
+        </AdminStickyTableWrap>
       ) : null}
     </section>
   );
@@ -692,8 +692,8 @@ export function AdminPopularSection({
           当前周期暂无上榜图集
         </div>
       ) : board ? (
-        <div className="overflow-x-auto">
-          <table className="w-full min-w-[840px] table-fixed border-collapse text-left text-xs">
+        <AdminStickyTableWrap surface="background">
+          <table className="w-full min-w-[840px] table-fixed border-separate border-spacing-0 text-left text-xs [&_tbody_tr:not(:last-child)_td]:border-b [&_tbody_tr:not(:last-child)_td]:border-border/60 [&_thead_th]:border-b [&_thead_th]:border-border">
             <colgroup>
               <col className="w-[76px]" />
               <col className="w-[92px]" />
@@ -704,7 +704,7 @@ export function AdminPopularSection({
               <col className="w-[184px]" />
             </colgroup>
             <thead>
-              <tr className="border-b border-border bg-surface/35 text-[11px] font-medium text-muted">
+              <tr className="admin-sticky-head-row text-[11px] font-medium text-muted">
                 <th className="py-2.5 pl-4 pr-3 font-medium sm:pl-6">名次</th>
                 <th className="px-3 py-2.5 font-medium">编号</th>
                 <th className="px-3 py-2.5 font-medium">标题</th>
@@ -713,19 +713,16 @@ export function AdminPopularSection({
                   综合热度分
                 </th>
                 <th className="px-3 py-2.5 text-right font-medium">公开赞数</th>
-                <th className="py-2.5 pl-3 pr-4 text-left font-medium sm:pr-6">
+                <th className="admin-sticky-action-cell sticky right-0 py-2.5 pl-3 pr-4 text-left font-medium sm:pr-6">
                   操作
                 </th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-border/60">
+            <tbody>
               {board.items.map((item) => {
                 const isBusy = busyGalleryIds.has(item.galleryId);
                 return (
-                  <tr
-                    key={item.galleryId}
-                    className="transition-colors duration-150 ease-[var(--ease-out)] hover:bg-surface/60"
-                  >
+                  <tr key={item.galleryId} className="admin-sticky-row">
                     <td
                       className={`whitespace-nowrap py-3 pl-4 pr-3 align-middle font-mono tabular-nums sm:pl-6 ${
                         item.rank <= 3
@@ -773,11 +770,11 @@ export function AdminPopularSection({
                     >
                       {item.likeCount.toLocaleString()}
                     </td>
-                    <td className="whitespace-nowrap py-3 pl-3 pr-4 text-left align-middle sm:pr-6">
+                    <td className="admin-sticky-action-cell sticky right-0 whitespace-nowrap py-3 pl-3 pr-4 text-left align-middle sm:pr-6">
                       <div
                         role="group"
                         aria-label={`榜单图集 #${item.galleryId} 操作`}
-                        className="grid h-7 w-[148px] grid-cols-2 divide-x divide-border overflow-hidden rounded-md border border-border bg-background/50"
+                        className="grid h-7 w-[148px] grid-cols-2 divide-x divide-border overflow-hidden rounded-md border border-border bg-background"
                       >
                         <button
                           type="button"
@@ -808,7 +805,7 @@ export function AdminPopularSection({
               })}
             </tbody>
           </table>
-        </div>
+        </AdminStickyTableWrap>
       ) : null}
     </section>
   );
@@ -816,10 +813,14 @@ export function AdminPopularSection({
 
 export default function AdminCatalogTab({
   refreshSignal = 0,
+  initialFilter,
+  onFilterChange,
 }: AdminCatalogTabProps) {
   const [viewMode, setViewMode] = useState<AdminCatalogViewMode>("all");
 
-  const [filter, setFilter] = useState<AdminGalleryFilter>("all");
+  const [filter, setFilter] = useState<AdminGalleryFilter>(
+    initialFilter ?? "all"
+  );
   const [queryInput, setQueryInput] = useState("");
   const [submittedQuery, setSubmittedQuery] = useState("");
   const [offset, setOffset] = useState(0);
@@ -917,6 +918,15 @@ export default function AdminCatalogTab({
     }
     setPopularBoard(res.data);
   }, []);
+
+  useEffect(() => {
+    if (initialFilter === undefined) return;
+    setFilter((prev) => {
+      if (prev === initialFilter) return prev;
+      setOffset(0);
+      return initialFilter;
+    });
+  }, [initialFilter]);
 
   useEffect(() => {
     void loadGalleries(filter, submittedQuery, offset);
@@ -1240,6 +1250,7 @@ export default function AdminCatalogTab({
           onFilterChange={(next) => {
             setFilter(next);
             setOffset(0);
+            onFilterChange?.(next);
           }}
           onQueryInputChange={setQueryInput}
           onSearchSubmit={(e) => {

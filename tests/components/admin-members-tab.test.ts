@@ -49,6 +49,7 @@ import AdminMembersTab, {
   BanMemberDialog,
   DeleteMemberDialog,
 } from "@/components/AdminMembersTab";
+import { hasHorizontalOverflowRight } from "@/components/AdminStickyTableWrap";
 
 const ADMIN_USER: AuthUser = {
   id: 1,
@@ -255,6 +256,22 @@ describe("AdminMembersTab & AdminConsole integration", () => {
     expect(embeddedHtml).toContain("w-[136px]");
     expect(embeddedHtml).toContain("当前会话");
     expect(embeddedHtml).toContain("ops_lead");
+    expect(embeddedHtml).toContain("min-w-[960px]");
+    expect(embeddedHtml).toContain("admin-sticky-table-wrap");
+    expect(embeddedHtml).toContain('data-surface="background"');
+    expect(embeddedHtml).toContain("admin-sticky-head-row");
+    expect(embeddedHtml).toContain("admin-sticky-row");
+    expect(embeddedHtml).toContain("sticky right-0");
+    expect(embeddedHtml).toContain("admin-sticky-action-cell");
+
+    const globalsCss = readFileSync(
+      resolve(process.cwd(), "src/app/globals.css"),
+      "utf8"
+    );
+    expect(globalsCss).toContain(".admin-sticky-action-cell::before");
+    expect(globalsCss).toContain("width: 28px");
+    expect(globalsCss).toContain("--admin-row-bg");
+    expect(globalsCss).toContain(".admin-sticky-row:hover");
   });
 
   it("mounts AdminMembersTab inside AdminConsole members tab", () => {
@@ -281,5 +298,68 @@ describe("AdminMembersTab & AdminConsole integration", () => {
     expect(src).not.toContain("focus:outline-none");
     expect(src).not.toContain(" · ");
     expect(src).not.toMatch(/\bsetInterval\b/);
+  });
+
+  it("applies initialFilter immediately when drilled down from Overview KPI", () => {
+    const disabledHtml = renderToStaticMarkup(
+      createElement(AdminMembersTab, {
+        currentAdminId: 1,
+        initialFilter: "disabled",
+      })
+    );
+    expect(disabledHtml).toMatch(
+      /<button[^>]*aria-pressed="true"[^>]*>已停用<\/button>/
+    );
+    expect(disabledHtml).toMatch(
+      /<button[^>]*aria-pressed="false"[^>]*>全部<\/button>/
+    );
+
+    const verifiedHtml = renderToStaticMarkup(
+      createElement(AdminMembersTab, {
+        currentAdminId: 1,
+        initialFilter: "verified",
+      })
+    );
+    expect(verifiedHtml).toMatch(
+      /<button[^>]*aria-pressed="true"[^>]*>已绑邮箱<\/button>/
+    );
+  });
+
+  it("computes right horizontal overflow cleanly across 1024px/1280px scroll positions and DPR subpixel tolerance", () => {
+    expect(
+      hasHorizontalOverflowRight({
+        scrollWidth: 960,
+        clientWidth: 804,
+        scrollLeft: 0,
+      })
+    ).toBe(true);
+    expect(
+      hasHorizontalOverflowRight({
+        scrollWidth: 960,
+        clientWidth: 804,
+        scrollLeft: 100,
+      })
+    ).toBe(true);
+    expect(
+      hasHorizontalOverflowRight({
+        scrollWidth: 960,
+        clientWidth: 804,
+        scrollLeft: 155.5,
+      })
+    ).toBe(false);
+    expect(
+      hasHorizontalOverflowRight({
+        scrollWidth: 960,
+        clientWidth: 1060,
+        scrollLeft: 0,
+      })
+    ).toBe(false);
+    expect(
+      hasHorizontalOverflowRight({
+        scrollWidth: Number.NaN,
+        clientWidth: 804,
+        scrollLeft: 0,
+      })
+    ).toBe(false);
   });
 });

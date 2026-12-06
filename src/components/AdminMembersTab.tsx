@@ -24,6 +24,7 @@ import {
 } from "@/lib/account-types";
 import { formatUtc8DateTime, requestAdminJson } from "@/lib/admin-client";
 import AdminStatusPill from "./AdminStatusPill";
+import AdminStickyTableWrap from "./AdminStickyTableWrap";
 import { useAuth } from "./AuthProvider";
 import ModalDialog, { ModalDialogClose } from "./ModalDialog";
 
@@ -38,6 +39,8 @@ const FILTER_LABELS: Record<AdminUserFilter, string> = {
 export interface AdminMembersTabProps {
   currentAdminId?: number;
   refreshSignal?: number;
+  initialFilter?: AdminUserFilter;
+  onFilterChange?: (filter: AdminUserFilter) => void;
 }
 
 export function BanMemberDialog({
@@ -374,8 +377,8 @@ export function AdminMembersList({
           没有符合条件的成员账号
         </div>
       ) : (
-        <div className="overflow-x-auto">
-          <table className="w-full min-w-[960px] table-fixed border-collapse text-left text-xs">
+        <AdminStickyTableWrap surface={embedded ? "background" : "surface"}>
+          <table className="w-full min-w-[960px] table-fixed border-separate border-spacing-0 text-left text-xs [&_tbody_tr:not(:last-child)_td]:border-b [&_tbody_tr:not(:last-child)_td]:border-border/60 [&_thead_th]:border-b [&_thead_th]:border-border">
             <colgroup>
               <col />
               <col className="w-[136px]" />
@@ -386,19 +389,19 @@ export function AdminMembersList({
               <col className="w-[164px] sm:w-[172px]" />
             </colgroup>
             <thead>
-              <tr className="border-b border-border bg-surface/35 text-[11px] font-medium text-muted">
+              <tr className="admin-sticky-head-row text-[11px] font-medium text-muted">
                 <th className="py-2.5 pl-4 pr-3 font-medium sm:pl-6">成员</th>
                 <th className="px-3 py-2.5 font-medium">状态</th>
                 <th className="px-3 py-2.5 text-right font-medium">收藏</th>
                 <th className="px-3 py-2.5 text-right font-medium">点赞</th>
                 <th className="px-3 py-2.5 text-right font-medium">在线会话</th>
                 <th className="py-2.5 pl-5 pr-3 font-medium">注册时间</th>
-                <th className="py-2.5 pl-3 pr-4 text-left font-medium sm:pr-6">
+                <th className="admin-sticky-action-cell sticky right-0 py-2.5 pl-3 pr-4 text-left font-medium sm:pr-6">
                   操作
                 </th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-border/60">
+            <tbody>
               {data.items.map((member) => {
                 const isSelf = selfId !== null && member.id === selfId;
                 const isAdminRole = member.role === "admin";
@@ -408,10 +411,7 @@ export function AdminMembersList({
                   member.username.trim().slice(0, 1).toUpperCase() || "?";
 
                 return (
-                  <tr
-                    key={member.id}
-                    className="transition-colors duration-150 ease-[var(--ease-out)] hover:bg-surface/50"
-                  >
+                  <tr key={member.id} className="admin-sticky-row">
                     <td className="py-2.5 pl-4 pr-3 align-middle sm:pl-6">
                       <div className="flex min-w-0 items-center gap-3">
                         <div
@@ -512,9 +512,9 @@ export function AdminMembersList({
                       {formatUtc8DateTime(member.createdAt)}
                     </td>
 
-                    <td className="whitespace-nowrap py-2.5 pl-3 pr-4 align-middle sm:pr-6">
+                    <td className="admin-sticky-action-cell sticky right-0 whitespace-nowrap py-2.5 pl-3 pr-4 align-middle sm:pr-6">
                       {isSelf ? (
-                        <span className="inline-flex h-7 w-[136px] select-none items-center justify-center rounded-md border border-border/60 bg-surface/40 text-xs text-subtle">
+                        <span className="inline-flex h-7 w-[136px] select-none items-center justify-center rounded-md border border-border/60 bg-surface/60 text-xs text-subtle">
                           当前会话
                         </span>
                       ) : isAdminRole ? (
@@ -522,7 +522,7 @@ export function AdminMembersList({
                           type="button"
                           disabled={isPending}
                           onClick={() => onForceLogout(member)}
-                          className="inline-flex h-7 w-[136px] items-center justify-center rounded-md border border-border bg-background/50 px-2.5 text-xs font-medium text-muted transition-colors duration-150 ease-[var(--ease-out)] hover:bg-surface-hover hover:text-foreground disabled:opacity-40"
+                          className="inline-flex h-7 w-[136px] items-center justify-center rounded-md border border-border bg-background px-2.5 text-xs font-medium text-muted transition-colors duration-150 ease-[var(--ease-out)] hover:bg-surface-hover hover:text-foreground disabled:opacity-40"
                         >
                           强退
                         </button>
@@ -530,7 +530,7 @@ export function AdminMembersList({
                         <div
                           role="group"
                           aria-label={`${member.username} 账号操作`}
-                          className="grid h-7 w-[136px] grid-cols-3 divide-x divide-border overflow-hidden rounded-md border border-border bg-background/50"
+                          className="grid h-7 w-[136px] grid-cols-3 divide-x divide-border overflow-hidden rounded-md border border-border bg-background"
                         >
                           <button
                             type="button"
@@ -577,7 +577,7 @@ export function AdminMembersList({
               })}
             </tbody>
           </table>
-        </div>
+        </AdminStickyTableWrap>
       )}
     </>
   );
@@ -596,6 +596,8 @@ export function AdminMembersList({
 export default function AdminMembersTab({
   currentAdminId,
   refreshSignal = 0,
+  initialFilter,
+  onFilterChange,
 }: AdminMembersTabProps) {
   const { user: authUser } = useAuth();
   const selfId = currentAdminId ?? authUser?.id ?? null;
@@ -609,7 +611,7 @@ export default function AdminMembersTab({
 
   const [searchInput, setSearchInput] = useState("");
   const [appliedQuery, setAppliedQuery] = useState("");
-  const [filter, setFilter] = useState<AdminUserFilter>("all");
+  const [filter, setFilter] = useState<AdminUserFilter>(initialFilter ?? "all");
   const [offset, setOffset] = useState(0);
 
   const [usersData, setUsersData] = useState<AdminUsersResponse | null>(null);
@@ -686,6 +688,15 @@ export default function AdminMembersTab({
   );
 
   useEffect(() => {
+    if (initialFilter === undefined) return;
+    setFilter((prev) => {
+      if (prev === initialFilter) return prev;
+      setOffset(0);
+      return initialFilter;
+    });
+  }, [initialFilter]);
+
+  useEffect(() => {
     void loadRegistrationSetting();
   }, [loadRegistrationSetting, refreshSignal]);
 
@@ -752,6 +763,7 @@ export default function AdminMembersTab({
   const handleFilterChange = (nextFilter: AdminUserFilter) => {
     setFilter(nextFilter);
     setOffset(0);
+    onFilterChange?.(nextFilter);
   };
 
   const handleForceLogout = async (member: AdminUserSummary) => {
