@@ -61,12 +61,13 @@ describe("Account & Personal Library architectural boundaries", () => {
 
   it("prevents client modules and pure account-types from importing server-only modules or Node builtins", () => {
     const forbiddenImportRe =
-      /from\s+["'](?:@\/lib\/(?:db|redis|auth-crypto|auth-session|auth-csrf|auth-http|auth-verification|account-schema|email-resend|admin-bootstrap|admin-auth|admin-audit|admin-users|site-controls|admin-catalog|gallery-hidden)|\.\/(?:db|redis|auth-crypto|auth-session|auth-csrf|auth-http|auth-verification|account-schema|email-resend|admin-bootstrap|admin-auth|admin-audit|admin-users|site-controls|admin-catalog|gallery-hidden)|next\/server|next\/headers|node:[^"']+)["']/;
+      /from\s+["'](?:@\/lib\/(?:db|redis|auth-crypto|auth-session|auth-csrf|auth-http|auth-verification|account-schema|email-resend|admin-bootstrap|admin-auth|admin-audit|admin-users|site-controls|admin-catalog|gallery-hidden|related-galleries)|\.\/(?:db|redis|auth-crypto|auth-session|auth-csrf|auth-http|auth-verification|account-schema|email-resend|admin-bootstrap|admin-auth|admin-audit|admin-users|site-controls|admin-catalog|gallery-hidden|related-galleries)|next\/server|next\/headers|node:[^"']+)["']/;
 
     const clientSafeModules = [
       resolve(ROOT, "src/lib/account-types.ts"),
       resolve(ROOT, "src/lib/admin-client.ts"),
       resolve(ROOT, "src/lib/cover-ratio.ts"),
+      resolve(ROOT, "src/lib/gallery-reading-mode.ts"),
       resolve(ROOT, "src/lib/interactions-client.ts"),
       resolve(ROOT, "src/lib/me-client.ts"),
       resolve(ROOT, "src/lib/search-history.ts"),
@@ -123,13 +124,16 @@ describe("Account & Personal Library architectural boundaries", () => {
       "src/components/SearchHistoryDropdown.tsx",
       "src/components/TagAutocompleteInput.tsx",
       "src/components/GalleryEngagementBar.tsx",
+      "src/components/GalleryImages.tsx",
       "src/components/GalleryViewTracker.tsx",
+      "src/components/RelatedGalleries.tsx",
       "src/components/AdminMembersTab.tsx",
       "src/components/AdminCatalogTab.tsx",
       "src/components/AdminOverviewCharts.tsx",
       "src/components/AdminStatusPill.tsx",
       "src/lib/account-types.ts",
       "src/lib/admin-client.ts",
+      "src/lib/gallery-reading-mode.ts",
       "src/lib/me-client.ts",
       "src/lib/search-history.ts",
       "src/lib/search-jump.ts",
@@ -176,6 +180,42 @@ describe("Account & Personal Library architectural boundaries", () => {
           `${rel} must explicitly export ${method} to prevent stealth-404 method fingerprinting`
         ).toMatch(exportRe);
       }
+    }
+  });
+
+  it("enforces zero upstream imports on /api/gallery/[id]/related and clean UI copy on RelatedGalleries", () => {
+    const relatedRouteSrc = readFileSync(
+      resolve(ROOT, "src/app/api/gallery/[id]/related/route.ts"),
+      "utf8"
+    );
+    const relatedLibSrc = readFileSync(
+      resolve(ROOT, "src/lib/related-galleries.ts"),
+      "utf8"
+    );
+    const upstreamImportRe = /from\s+["'](?:@\/lib\/(?:api|upstream)|\.\/(?:api|upstream))["']/;
+
+    expect(relatedRouteSrc).toContain('export const runtime = "nodejs"');
+    expect(relatedRouteSrc).not.toMatch(upstreamImportRe);
+    expect(relatedLibSrc).not.toMatch(upstreamImportRe);
+    expect(relatedLibSrc).not.toMatch(/\bfetch\s*\(/);
+
+    const relatedUiSrc = readFileSync(
+      resolve(ROOT, "src/components/RelatedGalleries.tsx"),
+      "utf8"
+    );
+    const galleryPageSrc = readFileSync(
+      resolve(ROOT, "src/app/gallery/[id]/page.tsx"),
+      "utf8"
+    );
+    for (const [label, src] of [
+      ["src/components/RelatedGalleries.tsx", relatedUiSrc],
+      ["src/app/gallery/[id]/page.tsx", galleryPageSrc],
+    ] as const) {
+      expect(src, `${label} must not use · or → in UI`).not.toMatch(/[·→]/);
+      expect(
+        src,
+        `${label} must not include unapproved follow/subscribe copy`
+      ).not.toMatch(/关注|追更|订阅/);
     }
   });
 });

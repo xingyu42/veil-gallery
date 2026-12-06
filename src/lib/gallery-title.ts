@@ -122,3 +122,57 @@ export function parseGalleryTitle(
     issue,
   };
 }
+
+const COSER_HANDLE_RE = /\bCoser\s*[@:：]\s*([^\s\-–—/|()（）[\]【】]+)/i;
+const DASH_TITLE_SPLIT_RE = /\s+[-–—]\s+/;
+const MAX_TITLE_MODEL_LENGTH = 28;
+const MAX_TITLE_MODEL_WORDS = 4;
+
+/**
+ * Extract a probable model name candidate from a raw gallery title when
+ * Gallery Enrichment (`model_name_cn` / `model_name`) is not yet populated.
+ * Returns `null` for generic titles lacking studio, issue, handle, or dash markers.
+ */
+export function extractTitleModelCandidate(
+  rawTitle: string,
+  seriesNumber?: string | null
+): string | null {
+  const original = rawTitle.trim();
+  if (!original) return null;
+
+  const coserHandle = original.match(COSER_HANDLE_RE);
+  if (coserHandle?.[1]) {
+    const candidate = normalizeSeparators(coserHandle[1]);
+    if (candidate && candidate.length <= MAX_TITLE_MODEL_LENGTH) {
+      return candidate;
+    }
+  }
+
+  const parsed = parseGalleryTitle(original, seriesNumber);
+  const primary = parsed.primaryTitle.trim();
+  if (!primary || primary === "未命名图集") return null;
+
+  const dashSplit = primary.split(DASH_TITLE_SPLIT_RE);
+  if (dashSplit.length >= 2) {
+    const beforeDash = normalizeSeparators(dashSplit[0] ?? "");
+    if (
+      beforeDash &&
+      beforeDash.length <= MAX_TITLE_MODEL_LENGTH &&
+      beforeDash.split(/\s+/).length <= MAX_TITLE_MODEL_WORDS
+    ) {
+      return beforeDash;
+    }
+  }
+
+  if (parsed.brand || parsed.issue) {
+    const words = primary.split(/\s+/).filter(Boolean);
+    if (
+      primary.length <= MAX_TITLE_MODEL_LENGTH &&
+      words.length <= MAX_TITLE_MODEL_WORDS
+    ) {
+      return primary;
+    }
+  }
+
+  return null;
+}

@@ -1,5 +1,8 @@
 import { describe, expect, it } from "vitest";
-import { parseGalleryTitle } from "@/lib/gallery-title";
+import {
+  extractTitleModelCandidate,
+  parseGalleryTitle,
+} from "@/lib/gallery-title";
 
 describe("parseGalleryTitle", () => {
   it("parses bilingual Chinese studio + series + model + trailing count", () => {
@@ -59,5 +62,36 @@ describe("parseGalleryTitle", () => {
       brand: "Coser",
       issue: null,
     });
+  });
+});
+
+describe("extractTitleModelCandidate", () => {
+  it("extracts model names from Coser@ handles, brand/issue titles, and dash-delimited work titles", () => {
+    expect(
+      extractTitleModelCandidate(
+        "[XingYan星颜社] Vol.447 Coser@星之迟迟Hoshilily (70P – 1V)",
+        "Vol.447"
+      )
+    ).toBe("星之迟迟Hoshilily");
+    expect(
+      extractTitleModelCandidate("Coser@软合金TiTi - 西海龙王敖闰 (82P - 1V)")
+    ).toBe("软合金TiTi");
+    expect(
+      extractTitleModelCandidate("YiTuYu艺图语 Vol.8077 小杜同学 (30P)")
+    ).toBe("小杜同学");
+    expect(
+      extractTitleModelCandidate("IESS异思趣向 SXJ No.2041 Mei Ko (88P)")
+    ).toBe("Mei Ko");
+    expect(
+      extractTitleModelCandidate("MetArt Irina B - Apvidus Part01 (53P)")
+    ).toBe("Irina B");
+    expect(
+      extractTitleModelCandidate("JP Hanayagi Anna 花柳杏奈 - 夢見心地（50P）")
+    ).toBe("Hanayagi Anna 花柳杏奈");
+  });
+
+  it("returns null for generic titles without studio/issue/coser/separator markers or empty titles", () => {
+    expect(extractTitleModelCandidate("无刊号自然光人像")).toBeNull();
+    expect(extractTitleModelCandidate("   ")).toBeNull();
   });
 });
