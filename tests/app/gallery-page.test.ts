@@ -243,4 +243,35 @@ describe("GalleryPage (/gallery/[id])", () => {
     expect(meta).toEqual({ title: "图集" });
     expect(m.getGallery).not.toHaveBeenCalled();
   });
+
+  it("mounts the end-of-gallery exit bar with enriched or title-parsed model link and lazy related sentinel", async () => {
+    m.getGallery.mockResolvedValue(makeGallery());
+    const enrichedElement = await GalleryPage({
+      params: Promise.resolve({ id: "447" }),
+    });
+    const enrichedHtml = renderToStaticMarkup(enrichedElement);
+    expect(enrichedHtml).toContain("图集末尾导航");
+    expect(enrichedHtml).toContain("返回顶部");
+    expect(enrichedHtml).toContain("查看 星之迟迟 全部图集");
+    expect(enrichedHtml).toContain("data-related-sentinel");
+    expect(enrichedHtml).not.toContain("·");
+    expect(enrichedHtml).not.toContain("→");
+
+    m.getGallery.mockResolvedValue(
+      makeGallery({
+        title: "YiTuYu艺图语 Vol.8077 小杜同学 (30P)",
+        series_number: "Vol.8077",
+        model_name: null,
+        model_name_cn: null,
+      })
+    );
+    const titleFallbackElement = await GalleryPage({
+      params: Promise.resolve({ id: "448" }),
+    });
+    const titleFallbackHtml = renderToStaticMarkup(titleFallbackElement);
+    expect(titleFallbackHtml).toContain("查看 小杜同学 全部图集");
+    expect(titleFallbackHtml).toContain(
+      `href="/search?q=${encodeURIComponent("小杜同学")}"`
+    );
+  });
 });
