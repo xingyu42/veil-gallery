@@ -3,6 +3,52 @@ import { FALLBACK_ASPECT_RATIO } from "./justified";
 export type GalleryReadingMode = "collage" | "single";
 
 export const GALLERY_READING_MODE_STORAGE_KEY = "veil-gallery-reading-mode";
+export const DESKTOP_READING_MODE_MEDIA_QUERY = "(min-width: 768px)";
+
+export interface ReadingModeViewportEnv {
+  matchMedia?: ((query: string) => { matches: boolean }) | null;
+  innerWidth?: number | null;
+}
+
+export function isDesktopReadingModeViewport(
+  env?: ReadingModeViewportEnv
+): boolean {
+  const hasExplicitMatchMedia = env !== undefined && "matchMedia" in env;
+  const matchMediaFn = hasExplicitMatchMedia
+    ? env.matchMedia
+    : typeof window !== "undefined" && typeof window.matchMedia === "function"
+      ? (query: string) => window.matchMedia(query)
+      : null;
+
+  if (typeof matchMediaFn === "function") {
+    try {
+      const result = matchMediaFn(DESKTOP_READING_MODE_MEDIA_QUERY);
+      if (result && typeof result.matches === "boolean") {
+        return result.matches;
+      }
+    } catch {}
+  }
+
+  const width =
+    env !== undefined && "innerWidth" in env
+      ? env.innerWidth
+      : typeof window !== "undefined"
+        ? window.innerWidth
+        : null;
+
+  if (typeof width === "number" && Number.isFinite(width) && width > 0) {
+    return width >= 768;
+  }
+
+  return true;
+}
+
+export function resolveEffectiveGalleryReadingMode(
+  preferredMode: GalleryReadingMode,
+  isDesktopViewport: boolean
+): GalleryReadingMode {
+  return isDesktopViewport ? preferredMode : "collage";
+}
 
 const FIRST_SCREEN_MIN_PX = 320;
 const FIRST_SCREEN_MAX_PX = 560;

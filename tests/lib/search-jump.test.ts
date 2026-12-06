@@ -1,27 +1,29 @@
 import { describe, expect, it } from "vitest";
+import { parsePositiveIntId } from "@/lib/account-types";
+import * as searchJump from "@/lib/search-jump";
 import {
   parseDirectGalleryJump,
-  parsePurePositiveGalleryId,
   shouldHandleSearchShortcut,
 } from "@/lib/search-jump";
 
-describe("parsePurePositiveGalleryId", () => {
+describe("parsePositiveIntId (used directly without middle-man wrapper)", () => {
   it("parses valid 32-bit positive integer strings and trims whitespace", () => {
-    expect(parsePurePositiveGalleryId("447")).toBe(447);
-    expect(parsePurePositiveGalleryId(" 12345 ")).toBe(12345);
-    expect(parsePurePositiveGalleryId("2147483647")).toBe(2147483647);
+    expect(parsePositiveIntId("447")).toBe(447);
+    expect(parsePositiveIntId(" 12345 ")).toBe(12345);
+    expect(parsePositiveIntId("2147483647")).toBe(2147483647);
+    expect("parsePurePositiveGalleryId" in searchJump).toBe(false);
   });
 
   it("rejects zero, negative, leading-zero, out-of-range, and non-numeric strings", () => {
-    expect(parsePurePositiveGalleryId("")).toBeNull();
-    expect(parsePurePositiveGalleryId("   ")).toBeNull();
-    expect(parsePurePositiveGalleryId("0")).toBeNull();
-    expect(parsePurePositiveGalleryId("0447")).toBeNull();
-    expect(parsePurePositiveGalleryId("-42")).toBeNull();
-    expect(parsePurePositiveGalleryId("2147483648")).toBeNull();
-    expect(parsePurePositiveGalleryId("Vol.447")).toBeNull();
-    expect(parsePurePositiveGalleryId("id:447")).toBeNull();
-    expect(parsePurePositiveGalleryId("447 448")).toBeNull();
+    expect(parsePositiveIntId("")).toBeNull();
+    expect(parsePositiveIntId("   ")).toBeNull();
+    expect(parsePositiveIntId("0")).toBeNull();
+    expect(parsePositiveIntId("0447")).toBeNull();
+    expect(parsePositiveIntId("-42")).toBeNull();
+    expect(parsePositiveIntId("2147483648")).toBeNull();
+    expect(parsePositiveIntId("Vol.447")).toBeNull();
+    expect(parsePositiveIntId("id:447")).toBeNull();
+    expect(parsePositiveIntId("447 448")).toBeNull();
   });
 });
 

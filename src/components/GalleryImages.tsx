@@ -15,12 +15,15 @@ import JustifiedLayout, { type JustifiedItem } from "./JustifiedLayout";
 import { availableImages } from "@/lib/search-sql";
 import { aspectRatio } from "@/lib/justified";
 import {
+  DESKTOP_READING_MODE_MEDIA_QUERY,
   type GalleryReadingMode,
   type VisibleFrameObservation,
   hasScrolledPastFirstScreen,
+  isDesktopReadingModeViewport,
   nativeImageAspectRatio,
   pickPrimaryVisibleFrameIndex,
   readGalleryReadingMode,
+  resolveEffectiveGalleryReadingMode,
   writeGalleryReadingMode,
 } from "@/lib/gallery-reading-mode";
 import type { GalleryDetail, GalleryImage, GalleryImagePage } from "@/lib/types";
@@ -56,6 +59,7 @@ export default function GalleryImages({ gallery }: Props) {
   const [images, setImages] = useState<GalleryImage[]>(initialImages);
   const [activeIndex, setActiveIndex] = useState<number | null>(null);
   const [readingMode, setReadingMode] = useState<GalleryReadingMode>("collage");
+  const [isDesktopViewport, setIsDesktopViewport] = useState(true);
   const [measuredRatios, setMeasuredRatios] = useState<Record<number, number>>(
     {}
   );
@@ -91,7 +95,36 @@ export default function GalleryImages({ gallery }: Props) {
     if (stored !== "collage") {
       setReadingMode(stored);
     }
+    setIsDesktopViewport(isDesktopReadingModeViewport());
   }, []);
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const syncViewport = () => {
+      setIsDesktopViewport(isDesktopReadingModeViewport());
+    };
+    const mql =
+      typeof window.matchMedia === "function"
+        ? window.matchMedia(DESKTOP_READING_MODE_MEDIA_QUERY)
+        : null;
+    if (mql && typeof mql.addEventListener === "function") {
+      mql.addEventListener("change", syncViewport);
+      return () => {
+        mql.removeEventListener("change", syncViewport);
+      };
+    }
+    if (typeof window.addEventListener === "function") {
+      window.addEventListener("resize", syncViewport, { passive: true });
+      return () => {
+        window.removeEventListener("resize", syncViewport);
+      };
+    }
+  }, []);
+
+  const effectiveReadingMode = resolveEffectiveGalleryReadingMode(
+    readingMode,
+    isDesktopViewport
+  );
 
   const handleReadingModeChange = useCallback((next: GalleryReadingMode) => {
     setReadingMode(next);
@@ -289,7 +322,7 @@ export default function GalleryImages({ gallery }: Props) {
         observedFrameElsRef.current.add(el);
       }
     }
-  }, [hasImages, readingMode, images.length]);
+  }, [hasImages, effectiveReadingMode, images.length]);
 
   const justifiedItems = useMemo<JustifiedItem<Cell>[]>(
     () =>
@@ -402,7 +435,7 @@ export default function GalleryImages({ gallery }: Props) {
         </button>
       </div>
 
-      {readingMode === "collage" ? (
+      {effectiveReadingMode === "collage" ? (
         <div
           ref={streamContainerRef}
           data-gallery-stream="true"
@@ -501,7 +534,7 @@ export default function GalleryImages({ gallery }: Props) {
           onClick={() => setActiveIndex(clampedVisibleIndex)}
           title="从当前张打开灯箱"
           aria-label={`当前第 ${currentSortOrder} 张，共 ${total} 张，从此处打开灯箱`}
-          className="fixed right-[4.75rem] bottom-[calc(4.5rem+env(safe-area-inset-bottom))] z-40 inline-flex h-11 cursor-pointer items-center gap-1.5 rounded-full border border-border bg-header px-3.5 text-xs font-medium tabular-nums text-foreground backdrop-blur-xl transition-colors duration-150 ease-[var(--ease-out)] hover:border-accent/60 hover:text-accent active:scale-95 motion-reduce:transition-none touch-manipulation animate-[veil-fade-in_160ms_var(--ease-out)_both] motion-reduce:animate-none sm:right-[5.25rem] md:bottom-7"
+          className="fixed right-[4.75rem] bottom-[calc(4.5rem+env(safe-area-inset-bottom))] z-40 inline-flex h-11 cursor-pointer items-center gap-1.5 rounded-full border border-border bg-surface px-3.5 text-xs font-medium tabular-nums text-foreground transition-colors duration-150 ease-[var(--ease-out)] hover:border-accent/60 hover:text-accent active:scale-95 motion-reduce:transition-none touch-manipulation animate-[veil-fade-in_160ms_var(--ease-out)_both] motion-reduce:animate-none sm:right-[5.25rem] md:bottom-7"
         >
           <Maximize2
             className="h-3.5 w-3.5 text-muted"

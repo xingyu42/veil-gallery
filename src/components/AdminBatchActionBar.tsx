@@ -1,6 +1,22 @@
 "use client";
 
 import type { ReactNode } from "react";
+import { toast } from "sonner";
+import { formatBatchSummary } from "@/lib/admin-client";
+
+export function emitAdminBatchToast(
+  actionLabel: string,
+  counts: { succeeded: number; failed: number; skipped?: number }
+): void {
+  const summary = formatBatchSummary(actionLabel, counts);
+  if (summary.tone === "success") {
+    toast.success(summary.message);
+  } else if (summary.tone === "warning") {
+    toast.warning(summary.message);
+  } else {
+    toast.error(summary.message);
+  }
+}
 
 export interface AdminBatchActionBarProps {
   selectedCount: number;
@@ -29,7 +45,7 @@ export default function AdminBatchActionBar({
         role="region"
         aria-label="批量操作栏"
         data-batch-action-bar="true"
-        className="pointer-events-auto flex max-w-full flex-wrap items-center gap-2.5 rounded-lg border border-border bg-surface/95 px-3 py-2 text-xs text-foreground shadow-none backdrop-blur-md"
+        className="pointer-events-auto flex max-w-full flex-wrap items-center gap-2.5 rounded-lg border border-border bg-surface px-3 py-2 text-xs text-foreground shadow-none"
       >
         <div className="flex items-center gap-2">
           <span className="whitespace-nowrap tabular-nums text-muted">

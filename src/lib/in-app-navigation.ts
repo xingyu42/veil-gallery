@@ -1,10 +1,14 @@
 "use client";
 
-import type { FeedStorageLike } from "./feed-scroll-cache";
+import {
+  canonicalizeRelativeUrl,
+  type FeedStorageLike,
+} from "./feed-scroll-cache";
 
 export const DESKTOP_NEW_TAB_MEDIA_QUERY =
   "(min-width: 768px) and (hover: hover)";
 export const IN_APP_NAV_STORAGE_KEY = "veil:in-app-nav:v1";
+export const IN_APP_NAV_MAX_DEPTH = 20;
 
 export interface CardNavigationEnv {
   matchMedia?: ((query: string) => { matches: boolean }) | null;
@@ -24,7 +28,17 @@ interface InAppNavRecord {
   at: number;
 }
 
-let inMemoryNavRecord: InAppNavRecord | null = null;
+let inMemoryNavStack: InAppNavRecord[] = [];
+let inMemoryWindowRef: unknown = null;
+
+function syncMemoryScope(storage?: FeedStorageLike | null): void {
+  if (storage !== undefined) return;
+  const currentWin = typeof window !== "undefined" ? window : null;
+  if (inMemoryWindowRef !== currentWin) {
+    inMemoryWindowRef = currentWin;
+    inMemoryNavStack = [];
+  }
+}
 
 function resolveSessionStorage(
   storage?: FeedStorageLike | null
@@ -36,6 +50,106 @@ function resolveSessionStorage(
   } catch {
     return null;
   }
+}
+
+function parseNavRecord(raw: unknown): InAppNavRecord | null {
+  if (!raw || typeof raw !== "object") return null;
+  const candidate = raw as Partial<InAppNavRecord>;
+  if (
+    typeof candidate.from !== "string" ||
+    candidate.from.length === 0 ||
+    typeof candidate.at !== "number" ||
+    !Number.isFinite(candidate.at)
+  ) {
+    return null;
+  }
+  const canonical = canonicalizeRelativeUrl(candidate.from);
+  if (!canonical) return null;
+  return { from: canonical, at: candidate.at };
+}
+
+function readInAppNavStack(
+  storage?: FeedStorageLike | null
+): InAppNavRecord[] {
+  syncMemoryScope(storage);
+  const target = resolveSessionStorage(storage);
+  if (!target) {
+    return [...inMemoryNavStack];
+  }
+  try {
+    const raw = target.getItem(IN_APP_NAV_STORAGE_KEY);
+    if (!raw) {
+      if (storage === undefined) {
+        inMemoryNavStack = [];
+      }
+      return [];
+    }
+    const parsed: unknown = JSON.parse(raw);
+    const records: InAppNavRecord[] = [];
+    if (Array.isArray(parsed)) {
+      for (const item of parsed) {
+        const rec = parseNavRecord(item);
+        if (rec) records.push(rec);
+      }
+    } else {
+      const legacy = parseNavRecord(parsed);
+      if (legacy) records.push(legacy);
+    }
+    const bounded = records.slice(-IN_APP_NAV_MAX_DEPTH);
+    if (storage === undefined) {
+      inMemoryNavStack = bounded;
+    }
+    return [...bounded];
+  } catch {
+    return [...inMemoryNavStack];
+  }
+}
+
+function writeInAppNavStack(
+  stack: InAppNavRecord[],
+  storage?: FeedStorageLike | null
+): void {
+  syncMemoryScope(storage);
+  const bounded = stack.slice(-IN_APP_NAV_MAX_DEPTH);
+  if (storage === undefined) {
+    inMemoryNavStack = bounded;
+  }
+  const target = resolveSessionStorage(storage);
+  if (!target) {
+    if (storage !== undefined) {
+      inMemoryNavStack = bounded;
+    }
+    return;
+  }
+  try {
+    if (bounded.length === 0) {
+      target.removeItem(IN_APP_NAV_STORAGE_KEY);
+    } else {
+      target.setItem(IN_APP_NAV_STORAGE_KEY, JSON.stringify(bounded));
+    }
+  } catch {
+    inMemoryNavStack = bounded;
+  }
+}
+
+function resolveCurrentCanonicalPath(env?: BackNavigationEnv): string {
+  const raw =
+    env?.currentPath ??
+    (typeof window !== "undefined" && window.location
+      ? `${window.location.pathname ?? ""}${window.location.search ?? ""}`
+      : "");
+  return canonicalizeRelativeUrl(raw);
+}
+
+function findBackTargetIndex(
+  stack: readonly InAppNavRecord[],
+  canonicalCurrentPath: string
+): number {
+  let idx = stack.length - 1;
+  while (idx >= 0 && stack[idx]!.from === canonicalCurrentPath) {
+    idx -= 1;
+  }
+  return idx;
 }
 
 export function shouldOpenCardInNewTab(env?: CardNavigationEnv): boolean {
@@ -73,53 +187,25 @@ export function markInAppNavigation(
   fromPath?: string,
   storage?: FeedStorageLike | null
 ): void {
-  const resolvedFrom =
+  const rawFrom =
     typeof fromPath === "string"
       ? fromPath
       : typeof window !== "undefined" && window.location
         ? `${window.location.pathname ?? ""}${window.location.search ?? ""}`
         : "";
 
+  const resolvedFrom = canonicalizeRelativeUrl(rawFrom);
   if (!resolvedFrom) return;
-  const record: InAppNavRecord = {
-    from: resolvedFrom,
-    at: Date.now(),
-  };
-  inMemoryNavRecord = record;
 
-  const target = resolveSessionStorage(storage);
-  if (!target) return;
-  try {
-    target.setItem(IN_APP_NAV_STORAGE_KEY, JSON.stringify(record));
-  } catch {
-    // Degrade silently to in-memory marker.
+  const stack = readInAppNavStack(storage);
+  const now = Date.now();
+  const top = stack[stack.length - 1];
+  if (top && top.from === resolvedFrom) {
+    top.at = now;
+  } else {
+    stack.push({ from: resolvedFrom, at: now });
   }
-}
-
-function readInAppNavRecord(
-  storage?: FeedStorageLike | null
-): InAppNavRecord | null {
-  if (inMemoryNavRecord) return inMemoryNavRecord;
-  const target = resolveSessionStorage(storage);
-  if (!target) return null;
-  try {
-    const raw = target.getItem(IN_APP_NAV_STORAGE_KEY);
-    if (!raw) return null;
-    const parsed = JSON.parse(raw) as Partial<InAppNavRecord> | null;
-    if (
-      parsed &&
-      typeof parsed.from === "string" &&
-      parsed.from.length > 0 &&
-      typeof parsed.at === "number" &&
-      Number.isFinite(parsed.at)
-    ) {
-      inMemoryNavRecord = { from: parsed.from, at: parsed.at };
-      return inMemoryNavRecord;
-    }
-  } catch {
-    return null;
-  }
-  return null;
+  writeInAppNavStack(stack, storage);
 }
 
 export function canNavigateBackInSite(env?: BackNavigationEnv): boolean {
@@ -139,14 +225,9 @@ export function canNavigateBackInSite(env?: BackNavigationEnv): boolean {
       ? window.location.origin
       : "");
 
-  const currentPath =
-    env?.currentPath ??
-    (typeof window !== "undefined" && window.location
-      ? `${window.location.pathname ?? ""}${window.location.search ?? ""}`
-      : "");
-
-  const recorded = readInAppNavRecord(env?.storage);
-  if (recorded && recorded.from && recorded.from !== currentPath) {
+  const canonicalCurrentPath = resolveCurrentCanonicalPath(env);
+  const stack = readInAppNavStack(env?.storage);
+  if (findBackTargetIndex(stack, canonicalCurrentPath) >= 0) {
     return true;
   }
 
@@ -157,8 +238,10 @@ export function canNavigateBackInSite(env?: BackNavigationEnv): boolean {
   if (referrer && currentOrigin) {
     try {
       const refUrl = new URL(referrer);
-      const refPath = `${refUrl.pathname}${refUrl.search}`;
-      if (refUrl.origin === currentOrigin && refPath !== currentPath) {
+      const refPath = canonicalizeRelativeUrl(
+        `${refUrl.pathname}${refUrl.search}`
+      );
+      if (refUrl.origin === currentOrigin && refPath !== canonicalCurrentPath) {
         return true;
       }
     } catch {
@@ -169,8 +252,27 @@ export function canNavigateBackInSite(env?: BackNavigationEnv): boolean {
   return false;
 }
 
+/**
+ * Consume the top in-site origin from the navigation stack right before calling `history.back()`,
+ * preserving deeper trail entries for multi-hop back navigation.
+ */
+export function consumeInAppBackNavigation(
+  env?: BackNavigationEnv
+): string | null {
+  const canonicalCurrentPath = resolveCurrentCanonicalPath(env);
+  const stack = readInAppNavStack(env?.storage);
+  const targetIdx = findBackTargetIndex(stack, canonicalCurrentPath);
+  if (targetIdx < 0) {
+    return null;
+  }
+  const targetFrom = stack[targetIdx]!.from;
+  writeInAppNavStack(stack.slice(0, targetIdx), env?.storage);
+  return targetFrom;
+}
+
 export function resetInAppNavigationForTests(): void {
-  inMemoryNavRecord = null;
+  inMemoryNavStack = [];
+  inMemoryWindowRef = null;
   if (typeof window !== "undefined") {
     try {
       window.sessionStorage?.removeItem(IN_APP_NAV_STORAGE_KEY);

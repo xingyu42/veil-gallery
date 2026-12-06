@@ -1792,7 +1792,7 @@ export default function AppLightbox({
                 role="status"
                 aria-live="polite"
                 aria-hidden={!zoomPillVisible || undefined}
-                className={`pointer-events-none absolute left-4 z-[10002] hidden items-center rounded-full border border-border bg-surface/85 px-3 py-1 text-xs font-medium tabular-nums text-foreground backdrop-blur-md transition-[opacity,transform,bottom] duration-150 ease-[var(--ease-out)] motion-reduce:transition-opacity md:inline-flex ${
+                className={`pointer-events-none absolute left-4 z-[10002] hidden items-center rounded-full border border-border bg-surface px-3 py-1 text-xs font-medium tabular-nums text-foreground transition-[opacity,transform,bottom] duration-150 ease-[var(--ease-out)] motion-reduce:transition-opacity md:inline-flex ${
                   !isZoomed && stripOpen && !chromeHidden ? "bottom-24" : "bottom-4"
                 } ${
                   zoomPillVisible
@@ -1951,12 +1951,12 @@ export default function AppLightbox({
               }
               className={
                 isDesktop
-                  ? `absolute bottom-0 right-0 top-0 z-[10003] flex w-80 flex-col overflow-hidden border-l border-border bg-surface/95 backdrop-blur-xl transition-[transform,opacity] duration-200 ease-[var(--ease-out)] motion-reduce:transition-opacity ${
+                  ? `absolute bottom-0 right-0 top-0 z-[10003] flex w-80 flex-col overflow-hidden border-l border-border bg-surface transition-[transform,opacity] duration-200 ease-[var(--ease-out)] motion-reduce:transition-opacity ${
                       metaOpen && !chromeHidden
                         ? "translate-x-0 opacity-100"
                         : "pointer-events-none translate-x-full opacity-0 motion-reduce:translate-x-0"
                     }`
-                  : `absolute inset-x-3 bottom-3 z-[10003] flex max-h-[54vh] flex-col overflow-hidden rounded-2xl border border-border bg-surface/95 backdrop-blur-xl transition-[opacity,transform] duration-200 ease-[var(--ease-out)] motion-reduce:transition-opacity ${
+                  : `absolute inset-x-3 bottom-3 z-[10003] flex max-h-[54vh] flex-col overflow-hidden rounded-2xl border border-border bg-surface transition-[opacity,transform] duration-200 ease-[var(--ease-out)] motion-reduce:transition-opacity ${
                       metaOpen && !chromeHidden
                         ? "translate-y-0 opacity-100"
                         : "pointer-events-none translate-y-4 opacity-0 motion-reduce:translate-y-0"

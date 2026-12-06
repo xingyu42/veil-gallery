@@ -1,5 +1,7 @@
 "use client";
 
+import { useCallback, useEffect, useRef } from "react";
+
 export const FEED_SCROLL_CACHE_STORAGE_KEY = "veil:feed-scroll-cache:v1";
 export const FEED_SCROLL_CACHE_MAX_ENTRIES = 5;
 export const FEED_SCROLL_CACHE_TTL_MS = 10 * 60 * 1000;
@@ -153,6 +155,15 @@ export function buildDiscoverFeedCacheKey(category?: string | null): string {
   return `discover:${cleanCategory}`;
 }
 
+export function buildPopularFeedCacheKey(params: {
+  window: string;
+  period?: string | null;
+}): string {
+  const win = (params.window || "day").trim() || "day";
+  const period = (params.period ?? "").trim();
+  return `popular:${win}:${period}`;
+}
+
 export function buildSearchFeedCacheKey(params: {
   q?: string | null;
   category?: string | null;
@@ -164,6 +175,23 @@ export function buildSearchFeedCacheKey(params: {
   const tags = (params.tags ?? []).map((t) => t.trim()).filter(Boolean);
   const sort = (params.sort ?? "relevance").trim() || "relevance";
   return `search:${JSON.stringify([q, category, tags, sort])}`;
+}
+
+/**
+ * Canonicalize a relative URL so `%20` vs `+` query encoding and parameter order
+ * compare identically across browser locations and URLSearchParams builders.
+ */
+export function canonicalizeRelativeUrl(rawUrl: string): string {
+  const trimmed = rawUrl.trim();
+  if (!trimmed) return "";
+  try {
+    const parsed = new URL(trimmed, "https://veil.local");
+    parsed.searchParams.sort();
+    const qs = parsed.searchParams.toString();
+    return qs ? `${parsed.pathname}?${qs}` : parsed.pathname;
+  } catch {
+    return trimmed;
+  }
 }
 
 export function saveFeedScrollSnapshot<T>(
@@ -286,7 +314,9 @@ export function isBackForwardNavigation(): boolean {
 
 export function getCurrentRelativeUrl(): string {
   if (typeof window === "undefined" || !window.location) return "";
-  return `${window.location.pathname ?? ""}${window.location.search ?? ""}`;
+  return canonicalizeRelativeUrl(
+    `${window.location.pathname ?? ""}${window.location.search ?? ""}`
+  );
 }
 
 export function installFeedNavigationTracker(): void {
@@ -316,13 +346,13 @@ export function installFeedNavigationTracker(): void {
 export function markPopNavigationExpected(targetUrl?: string | null): void {
   if (typeof window === "undefined") return;
   pendingPopIntent = {
-    url: targetUrl ?? null,
+    url: targetUrl ? canonicalizeRelativeUrl(targetUrl) : null,
     at: Date.now(),
   };
 }
 
 export function consumePopRestoreEligibility(
-  expectedUrl?: string,
+  expectedUrl?: string | readonly string[],
   now = Date.now()
 ): "restore" | "discard" {
   if (typeof window === "undefined") return "discard";
@@ -332,13 +362,21 @@ export function consumePopRestoreEligibility(
     return "discard";
   }
 
-  const targetUrl = expectedUrl ?? getCurrentRelativeUrl();
+  const targetUrls =
+    expectedUrl === undefined
+      ? [getCurrentRelativeUrl()]
+      : Array.isArray(expectedUrl)
+        ? expectedUrl.map((u) => canonicalizeRelativeUrl(u)).filter(Boolean)
+        : [canonicalizeRelativeUrl(expectedUrl as string)];
 
   if (pendingPopIntent) {
     const age = now - pendingPopIntent.at;
     const intent = pendingPopIntent;
     if (age <= POP_INTENT_TTL_MS) {
-      if (intent.url === null || intent.url === targetUrl) {
+      if (
+        intent.url === null ||
+        targetUrls.includes(canonicalizeRelativeUrl(intent.url))
+      ) {
         pendingPopIntent = null;
         return "restore";
       }
@@ -391,6 +429,114 @@ export function scheduleScrollRestore(scrollY: number): () => void {
       if (raf2 !== null) window.cancelAnimationFrame(raf2);
     }
   };
+}
+
+export interface UseFeedScrollSnapshotOptions<T> {
+  /** Cache key used for POP restore on mount (and default persist key). */
+  restoreKey: string;
+  /** Expected relative URL(s) used to validate POP navigation eligibility. */
+  expectedUrl?: string | readonly string[];
+  /** Optional dynamic cache key getter for persistence (e.g. after in-place filter updates). */
+  getPersistKey?: () => string;
+  /** Returns current feed state to persist, or null when nothing should be saved. */
+  getSnapshotState: () => T | null;
+  /** Returns true when current state has extra loaded items beyond initial render. */
+  hasExtraItems?: () => boolean;
+  /** Validates and applies a restored snapshot; return true when restored. */
+  onRestore: (state: T, scrollY: number) => boolean;
+}
+
+/**
+ * Shared POP-only feed scroll & pagination snapshot hook across Discover, Popular, and Search feeds.
+ * Restores snapshots strictly on matching POP navigations and persists via debounced scroll,
+ * `FEED_BEFORE_LEAVE_EVENT`, and `pagehide`.
+ */
+export function useFeedScrollSnapshot<T>(
+  options: UseFeedScrollSnapshotOptions<T>
+): void {
+  const { restoreKey, expectedUrl } = options;
+  const lastScrollYRef = useRef(0);
+  const optionsRef = useRef(options);
+  optionsRef.current = options;
+
+  const expectedUrlKey = Array.isArray(expectedUrl)
+    ? expectedUrl.map(canonicalizeRelativeUrl).join("\u0000")
+    : expectedUrl
+      ? canonicalizeRelativeUrl(expectedUrl as string)
+      : "";
+
+  const persistSnapshot = useCallback(() => {
+    const current = optionsRef.current;
+    const state = current.getSnapshotState();
+    if (state === null) return;
+    const key = current.getPersistKey ? current.getPersistKey() : restoreKey;
+    const scrollY =
+      typeof window !== "undefined"
+        ? Math.max(0, window.scrollY || lastScrollYRef.current)
+        : lastScrollYRef.current;
+    saveFeedScrollSnapshot<T>(key, { scrollY, state });
+  }, [restoreKey]);
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    installFeedNavigationTracker();
+    const eligibility = consumePopRestoreEligibility(
+      optionsRef.current.expectedUrl
+    );
+    if (eligibility === "restore") {
+      const snapshot = readFeedScrollSnapshot<T>(restoreKey);
+      if (snapshot && optionsRef.current.onRestore(snapshot.state, snapshot.scrollY)) {
+        lastScrollYRef.current = snapshot.scrollY;
+        return scheduleScrollRestore(snapshot.scrollY);
+      }
+      return;
+    }
+    deleteFeedScrollSnapshot(restoreKey);
+  }, [restoreKey, expectedUrlKey]);
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    let debounceTimer: number | null = null;
+
+    const shouldPersist = () =>
+      lastScrollYRef.current > 0 ||
+      Boolean(optionsRef.current.hasExtraItems?.());
+
+    const handleScroll = () => {
+      lastScrollYRef.current = Math.max(0, window.scrollY || 0);
+      if (debounceTimer !== null) {
+        window.clearTimeout(debounceTimer);
+      }
+      debounceTimer = window.setTimeout(() => {
+        debounceTimer = null;
+        if (shouldPersist()) {
+          persistSnapshot();
+        }
+      }, 200);
+    };
+
+    const handleBeforeLeave = () => {
+      persistSnapshot();
+    };
+
+    const handlePageHide = () => {
+      if (shouldPersist()) {
+        persistSnapshot();
+      }
+    };
+
+    window.addEventListener("scroll", handleScroll, { passive: true });
+    window.addEventListener(FEED_BEFORE_LEAVE_EVENT, handleBeforeLeave);
+    window.addEventListener("pagehide", handlePageHide);
+    return () => {
+      window.removeEventListener("scroll", handleScroll);
+      window.removeEventListener(FEED_BEFORE_LEAVE_EVENT, handleBeforeLeave);
+      window.removeEventListener("pagehide", handlePageHide);
+      if (debounceTimer !== null) {
+        window.clearTimeout(debounceTimer);
+      }
+    };
+  }, [persistSnapshot]);
 }
 
 export function resetFeedNavigationTrackerForTests(): void {

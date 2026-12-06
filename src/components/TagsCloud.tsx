@@ -11,6 +11,7 @@ import {
 } from "react";
 import { Search } from "lucide-react";
 import SelectDropdown, { type SelectOption } from "./SelectDropdown";
+import { scrollPageToTop } from "@/lib/dom-helpers";
 import type { SearchTagsResult, TagSort } from "@/lib/search-tags";
 import type { TagItem } from "@/lib/types";
 
@@ -179,8 +180,8 @@ export default function TagsCloud({
         setHasNext(Boolean(data.has_next));
         setPage(pageNum);
 
-        if (scrollToTop && typeof window !== "undefined") {
-          window.scrollTo({ top: 0, behavior: "smooth" });
+        if (scrollToTop) {
+          scrollPageToTop();
         }
       } catch (err) {
         if (abortRef.current !== controller || controller.signal.aborted) {

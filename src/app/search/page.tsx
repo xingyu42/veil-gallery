@@ -2,7 +2,6 @@ import type { Metadata } from "next";
 import SearchClient from "@/components/SearchClient";
 import { getDb } from "@/lib/db";
 import { sanitizeDbErrorMessage } from "@/lib/db-error";
-import { filterHiddenGalleryItems } from "@/lib/gallery-hidden";
 import { withSearchCache } from "@/lib/search-cache";
 import {
   filterMatchedCategories,
@@ -10,13 +9,13 @@ import {
   MAX_MATCHED_CATEGORIES,
 } from "@/lib/search-categories";
 import {
-  findExactDisplayableGalleryById,
+  loadCachedExactGalleryByQuery,
   loadCachedGallerySearch,
+  resolveExactGalleryWithVisibility,
   SEARCH_UNAVAILABLE_MESSAGE,
   type SearchGalleriesResult,
   type SearchSort,
 } from "@/lib/search-galleries";
-import { parsePurePositiveGalleryId } from "@/lib/search-jump";
 import { dedupeTags } from "@/lib/search-normalize";
 import { firstQueryParam } from "@/lib/search-sql";
 import { searchMatchedTags, searchTags } from "@/lib/search-tags";
@@ -69,7 +68,6 @@ export default async function SearchPage({ searchParams }: Props) {
       initialError = SEARCH_UNAVAILABLE_MESSAGE;
     } else {
       const trimmedQ = q.trim();
-      const exactGalleryId = parsePurePositiveGalleryId(trimmedQ);
       const [
         galleriesResult,
         matchedTags,
@@ -108,35 +106,21 @@ export default async function SearchPage({ searchParams }: Props) {
             return [];
           }
         }),
-        exactGalleryId !== null
-          ? withSearchCache(["exact-gallery", String(exactGalleryId)], 300, () =>
-              findExactDisplayableGalleryById(db, exactGalleryId)
-            )
-          : Promise.resolve(null),
+        loadCachedExactGalleryByQuery(db, trimmedQ),
       ]);
-      const visibilityTargets = exactGallery
-        ? [...galleriesResult.items, exactGallery]
-        : galleriesResult.items;
-      const cacheFiltered = await filterHiddenGalleryItems(visibilityTargets, {
-        db: null,
-      });
-      const visibleIdSet = new Set(cacheFiltered.items.map((item) => item.id));
-      const visibleItems = galleriesResult.items.filter((item) =>
-        visibleIdSet.has(item.id)
+      const visible = await resolveExactGalleryWithVisibility(
+        galleriesResult.items,
+        exactGallery
       );
-      const visibleExactGallery =
-        exactGallery && visibleIdSet.has(exactGallery.id)
-          ? exactGallery
-          : undefined;
       const matchedCategories = trimmedQ
         ? filterMatchedCategories(categoryItems, trimmedQ, MAX_MATCHED_CATEGORIES)
         : [];
       initialData = {
         ...galleriesResult,
-        items: visibleItems,
+        items: visible.items,
         matched_tags: matchedTags,
         matched_categories: matchedCategories,
-        ...(visibleExactGallery ? { exact_gallery: visibleExactGallery } : {}),
+        ...(visible.exactGallery ? { exact_gallery: visible.exactGallery } : {}),
       };
       categories = categoryItems;
       popularTags = popularTagItems;

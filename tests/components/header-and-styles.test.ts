@@ -2,12 +2,18 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import {
   createElement,
+  isValidElement,
   type ReactElement,
   type ReactNode,
 } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AuthContext, type AuthContextValue } from "@/components/AuthProvider";
+import { FEED_BEFORE_LEAVE_EVENT } from "@/lib/feed-scroll-cache";
+import {
+  canNavigateBackInSite,
+  resetInAppNavigationForTests,
+} from "@/lib/in-app-navigation";
 
 interface HookSlot<T = unknown> {
   value: T;
@@ -166,6 +172,27 @@ vi.mock("@radix-ui/react-dropdown-menu", () => ({
   Separator: (props: Record<string, unknown>) => createElement("hr", props),
 }));
 
+vi.mock("@radix-ui/react-popover", () => ({
+  Root: ({ children }: { children?: ReactNode }) =>
+    createElement("div", { "data-popover-root": "true" }, children),
+  Anchor: ({
+    children,
+    className,
+  }: {
+    children?: ReactNode;
+    className?: string;
+  }) =>
+    createElement(
+      "div",
+      { "data-popover-anchor": "true", className },
+      children
+    ),
+  Portal: ({ children }: { children?: ReactNode }) =>
+    createElement("div", { "data-popover-portal": "true" }, children),
+  Content: ({ children }: { children?: ReactNode }) =>
+    createElement("div", { "data-popover-content": "true" }, children),
+}));
+
 import Header from "@/components/Header";
 
 function makeAuthValue(
@@ -237,20 +264,51 @@ function renderHeader(auth: AuthContextValue): ReactElement {
 
 const ORIG_WINDOW = (globalThis as Record<string, unknown>).window;
 
-function installFakeWindow() {
+function installFakeWindow(options?: {
+  pathname?: string;
+  search?: string;
+}) {
   const listeners = new Map<string, Set<EventListener>>();
+  const storageMap = new Map<string, string>();
   const state = { scrollY: 0 };
   const fakeWindow = {
     get scrollY() {
       return state.scrollY;
     },
-    location: { pathname: "/", search: "" },
+    location: {
+      origin: "https://veil.example",
+      pathname: options?.pathname ?? "/",
+      search: options?.search ?? "",
+    },
+    history: {
+      length: 2,
+    },
+    sessionStorage: {
+      getItem: (k: string) => storageMap.get(k) ?? null,
+      setItem: (k: string, v: string) => {
+        storageMap.set(k, v);
+      },
+      removeItem: (k: string) => {
+        storageMap.delete(k);
+      },
+    },
+    localStorage: {
+      getItem: () => null,
+      setItem: () => {},
+      removeItem: () => {},
+    },
     addEventListener(type: string, cb: EventListener) {
       if (!listeners.has(type)) listeners.set(type, new Set());
       listeners.get(type)!.add(cb);
     },
     removeEventListener(type: string, cb: EventListener) {
       listeners.get(type)?.delete(cb);
+    },
+    dispatchEvent(event: Event) {
+      for (const cb of Array.from(listeners.get(event.type) ?? [])) {
+        cb(event);
+      }
+      return true;
     },
     requestAnimationFrame(cb: FrameRequestCallback) {
       cb(16);
@@ -261,6 +319,7 @@ function installFakeWindow() {
   (globalThis as Record<string, unknown>).window = fakeWindow;
 
   return {
+    fakeWindow,
     setScrollY(y: number) {
       state.scrollY = y;
       for (const cb of Array.from(listeners.get("scroll") ?? [])) {
@@ -270,13 +329,32 @@ function installFakeWindow() {
   };
 }
 
+function findElement(
+  node: ReactNode,
+  predicate: (el: ReactElement<Record<string, unknown>>) => boolean
+): ReactElement<Record<string, unknown>> | null {
+  if (Array.isArray(node)) {
+    for (const child of node) {
+      const found = findElement(child, predicate);
+      if (found) return found;
+    }
+    return null;
+  }
+  if (!isValidElement(node)) return null;
+  const el = node as ReactElement<Record<string, unknown>>;
+  if (predicate(el)) return el;
+  return findElement(el.props.children as ReactNode, predicate);
+}
+
 beforeEach(() => {
   vi.clearAllMocks();
   resetHarness();
+  resetInAppNavigationForTests();
 });
 
 afterEach(() => {
   resetHarness();
+  resetInAppNavigationForTests();
   if (ORIG_WINDOW === undefined) {
     delete (globalThis as Record<string, unknown>).window;
   } else {
@@ -344,6 +422,41 @@ describe("Header sticky scroll border and Flat-By-Default dropdown", () => {
     expect(contentTag).toContain("bg-surface");
     expect(contentTag).not.toMatch(/\bshadow-(?:md|lg|xl|2xl)\b/);
     expect(contentTag).not.toContain("shadow-black/");
+  });
+
+  it("marks in-app navigation and notifies feed leave before router.push on direct id:/URL jump in Header", () => {
+    const win = installFakeWindow({
+      pathname: "/search",
+      search: "?q=cosplay",
+    });
+    const beforeLeaveSpy = vi.fn();
+    win.fakeWindow.addEventListener(FEED_BEFORE_LEAVE_EVENT, beforeLeaveSpy);
+
+    const auth = makeAuthValue();
+    let tree = renderHeader(auth);
+    const input = findElement(tree, (el) => el.type === "input");
+    expect(input).not.toBeNull();
+
+    (input!.props.onChange as (e: { target: { value: string } }) => void)({
+      target: { value: "id:447" },
+    });
+    tree = renderHeader(auth);
+
+    const form = findElement(tree, (el) => el.type === "form");
+    expect(form).not.toBeNull();
+    (form!.props.onSubmit as (e: { preventDefault: () => void }) => void)({
+      preventDefault: vi.fn(),
+    });
+
+    expect(beforeLeaveSpy).toHaveBeenCalledTimes(1);
+    expect(harness.push).toHaveBeenCalledWith("/gallery/447");
+    expect(
+      canNavigateBackInSite({
+        historyLength: 2,
+        currentOrigin: "https://veil.example",
+        currentPath: "/gallery/447",
+      })
+    ).toBe(true);
   });
 });
 

@@ -16,15 +16,12 @@ import SelectDropdown, { type SelectOption } from "./SelectDropdown";
 import TagAutocompleteInput from "./TagAutocompleteInput";
 import { parseGalleryTitle } from "@/lib/gallery-title";
 import {
-  FEED_BEFORE_LEAVE_EVENT,
   buildSearchFeedCacheKey,
-  consumePopRestoreEligibility,
+  canonicalizeRelativeUrl,
   deleteFeedScrollSnapshot,
-  installFeedNavigationTracker,
+  getCurrentRelativeUrl,
   notifyBeforeFeedLeave,
-  readFeedScrollSnapshot,
-  saveFeedScrollSnapshot,
-  scheduleScrollRestore,
+  useFeedScrollSnapshot,
 } from "@/lib/feed-scroll-cache";
 import { markInAppNavigation } from "@/lib/in-app-navigation";
 import type { SearchGalleriesResult, SearchSort } from "@/lib/search-galleries";
@@ -160,48 +157,56 @@ export default function SearchClient({
     sort: initialSort,
   });
   const initialCountRef = useRef(initialData?.items.length ?? 0);
-  const lastScrollYRef = useRef(0);
-  const snapshotStateRef = useRef<SearchFeedSnapshot>({
-    items,
-    offset,
-    hasMore,
-    total,
-    exactGallery,
-    matchedTags,
-    matchedCategories,
-  });
-  snapshotStateRef.current = {
-    items,
-    offset,
-    hasMore,
-    total,
-    exactGallery,
-    matchedTags,
-    matchedCategories,
-  };
 
-  const persistCurrentSnapshot = useCallback(() => {
-    const current = snapshotStateRef.current;
-    if (current.items.length === 0) return;
-    const committed = committedParamsRef.current;
-    const key = buildSearchFeedCacheKey(committed);
-    const scrollY =
-      typeof window !== "undefined"
-        ? Math.max(0, window.scrollY || lastScrollYRef.current)
-        : lastScrollYRef.current;
-    saveFeedScrollSnapshot<SearchFeedSnapshot>(key, {
-      scrollY,
-      state: {
-        items: current.items,
-        offset: current.offset,
-        hasMore: current.hasMore,
-        total: current.total,
-        exactGallery: current.exactGallery,
-        matchedTags: current.matchedTags,
-        matchedCategories: current.matchedCategories,
-      },
-    });
-  }, []);
+  const initialCacheKey = buildSearchFeedCacheKey({
+    q: initialQuery,
+    category: initialCategory,
+    tags: initialTags,
+    sort: initialSort,
+  });
+  const initialExpectedUrl = buildSearchPageUrl(
+    initialQuery,
+    initialCategory,
+    initialTags,
+    initialSort
+  );
+
+  useFeedScrollSnapshot<SearchFeedSnapshot>({
+    restoreKey: initialCacheKey,
+    expectedUrl: initialExpectedUrl,
+    getPersistKey: () => buildSearchFeedCacheKey(committedParamsRef.current),
+    getSnapshotState: () =>
+      items.length > 0
+        ? {
+            items,
+            offset,
+            hasMore,
+            total,
+            exactGallery,
+            matchedTags,
+            matchedCategories,
+          }
+        : null,
+    hasExtraItems: () => items.length > initialCountRef.current,
+    onRestore: (snapshotState) => {
+      if (
+        !Array.isArray(snapshotState?.items) ||
+        snapshotState.items.length === 0
+      ) {
+        return false;
+      }
+      setItems(snapshotState.items);
+      setOffset(snapshotState.offset);
+      setHasMore(Boolean(snapshotState.hasMore));
+      setTotal(snapshotState.total);
+      setExactGallery(snapshotState.exactGallery ?? null);
+      setMatchedTags(snapshotState.matchedTags ?? []);
+      setMatchedCategories(snapshotState.matchedCategories ?? []);
+      setError(null);
+      setLoadMoreError(null);
+      return true;
+    },
+  });
 
   const buildApiUrl = useCallback(
     (
@@ -240,7 +245,7 @@ export default function SearchClient({
     ) => {
       if (typeof window === "undefined") return;
       const nextUrl = buildSearchPageUrl(qVal, categoryVal, tagsVal, sortVal);
-      if (window.location.pathname + window.location.search !== nextUrl) {
+      if (getCurrentRelativeUrl() !== canonicalizeRelativeUrl(nextUrl)) {
         window.history.replaceState(null, "", nextUrl);
       }
       window.dispatchEvent(
@@ -545,94 +550,6 @@ export default function SearchClient({
     initialTags,
   ]);
 
-  const initialCacheKey = buildSearchFeedCacheKey({
-    q: initialQuery,
-    category: initialCategory,
-    tags: initialTags,
-    sort: initialSort,
-  });
-  const initialExpectedUrl = buildSearchPageUrl(
-    initialQuery,
-    initialCategory,
-    initialTags,
-    initialSort
-  );
-
-  useEffect(() => {
-    if (typeof window === "undefined") return;
-    installFeedNavigationTracker();
-    const eligibility = consumePopRestoreEligibility(initialExpectedUrl);
-    if (eligibility === "restore") {
-      const snapshot =
-        readFeedScrollSnapshot<SearchFeedSnapshot>(initialCacheKey);
-      if (
-        snapshot &&
-        Array.isArray(snapshot.state?.items) &&
-        snapshot.state.items.length > 0
-      ) {
-        setItems(snapshot.state.items);
-        setOffset(snapshot.state.offset);
-        setHasMore(Boolean(snapshot.state.hasMore));
-        setTotal(snapshot.state.total);
-        setExactGallery(snapshot.state.exactGallery ?? null);
-        setMatchedTags(snapshot.state.matchedTags ?? []);
-        setMatchedCategories(snapshot.state.matchedCategories ?? []);
-        setError(null);
-        setLoadMoreError(null);
-        lastScrollYRef.current = snapshot.scrollY;
-        return scheduleScrollRestore(snapshot.scrollY);
-      }
-      return;
-    }
-    deleteFeedScrollSnapshot(initialCacheKey);
-  }, [initialCacheKey, initialExpectedUrl]);
-
-  useEffect(() => {
-    if (typeof window === "undefined") return;
-    let debounceTimer: number | null = null;
-
-    const handleScroll = () => {
-      lastScrollYRef.current = Math.max(0, window.scrollY || 0);
-      if (debounceTimer !== null) {
-        window.clearTimeout(debounceTimer);
-      }
-      debounceTimer = window.setTimeout(() => {
-        debounceTimer = null;
-        if (
-          lastScrollYRef.current > 0 ||
-          snapshotStateRef.current.items.length > initialCountRef.current
-        ) {
-          persistCurrentSnapshot();
-        }
-      }, 200);
-    };
-
-    const handleBeforeLeave = () => {
-      persistCurrentSnapshot();
-    };
-
-    const handlePageHide = () => {
-      if (
-        lastScrollYRef.current > 0 ||
-        snapshotStateRef.current.items.length > initialCountRef.current
-      ) {
-        persistCurrentSnapshot();
-      }
-    };
-
-    window.addEventListener("scroll", handleScroll, { passive: true });
-    window.addEventListener(FEED_BEFORE_LEAVE_EVENT, handleBeforeLeave);
-    window.addEventListener("pagehide", handlePageHide);
-    return () => {
-      window.removeEventListener("scroll", handleScroll);
-      window.removeEventListener(FEED_BEFORE_LEAVE_EVENT, handleBeforeLeave);
-      window.removeEventListener("pagehide", handlePageHide);
-      if (debounceTimer !== null) {
-        window.clearTimeout(debounceTimer);
-      }
-    };
-  }, [persistCurrentSnapshot]);
-
   useEffect(() => {
     const onHeaderNavigate = (event: Event) => {
       const detail = (event as CustomEvent<{ q?: string }>).detail;
@@ -724,6 +641,8 @@ export default function SearchClient({
         typeof window !== "undefined" ? window.location.origin : undefined,
     });
     if (directJump) {
+      notifyBeforeFeedLeave();
+      markInAppNavigation();
       router.push(`/gallery/${directJump.galleryId}`);
       return;
     }
@@ -864,7 +783,17 @@ export default function SearchClient({
         role="search"
         className="mb-4 flex flex-col gap-2.5 sm:flex-row sm:items-center"
       >
-        <div className="relative flex flex-1 items-center">
+        <SearchHistoryDropdown
+          open={searchFocused && !query.trim() && history.length > 0}
+          onOpenChange={(nextOpen) => {
+            if (!nextOpen) setSearchFocused(false);
+          }}
+          anchorClassName="relative flex flex-1 items-center"
+          items={history}
+          onSelect={handleSelectHistory}
+          onRemove={removeTerm}
+          onClearAll={clearAll}
+        >
           <Search
             className="pointer-events-none absolute left-3.5 h-4 w-4 text-subtle"
             strokeWidth={1.75}
@@ -902,15 +831,7 @@ export default function SearchClient({
           >
             <Search className="h-3.5 w-3.5" strokeWidth={1.75} aria-hidden="true" />
           </button>
-          {searchFocused && !query.trim() && history.length > 0 && (
-            <SearchHistoryDropdown
-              items={history}
-              onSelect={handleSelectHistory}
-              onRemove={removeTerm}
-              onClearAll={clearAll}
-            />
-          )}
-        </div>
+        </SearchHistoryDropdown>
 
         <SelectDropdown
           value={category}

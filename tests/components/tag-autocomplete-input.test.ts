@@ -131,6 +131,94 @@ vi.mock("react", async (importOriginal) => {
   };
 });
 
+vi.mock("@radix-ui/react-popover", () => ({
+  Root: ({
+    open,
+    modal,
+    onOpenChange,
+    children,
+  }: {
+    open?: boolean;
+    modal?: boolean;
+    onOpenChange?: (open: boolean) => void;
+    children?: ReactNode;
+  }) =>
+    createElement(
+      "div",
+      {
+        "data-popover-root": "true",
+        "data-open": String(Boolean(open)),
+        "data-modal": String(modal),
+        onOpenChange,
+      },
+      children
+    ),
+  Anchor: ({
+    children,
+    className,
+  }: {
+    children?: ReactNode;
+    className?: string;
+    ref?: unknown;
+  }) =>
+    createElement(
+      "div",
+      { "data-popover-anchor": "true", className },
+      children
+    ),
+  Portal: ({ children }: { children?: ReactNode }) =>
+    createElement("div", { "data-popover-portal": "true" }, children),
+  Content: ({
+    children,
+    className,
+    align,
+    side,
+    sideOffset,
+    collisionPadding,
+    onOpenAutoFocus,
+    onCloseAutoFocus,
+    onPointerDownOutside,
+    onFocusOutside,
+    ...rest
+  }: {
+    children?: ReactNode;
+    className?: string;
+    align?: string;
+    side?: string;
+    sideOffset?: number;
+    collisionPadding?: number;
+    onOpenAutoFocus?: (e: { preventDefault: () => void }) => void;
+    onCloseAutoFocus?: (e: { preventDefault: () => void }) => void;
+    onPointerDownOutside?: (e: {
+      target: unknown;
+      preventDefault: () => void;
+    }) => void;
+    onFocusOutside?: (e: {
+      target: unknown;
+      preventDefault: () => void;
+    }) => void;
+    [key: string]: unknown;
+  }) =>
+    createElement(
+      "div",
+      {
+        "data-popover-content": "true",
+        "data-align": align,
+        "data-side": side,
+        "data-side-offset": sideOffset,
+        "data-collision-padding": collisionPadding,
+        className,
+        onOpenAutoFocus,
+        onCloseAutoFocus,
+        onPointerDownOutside,
+        onFocusOutside,
+        ...rest,
+      },
+      children
+    ),
+}));
+
+import * as Popover from "@radix-ui/react-popover";
 import TagAutocompleteInput from "@/components/TagAutocompleteInput";
 
 function resetHarness() {
@@ -183,21 +271,27 @@ function renderInHarness(
 function findElements(
   node: ReactNode,
   predicate: (el: ReactElement<Record<string, unknown>>) => boolean,
-  acc: Array<ReactElement<Record<string, unknown>>> = []
+  acc: Array<ReactElement<Record<string, unknown>>> = [],
+  popoverOpen = true
 ): Array<ReactElement<Record<string, unknown>>> {
   if (!node) return acc;
   if (Array.isArray(node)) {
     for (const child of node) {
-      findElements(child, predicate, acc);
+      findElements(child, predicate, acc, popoverOpen);
     }
     return acc;
   }
   if (!isValidElement(node)) return acc;
   const el = node as ReactElement<Record<string, unknown>>;
+  if (el.type === Popover.Portal && !popoverOpen) {
+    return acc;
+  }
+  const nextPopoverOpen =
+    el.type === Popover.Root ? Boolean(el.props.open) : popoverOpen;
   if (predicate(el)) {
     acc.push(el);
   }
-  findElements(el.props.children as ReactNode, predicate, acc);
+  findElements(el.props.children as ReactNode, predicate, acc, nextPopoverOpen);
   return acc;
 }
 
@@ -262,7 +356,7 @@ describe("TagAutocompleteInput", () => {
     expect(html).not.toContain("shadow-lg");
   });
 
-  it("debounces /api/tags by 250ms, auto-highlights first unselected option with tabular-nums count, and handles Arrow/Enter/Escape/Backspace/IME", async () => {
+  it("debounces /api/tags by 300ms (ADR-0002), renders inside non-modal Radix Popover, auto-highlights first unselected option with tabular-nums count, and handles Arrow/Enter/Escape/Backspace/IME", async () => {
     const fetchMock = vi.fn().mockResolvedValue({
       ok: true,
       json: async () => ({ items: SAMPLE_TAGS }),
@@ -283,14 +377,14 @@ describe("TagAutocompleteInput", () => {
     let tree = renderInHarness(baseProps);
     const input = getComboboxInput(tree);
 
-    // Typing triggers 250ms debounced fetch
+    // Typing triggers 300ms debounced fetch
     (input.props.onChange as (e: { target: { value: string } }) => void)({
       target: { value: "丝" },
     });
     tree = renderInHarness(baseProps);
     expect(fetchMock).not.toHaveBeenCalled();
 
-    vi.advanceTimersByTime(249);
+    vi.advanceTimersByTime(299);
     expect(fetchMock).not.toHaveBeenCalled();
 
     await vi.advanceTimersByTimeAsync(1);
@@ -302,6 +396,33 @@ describe("TagAutocompleteInput", () => {
     );
 
     tree = renderInHarness(baseProps);
+    const popoverRoot = findElements(tree, (el) => el.type === Popover.Root)[0];
+    expect(popoverRoot?.props.modal).toBe(false);
+    expect(popoverRoot?.props.open).toBe(true);
+
+    const popoverContent = findElements(
+      tree,
+      (el) => el.type === Popover.Content
+    )[0];
+    expect(popoverContent).toBeDefined();
+    expect(popoverContent?.props.collisionPadding).toBe(12);
+    expect(String(popoverContent?.props.className)).toContain(
+      "veil-dropdown-content"
+    );
+    expect(String(popoverContent?.props.className)).toContain("bg-surface");
+    expect(String(popoverContent?.props.className)).toContain("border-border");
+    expect(String(popoverContent?.props.className)).not.toContain(
+      "backdrop-blur"
+    );
+    expect(String(popoverContent?.props.className)).not.toContain("shadow-");
+    const preventFocus = vi.fn();
+    (
+      popoverContent!.props.onOpenAutoFocus as (e: {
+        preventDefault: () => void;
+      }) => void
+    )({ preventDefault: preventFocus });
+    expect(preventFocus).toHaveBeenCalledTimes(1);
+
     const options = getOptionElements(tree);
     // "黑丝" is already selected so it is excluded; "白丝" (index 0) and "丝袜" (index 1) remain
     expect(options).toHaveLength(2);
@@ -384,7 +505,7 @@ describe("TagAutocompleteInput", () => {
       target: { value: "黑" },
     });
     tree = renderInHarness(props);
-    vi.advanceTimersByTime(250);
+    vi.advanceTimersByTime(300);
     expect(fetchMock).toHaveBeenCalledTimes(1);
     expect(signals[0]?.aborted).toBe(false);
 
@@ -393,7 +514,7 @@ describe("TagAutocompleteInput", () => {
       target: { value: "白" },
     });
     tree = renderInHarness(props);
-    vi.advanceTimersByTime(250);
+    vi.advanceTimersByTime(300);
     expect(fetchMock).toHaveBeenCalledTimes(2);
     expect(signals[0]?.aborted).toBe(true);
     expect(signals[1]?.aborted).toBe(false);
@@ -428,5 +549,93 @@ describe("TagAutocompleteInput", () => {
     tree = renderInHarness(props);
     expect(getComboboxInput(tree).props["aria-expanded"]).toBe(false);
     expect(getOptionElements(tree)).toHaveLength(0);
+  });
+
+  it("cancels pending debounce, aborts in-flight fetch, and never reopens a blurred combobox on late /api/tags response", async () => {
+    const signals: AbortSignal[] = [];
+    const resolvers: Array<(value: unknown) => void> = [];
+    const fetchMock = vi.fn((_url: string, init?: { signal?: AbortSignal }) => {
+      if (init?.signal) signals.push(init.signal);
+      return new Promise((resolve) => {
+        resolvers.push(resolve);
+      });
+    });
+    globalThis.fetch = fetchMock as unknown as typeof fetch;
+
+    const props = {
+      selectedTags: [] as string[],
+      onSelectTag: vi.fn(),
+    };
+
+    // Case 1: User types then blurs BEFORE 300ms debounce fires -> fetch must never fire
+    let tree = renderInHarness(props);
+    (getComboboxInput(tree).props.onFocus as () => void)();
+    (
+      getComboboxInput(tree).props.onChange as (e: {
+        target: { value: string };
+      }) => void
+    )({ target: { value: "黑丝" } });
+    tree = renderInHarness(props);
+    vi.advanceTimersByTime(150);
+    (getComboboxInput(tree).props.onBlur as () => void)();
+    tree = renderInHarness(props);
+
+    await vi.advanceTimersByTimeAsync(500);
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(getComboboxInput(tree).props["aria-expanded"]).toBe(false);
+
+    // Case 2: User refocuses, types a new query, waits 300ms so fetch is in-flight, then blurs BEFORE response arrives
+    (getComboboxInput(tree).props.onFocus as () => void)();
+    (
+      getComboboxInput(tree).props.onChange as (e: {
+        target: { value: string };
+      }) => void
+    )({ target: { value: "白丝" } });
+    tree = renderInHarness(props);
+    vi.advanceTimersByTime(300);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(signals[0]?.aborted).toBe(false);
+
+    // Blur while request is still in-flight -> aborts controller and bumps seq
+    (getComboboxInput(tree).props.onBlur as () => void)();
+    tree = renderInHarness(props);
+    expect(signals[0]?.aborted).toBe(true);
+
+    // Even if the in-flight promise resolves late, menu MUST remain closed
+    resolvers[0]!({
+      ok: true,
+      json: async () => ({ items: SAMPLE_TAGS }),
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    tree = renderInHarness(props);
+    expect(getComboboxInput(tree).props["aria-expanded"]).toBe(false);
+    expect(getOptionElements(tree)).toHaveLength(0);
+
+    // Case 3: Outside pointerdown cancels/closes cleanly
+    (getComboboxInput(tree).props.onFocus as () => void)();
+    (
+      getComboboxInput(tree).props.onChange as (e: {
+        target: { value: string };
+      }) => void
+    )({ target: { value: "丝袜" } });
+    tree = renderInHarness(props);
+    vi.advanceTimersByTime(300);
+    resolvers[1]!({
+      ok: true,
+      json: async () => ({ items: SAMPLE_TAGS }),
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    tree = renderInHarness(props);
+    expect(getComboboxInput(tree).props["aria-expanded"]).toBe(true);
+
+    const content = findElements(tree, (el) => el.type === Popover.Content)[0];
+    (
+      content!.props.onPointerDownOutside as (e: {
+        target: unknown;
+        preventDefault: () => void;
+      }) => void
+    )({ target: {}, preventDefault: vi.fn() });
+    tree = renderInHarness(props);
+    expect(getComboboxInput(tree).props["aria-expanded"]).toBe(false);
   });
 });

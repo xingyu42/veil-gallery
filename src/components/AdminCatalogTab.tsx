@@ -27,7 +27,6 @@ import type {
   AdminPopularWindow,
 } from "@/lib/account-types";
 import {
-  formatBatchSummary,
   requestAdminJson,
   runAdminBatch,
 } from "@/lib/admin-client";
@@ -35,7 +34,9 @@ import {
   preventShiftTextSelection,
   useShiftRangeSelection,
 } from "@/lib/use-shift-range-selection";
-import AdminBatchActionBar from "./AdminBatchActionBar";
+import AdminBatchActionBar, {
+  emitAdminBatchToast,
+} from "./AdminBatchActionBar";
 import AdminStatusPill from "./AdminStatusPill";
 import AdminStickyTableWrap from "./AdminStickyTableWrap";
 import ModalDialog, { ModalDialogClose } from "./ModalDialog";
@@ -1343,20 +1344,6 @@ export default function AdminCatalogTab({
     [selectedGalleries]
   );
 
-  const emitBatchToast = useCallback(
-    (actionLabel: string, counts: { succeeded: number; failed: number; skipped?: number }) => {
-      const summary = formatBatchSummary(actionLabel, counts);
-      if (summary.tone === "success") {
-        toast.success(summary.message);
-      } else if (summary.tone === "warning") {
-        toast.warning(summary.message);
-      } else {
-        toast.error(summary.message);
-      }
-    },
-    []
-  );
-
   const handleConfirmBatchHide = useCallback(async () => {
     if (batchBusy || visibleSelectedGalleries.length === 0) return;
     setBatchBusy(true);
@@ -1393,7 +1380,7 @@ export default function AdminCatalogTab({
       setBatchHideOpen(false);
       setBatchHideReason("");
       catalogSelection.clear();
-      emitBatchToast("屏蔽图集", {
+      emitAdminBatchToast("屏蔽图集", {
         succeeded: result.succeeded,
         failed: result.failed,
         skipped: skippedCount,
@@ -1410,7 +1397,6 @@ export default function AdminCatalogTab({
     batchBusy,
     batchHideReason,
     catalogSelection,
-    emitBatchToast,
     filter,
     hiddenSelectedGalleries.length,
     loadGalleries,
@@ -1446,7 +1432,7 @@ export default function AdminCatalogTab({
       );
 
       catalogSelection.clear();
-      emitBatchToast("恢复展示", {
+      emitAdminBatchToast("恢复展示", {
         succeeded: result.succeeded,
         failed: result.failed,
         skipped: skippedCount,
@@ -1462,7 +1448,6 @@ export default function AdminCatalogTab({
   }, [
     batchBusy,
     catalogSelection,
-    emitBatchToast,
     filter,
     hiddenSelectedGalleries,
     loadGalleries,
@@ -1529,7 +1514,7 @@ export default function AdminCatalogTab({
       );
 
       catalogSelection.clear();
-      emitBatchToast("刷新元数据", {
+      emitAdminBatchToast("刷新元数据", {
         succeeded: result.succeeded,
         failed: result.failed,
       });
@@ -1537,7 +1522,7 @@ export default function AdminCatalogTab({
       setBatchBusy(false);
       setBatchProgressText(null);
     }
-  }, [batchBusy, catalogSelection, emitBatchToast, selectedGalleries]);
+  }, [batchBusy, catalogSelection, selectedGalleries]);
 
   const { showCatalog, showPopular } = getCatalogViewPanels(viewMode);
 

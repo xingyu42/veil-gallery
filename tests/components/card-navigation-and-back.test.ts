@@ -159,7 +159,10 @@ vi.mock("next/link", () => ({
 import GalleryCard from "@/components/GalleryCard";
 import GalleryBackButton from "@/components/GalleryBackButton";
 import {
+  IN_APP_NAV_MAX_DEPTH,
+  IN_APP_NAV_STORAGE_KEY,
   canNavigateBackInSite,
+  consumeInAppBackNavigation,
   markInAppNavigation,
   resetInAppNavigationForTests,
   shouldOpenCardInNewTab,
@@ -575,5 +578,93 @@ describe("GalleryBackButton in-site history priority with home fallback", () => 
     });
     expect(prevent4).toHaveBeenCalledTimes(1);
     expect(envSameOriginRef.backSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it("preserves a bounded multi-hop in-app navigation stack so related-gallery chains navigate back all the way to the origin search/feed", () => {
+    const env = installFakeEnv({
+      desktopNewTab: false,
+      historyLength: 4,
+      referrer: "",
+      pathname: "/search",
+      search: "?q=Yang%20Chenchen",
+    });
+
+    const clickBack = () => {
+      const btn = GalleryBackButton({}) as ReactElement<{
+        onClick: (e: {
+          button: number;
+          metaKey: boolean;
+          ctrlKey: boolean;
+          shiftKey: boolean;
+          altKey: boolean;
+          preventDefault: () => void;
+        }) => void;
+      }>;
+      const preventDefault = vi.fn();
+      btn.props.onClick({
+        button: 0,
+        metaKey: false,
+        ctrlKey: false,
+        shiftKey: false,
+        altKey: false,
+        preventDefault,
+      });
+      return preventDefault;
+    };
+
+    // Hop 1: /search?q=Yang%20Chenchen -> /gallery/1
+    markInAppNavigation();
+    (globalThis as unknown as { window: { location: { pathname: string; search: string } } }).window.location.pathname = "/gallery/1";
+    (globalThis as unknown as { window: { location: { pathname: string; search: string } } }).window.location.search = "";
+
+    // Hop 2: /gallery/1 -> related /gallery/2
+    markInAppNavigation();
+    (globalThis as unknown as { window: { location: { pathname: string; search: string } } }).window.location.pathname = "/gallery/2";
+
+    // Back 1: from /gallery/2 -> /gallery/1
+    expect(canNavigateBackInSite()).toBe(true);
+    const preventFirstBack = clickBack();
+    expect(preventFirstBack).toHaveBeenCalledTimes(1);
+    expect(env.backSpy).toHaveBeenCalledTimes(1);
+    expect(consumePopRestoreEligibility("/gallery/1")).toBe("restore");
+
+    // Land back on /gallery/1 -> stack still remembers /search?q=Yang+Chenchen
+    (globalThis as unknown as { window: { location: { pathname: string; search: string } } }).window.location.pathname = "/gallery/1";
+    expect(canNavigateBackInSite()).toBe(true);
+
+    // Back 2: from /gallery/1 -> /search?q=Yang%20Chenchen
+    const preventSecondBack = clickBack();
+    expect(preventSecondBack).toHaveBeenCalledTimes(1);
+    expect(env.backSpy).toHaveBeenCalledTimes(2);
+    expect(consumePopRestoreEligibility("/search?q=Yang+Chenchen")).toBe("restore");
+
+    // After returning to /search, stack is empty so no further in-site back
+    (globalThis as unknown as { window: { location: { pathname: string; search: string } } }).window.location.pathname = "/search";
+    (globalThis as unknown as { window: { location: { pathname: string; search: string } } }).window.location.search = "?q=Yang%20Chenchen";
+    expect(canNavigateBackInSite()).toBe(false);
+
+    // Native browser back from /gallery/2 to /gallery/1 still allows GalleryBackButton on /gallery/1 to return to /search
+    markInAppNavigation("/search?q=Yang%20Chenchen");
+    markInAppNavigation("/gallery/1");
+    (globalThis as unknown as { window: { location: { pathname: string; search: string } } }).window.location.pathname = "/gallery/1";
+    (globalThis as unknown as { window: { location: { pathname: string; search: string } } }).window.location.search = "";
+    expect(canNavigateBackInSite()).toBe(true);
+    expect(consumeInAppBackNavigation()).toBe("/search?q=Yang+Chenchen");
+
+    // Stack depth is bounded to IN_APP_NAV_MAX_DEPTH
+    resetInAppNavigationForTests();
+    for (let i = 1; i <= IN_APP_NAV_MAX_DEPTH + 5; i += 1) {
+      markInAppNavigation(`/gallery/${i}`);
+    }
+    const rawStored = (
+      globalThis as unknown as { window: { sessionStorage: { getItem: (k: string) => string | null } } }
+    ).window.sessionStorage.getItem(IN_APP_NAV_STORAGE_KEY);
+    expect(rawStored).not.toBeNull();
+    const parsedStack = JSON.parse(rawStored!) as Array<{ from: string }>;
+    expect(parsedStack).toHaveLength(IN_APP_NAV_MAX_DEPTH);
+    expect(parsedStack[0]?.from).toBe("/gallery/6");
+    expect(parsedStack[parsedStack.length - 1]?.from).toBe(
+      `/gallery/${IN_APP_NAV_MAX_DEPTH + 5}`
+    );
   });
 });

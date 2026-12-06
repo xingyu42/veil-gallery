@@ -1,3 +1,5 @@
+import { isEditableElement } from "./dom-helpers";
+
 export const ADMIN_SIDEBAR_COLLAPSED_KEY = "veil:admin-sidebar-collapsed";
 
 /**
@@ -35,22 +37,6 @@ interface SidebarShortcutEventLike {
   shiftKey?: boolean;
   defaultPrevented?: boolean;
   target?: EventTarget | null;
-}
-
-function isEditableElement(target: EventTarget | null | undefined): boolean {
-  if (!target || typeof target !== "object") return false;
-  const el = target as {
-    tagName?: unknown;
-    isContentEditable?: unknown;
-  };
-  if (el.isContentEditable === true) return true;
-  if (typeof el.tagName === "string") {
-    const tag = el.tagName.toUpperCase();
-    if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") {
-      return true;
-    }
-  }
-  return false;
 }
 
 /**

@@ -4,7 +4,10 @@ import Link from "next/link";
 import type { MouseEvent } from "react";
 import { ChevronLeft } from "lucide-react";
 import { markPopNavigationExpected } from "@/lib/feed-scroll-cache";
-import { canNavigateBackInSite } from "@/lib/in-app-navigation";
+import {
+  canNavigateBackInSite,
+  consumeInAppBackNavigation,
+} from "@/lib/in-app-navigation";
 
 interface Props {
   fallbackHref?: string;
@@ -27,7 +30,8 @@ export default function GalleryBackButton({ fallbackHref = "/" }: Props) {
       typeof window.history?.back === "function"
     ) {
       event.preventDefault();
-      markPopNavigationExpected();
+      const targetFrom = consumeInAppBackNavigation();
+      markPopNavigationExpected(targetFrom);
       window.history.back();
     }
   };

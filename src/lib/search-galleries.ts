@@ -1,5 +1,6 @@
 import { parsePositiveIntId } from "./account-types";
 import type { DbClient, DbRow } from "./db";
+import { filterHiddenGalleryItems } from "./gallery-hidden";
 import { withSearchCache } from "./search-cache";
 import {
   MAX_MATCHED_CATEGORIES,
@@ -138,6 +139,40 @@ export async function findExactDisplayableGalleryById(
   );
   const row = rows[0];
   return row ? mapRowToGalleryListItem(row) : null;
+}
+
+export async function loadCachedExactGalleryByQuery(
+  db: DbClient,
+  rawQuery: string
+): Promise<GalleryListItem | null> {
+  const exactGalleryId = parsePositiveIntId(rawQuery.trim());
+  if (exactGalleryId === null) return null;
+  return withSearchCache(["exact-gallery", String(exactGalleryId)], 300, () =>
+    findExactDisplayableGalleryById(db, exactGalleryId)
+  );
+}
+
+export async function resolveExactGalleryWithVisibility(
+  items: readonly GalleryListItem[],
+  exactGallery: GalleryListItem | null
+): Promise<{
+  items: GalleryListItem[];
+  exactGallery: GalleryListItem | undefined;
+}> {
+  const visibilityTargets = exactGallery ? [...items, exactGallery] : [...items];
+  const cacheFiltered = await filterHiddenGalleryItems(visibilityTargets, {
+    db: null,
+  });
+  const visibleIdSet = new Set(cacheFiltered.items.map((item) => item.id));
+  const visibleItems = items.filter((item) => visibleIdSet.has(item.id));
+  const visibleExactGallery =
+    exactGallery && visibleIdSet.has(exactGallery.id)
+      ? exactGallery
+      : undefined;
+  return {
+    items: visibleItems,
+    exactGallery: visibleExactGallery,
+  };
 }
 
 /**

@@ -1144,6 +1144,25 @@ describe("AppLightbox component behavior", () => {
       expect(zoomed.hudHtml).toContain("200%");
       expect(zoomed.hudHtml).not.toContain("shadow-");
 
+      // Transient zoom pill and meta aside/sheet must use opaque bg-surface without backdrop-blur
+      const zoomPillTag = zoomed.hudHtml.match(
+        /<div[^>]*data-lightbox-zoom-pill="true"[^>]*>/
+      )?.[0];
+      expect(zoomPillTag).toBeDefined();
+      expect(zoomPillTag).toContain("bg-surface");
+      expect(zoomPillTag).toContain("border-border");
+      expect(zoomPillTag).not.toContain("bg-surface/");
+      expect(zoomPillTag).not.toContain("backdrop-blur");
+
+      const asideTag = zoomed.hudHtml.match(
+        /<aside[^>]*aria-label="图片信息"[^>]*>/
+      )?.[0];
+      expect(asideTag).toBeDefined();
+      expect(asideTag).toContain("bg-surface");
+      expect(asideTag).toContain("border-border");
+      expect(asideTag).not.toContain("bg-surface/");
+      expect(asideTag).not.toContain("backdrop-blur");
+
       vi.advanceTimersByTime(1999);
       const stillVisible = renderLightbox(baseProps);
       expect(stillVisible.hudHtml).toMatch(

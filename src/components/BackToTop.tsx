@@ -2,6 +2,7 @@
 
 import { ArrowUp } from "lucide-react";
 import { useEffect, useState } from "react";
+import { scrollPageToTop } from "@/lib/dom-helpers";
 
 const SHOW_AFTER_PX = 320;
 
@@ -31,20 +32,10 @@ export default function BackToTop() {
     };
   }, []);
 
-  const scrollToTop = () => {
-    const prefersReduced = window.matchMedia(
-      "(prefers-reduced-motion: reduce)"
-    ).matches;
-    window.scrollTo({
-      top: 0,
-      behavior: prefersReduced ? "auto" : "smooth",
-    });
-  };
-
   return (
     <button
       type="button"
-      onClick={scrollToTop}
+      onClick={scrollPageToTop}
       title="返回顶部"
       aria-label="返回顶部"
       aria-hidden={!visible}

@@ -4,7 +4,9 @@ import {
   FEED_SCROLL_CACHE_STORAGE_KEY,
   FEED_SCROLL_CACHE_TTL_MS,
   buildDiscoverFeedCacheKey,
+  buildPopularFeedCacheKey,
   buildSearchFeedCacheKey,
+  canonicalizeRelativeUrl,
   clearFeedScrollCache,
   consumePopRestoreEligibility,
   deleteFeedScrollSnapshot,
@@ -152,6 +154,43 @@ describe("feed-scroll-cache", () => {
     expect(k1).toBe(k2);
     expect(k1).not.toBe(k3);
     expect(k1).not.toBe(k4);
+
+    expect(buildPopularFeedCacheKey({ window: "day" })).toBe("popular:day:");
+    expect(
+      buildPopularFeedCacheKey({ window: "day", period: "2026-12-05" })
+    ).toBe("popular:day:2026-12-05");
+    expect(buildPopularFeedCacheKey({ window: "week" })).toBe("popular:week:");
+  });
+
+  it("canonicalizes %20 vs + query encoding and parameter ordering so multi-word POP restore matches reliably", () => {
+    expect(canonicalizeRelativeUrl("/search?q=Yang%20Chenchen")).toBe(
+      canonicalizeRelativeUrl("/search?q=Yang+Chenchen")
+    );
+    expect(
+      canonicalizeRelativeUrl("/search?sort=latest&q=Yang%20Chenchen&tag=Cosplay")
+    ).toBe(
+      canonicalizeRelativeUrl("/search?q=Yang+Chenchen&tag=Cosplay&sort=latest")
+    );
+    expect(canonicalizeRelativeUrl("/?category=XingYan%20Studio")).toBe(
+      canonicalizeRelativeUrl("/?category=XingYan+Studio")
+    );
+
+    const env = installFakeWindow({
+      pathname: "/search",
+      search: "?q=Yang%20Chenchen",
+      navType: "navigate",
+    });
+    installFeedNavigationTracker();
+
+    // Popstate has %20 while SearchClient expected URL uses URLSearchParams (+)
+    env.firePopState("/search", "?q=Yang%20Chenchen");
+    expect(consumePopRestoreEligibility("/search?q=Yang+Chenchen")).toBe("restore");
+
+    // Reverse: markPopNavigationExpected with + and consume with %20
+    markPopNavigationExpected("/search?q=Yang+Chenchen&sort=images");
+    expect(
+      consumePopRestoreEligibility("/search?sort=images&q=Yang%20Chenchen")
+    ).toBe("restore");
   });
 
   it("is strictly SSR-safe when window is undefined and no storage is injected", () => {

@@ -1,4 +1,7 @@
 import { parsePositiveIntId } from "./account-types";
+import { isEditableElement } from "./dom-helpers";
+
+export { isEditableElement };
 
 export interface DirectGalleryJump {
   galleryId: number;
@@ -27,15 +30,6 @@ export interface SearchShortcutContext {
 
 const ID_PREFIX_RE = /^id\s*[:：]\s*(\S+)$/i;
 const GALLERY_PATH_RE = /^\/gallery\/([1-9]\d*)\/?$/;
-const EDITABLE_TAGS = new Set(["INPUT", "TEXTAREA", "SELECT"]);
-const EDITABLE_ROLES = new Set(["textbox", "combobox", "searchbox"]);
-
-/**
- * Parse a strict positive 32-bit integer gallery ID from a pure numeric query string.
- */
-export function parsePurePositiveGalleryId(raw: string): number | null {
-  return parsePositiveIntId(raw);
-}
 
 function parseGalleryPath(pathname: string): number | null {
   const match = GALLERY_PATH_RE.exec(pathname);
@@ -93,41 +87,6 @@ export function parseDirectGalleryJump(
   }
 
   return null;
-}
-
-interface ElementLike {
-  tagName?: unknown;
-  isContentEditable?: unknown;
-  getAttribute?: (name: string) => string | null;
-  closest?: (selector: string) => unknown;
-}
-
-export function isEditableElement(node: unknown): boolean {
-  if (!node || typeof node !== "object") return false;
-  const el = node as ElementLike;
-  if (typeof el.tagName === "string" && EDITABLE_TAGS.has(el.tagName.toUpperCase())) {
-    return true;
-  }
-  if (el.isContentEditable === true) {
-    return true;
-  }
-  if (typeof el.getAttribute === "function") {
-    const contentEditable = el.getAttribute("contenteditable");
-    if (contentEditable === "" || contentEditable === "true") {
-      return true;
-    }
-    const role = el.getAttribute("role")?.toLowerCase();
-    if (role && EDITABLE_ROLES.has(role)) {
-      return true;
-    }
-  }
-  if (
-    typeof el.closest === "function" &&
-    el.closest('[contenteditable=""], [contenteditable="true"], [role="textbox"], [role="combobox"], [role="searchbox"]')
-  ) {
-    return true;
-  }
-  return false;
 }
 
 /**

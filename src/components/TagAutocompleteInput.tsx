@@ -1,5 +1,6 @@
 "use client";
 
+import * as Popover from "@radix-ui/react-popover";
 import {
   type KeyboardEvent,
   useCallback,
@@ -12,7 +13,7 @@ import {
 import { Plus } from "lucide-react";
 import type { TagItem } from "@/lib/types";
 
-const DEBOUNCE_MS = 250;
+const DEBOUNCE_MS = 300;
 const MAX_SUGGESTIONS = 10;
 
 interface TagAutocompleteInputProps {
@@ -45,6 +46,7 @@ export default function TagAutocompleteInput({
   const abortRef = useRef<AbortController | null>(null);
   const debounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const requestSeqRef = useRef(0);
+  const focusedRef = useRef(false);
   const composingRef = useRef(false);
 
   const selectedKeySet = useMemo(
@@ -72,11 +74,6 @@ export default function TagAutocompleteInput({
     return filtered;
   }, [rawOptions, selectedKeySet]);
 
-  const closeMenu = useCallback(() => {
-    setOpen(false);
-    setActiveIndex(-1);
-  }, []);
-
   const cancelPendingFetch = useCallback(() => {
     if (debounceRef.current) {
       clearTimeout(debounceRef.current);
@@ -86,12 +83,20 @@ export default function TagAutocompleteInput({
     abortRef.current = null;
   }, []);
 
+  const closeMenu = useCallback(() => {
+    requestSeqRef.current += 1;
+    cancelPendingFetch();
+    setLoading(false);
+    setOpen(false);
+    setActiveIndex(-1);
+  }, [cancelPendingFetch]);
+
   useEffect(() => {
     requestSeqRef.current += 1;
     const seq = requestSeqRef.current;
     cancelPendingFetch();
 
-    if (!trimmedInput) {
+    if (!trimmedInput || !focusedRef.current) {
       setSuggestions([]);
       setLoading(false);
       return;
@@ -99,6 +104,8 @@ export default function TagAutocompleteInput({
 
     setLoading(true);
     debounceRef.current = setTimeout(() => {
+      debounceRef.current = null;
+      if (seq !== requestSeqRef.current || !focusedRef.current) return;
       const controller = new AbortController();
       abortRef.current = controller;
 
@@ -109,7 +116,7 @@ export default function TagAutocompleteInput({
           return (await res.json()) as { items?: TagItem[] };
         })
         .then((payload) => {
-          if (seq !== requestSeqRef.current) return;
+          if (seq !== requestSeqRef.current || !focusedRef.current) return;
           const items = Array.isArray(payload?.items) ? payload.items : [];
           setSuggestions(items);
           setOpen(true);
@@ -144,21 +151,8 @@ export default function TagAutocompleteInput({
   }, [open, visibleOptions.length]);
 
   useEffect(() => {
-    if (!open || typeof document === "undefined") return;
-    const onPointerDown = (event: PointerEvent) => {
-      const container = containerRef.current;
-      if (container && !container.contains(event.target as Node)) {
-        closeMenu();
-      }
-    };
-    document.addEventListener("pointerdown", onPointerDown);
     return () => {
-      document.removeEventListener("pointerdown", onPointerDown);
-    };
-  }, [closeMenu, open]);
-
-  useEffect(() => {
-    return () => {
+      focusedRef.current = false;
       requestSeqRef.current += 1;
       cancelPendingFetch();
     };
@@ -168,15 +162,12 @@ export default function TagAutocompleteInput({
     (rawTag: string) => {
       const clean = rawTag.trim();
       if (!clean) return;
-      requestSeqRef.current += 1;
-      cancelPendingFetch();
       onSelectTag(clean);
       setInputValue("");
       setSuggestions([]);
-      setLoading(false);
       closeMenu();
     },
-    [cancelPendingFetch, closeMenu, onSelectTag]
+    [closeMenu, onSelectTag]
   );
 
   const handleKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
@@ -191,6 +182,7 @@ export default function TagAutocompleteInput({
     if (event.key === "ArrowDown") {
       if (visibleOptions.length > 0) {
         event.preventDefault();
+        focusedRef.current = true;
         if (!open) {
           setOpen(true);
           setActiveIndex(0);
@@ -204,6 +196,7 @@ export default function TagAutocompleteInput({
     if (event.key === "ArrowUp") {
       if (visibleOptions.length > 0) {
         event.preventDefault();
+        focusedRef.current = true;
         if (!open) {
           setOpen(true);
           setActiveIndex(visibleOptions.length - 1);
@@ -217,7 +210,7 @@ export default function TagAutocompleteInput({
     }
 
     if (event.key === "Escape") {
-      if (open) {
+      if (open || loading) {
         event.preventDefault();
         closeMenu();
       }
@@ -256,86 +249,121 @@ export default function TagAutocompleteInput({
       : undefined;
 
   return (
-    <div ref={containerRef} className="relative flex items-center">
-      <input
-        type="text"
-        role="combobox"
-        aria-autocomplete="list"
-        aria-expanded={isExpanded}
-        aria-controls={listboxId}
-        aria-activedescendant={activeOptionId}
-        aria-label="添加标签筛选"
-        value={inputValue}
-        onChange={(e) => {
-          const next = e.target.value;
-          setInputValue(next);
-          if (!next.trim()) {
-            closeMenu();
-          }
-        }}
-        onCompositionStart={() => {
-          composingRef.current = true;
-        }}
-        onCompositionEnd={() => {
-          composingRef.current = false;
-        }}
-        onKeyDown={handleKeyDown}
-        onBlur={() => {
+    <Popover.Root
+      modal={false}
+      open={isExpanded}
+      onOpenChange={(nextOpen) => {
+        if (!nextOpen) {
           closeMenu();
-        }}
-        placeholder="+ 添加标签"
-        className="h-9 w-40 rounded-full bg-surface pl-3 pr-9 text-xs text-foreground placeholder:text-subtle transition-colors duration-150 ease-[var(--ease-out)] hover:bg-surface-hover focus:bg-surface-hover sm:w-44"
-      />
+        }
+      }}
+    >
+      <Popover.Anchor ref={containerRef} className="relative flex items-center">
+        <input
+          type="text"
+          role="combobox"
+          aria-autocomplete="list"
+          aria-expanded={isExpanded}
+          aria-controls={listboxId}
+          aria-activedescendant={activeOptionId}
+          aria-label="添加标签筛选"
+          value={inputValue}
+          onFocus={() => {
+            focusedRef.current = true;
+          }}
+          onChange={(e) => {
+            const next = e.target.value;
+            if (next.trim()) {
+              focusedRef.current = true;
+            }
+            setInputValue(next);
+            if (!next.trim()) {
+              closeMenu();
+            }
+          }}
+          onCompositionStart={() => {
+            composingRef.current = true;
+          }}
+          onCompositionEnd={() => {
+            composingRef.current = false;
+          }}
+          onKeyDown={handleKeyDown}
+          onBlur={() => {
+            focusedRef.current = false;
+            closeMenu();
+          }}
+          placeholder="+ 添加标签"
+          className="h-9 w-40 rounded-full bg-surface pl-3 pr-9 text-xs text-foreground placeholder:text-subtle transition-colors duration-150 ease-[var(--ease-out)] hover:bg-surface-hover focus:bg-surface-hover sm:w-44"
+        />
 
-      {trimmedInput && (
-        <button
-          type="button"
-          onMouseDown={(e) => e.preventDefault()}
-          onClick={() => commitTag(trimmedInput)}
-          aria-label="确认添加标签"
-          className="absolute right-1 top-1/2 flex h-7 w-7 -translate-y-1/2 items-center justify-center rounded-full text-foreground transition-colors duration-150 hover:bg-surface-hover"
-        >
-          <Plus className="h-3.5 w-3.5" strokeWidth={1.75} aria-hidden="true" />
-        </button>
-      )}
+        {trimmedInput && (
+          <button
+            type="button"
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => commitTag(trimmedInput)}
+            aria-label="确认添加标签"
+            className="absolute right-1 top-1/2 flex h-7 w-7 -translate-y-1/2 items-center justify-center rounded-full text-foreground transition-colors duration-150 hover:bg-surface-hover"
+          >
+            <Plus className="h-3.5 w-3.5" strokeWidth={1.75} aria-hidden="true" />
+          </button>
+        )}
+      </Popover.Anchor>
 
-      {isExpanded && (
-        <ul
-          id={listboxId}
-          role="listbox"
-          aria-label="标签建议"
-          className="absolute left-0 top-full z-40 mt-1.5 w-60 overflow-hidden rounded-xl border border-border bg-surface p-1 text-xs text-foreground"
+      <Popover.Portal>
+        <Popover.Content
+          align="start"
+          side="bottom"
+          sideOffset={6}
+          collisionPadding={12}
+          onOpenAutoFocus={(e) => e.preventDefault()}
+          onCloseAutoFocus={(e) => e.preventDefault()}
+          onPointerDownOutside={(e) => {
+            if (containerRef.current?.contains(e.target as Node)) {
+              e.preventDefault();
+              return;
+            }
+            focusedRef.current = false;
+            closeMenu();
+          }}
+          onFocusOutside={(e) => {
+            if (containerRef.current?.contains(e.target as Node)) {
+              e.preventDefault();
+            }
+          }}
+          className="veil-dropdown-content z-50 w-60 max-w-[calc(100vw-1.5rem)] overflow-hidden rounded-xl border border-border bg-surface p-1 text-xs text-foreground outline-none"
         >
-          {visibleOptions.length > 0 ? (
-            visibleOptions.map((tag, index) => {
-              const highlighted = index === activeIndex;
-              return (
-                <li
-                  key={tag.id}
-                  id={`${listboxId}-opt-${index}`}
-                  role="option"
-                  aria-selected={highlighted}
-                  onMouseDown={(e) => e.preventDefault()}
-                  onMouseEnter={() => setActiveIndex(index)}
-                  onClick={() => commitTag(tag.name)}
-                  className={`flex cursor-pointer select-none items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 transition-colors duration-150 ${
-                    highlighted
-                      ? "bg-surface-hover text-foreground"
-                      : "text-muted hover:bg-surface-hover hover:text-foreground"
-                  }`}
-                >
-                  <span className="min-w-0 truncate">#{tag.name}</span>
-                  <span className="shrink-0 font-mono text-[11px] tabular-nums text-subtle">
-                    {tag.gallery_count.toLocaleString()}
-                  </span>
-                </li>
-              );
-            })
-          ) : (
-            <li className="px-2.5 py-2 text-subtle">未找到匹配标签</li>
-          )}
-        </ul>
-      )}
-    </div>
+          <ul id={listboxId} role="listbox" aria-label="标签建议">
+            {visibleOptions.length > 0 ? (
+              visibleOptions.map((tag, index) => {
+                const highlighted = index === activeIndex;
+                return (
+                  <li
+                    key={tag.id}
+                    id={`${listboxId}-opt-${index}`}
+                    role="option"
+                    aria-selected={highlighted}
+                    onMouseDown={(e) => e.preventDefault()}
+                    onMouseEnter={() => setActiveIndex(index)}
+                    onClick={() => commitTag(tag.name)}
+                    className={`flex cursor-pointer select-none items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 transition-colors duration-150 ${
+                      highlighted
+                        ? "bg-surface-hover text-foreground"
+                        : "text-muted hover:bg-surface-hover hover:text-foreground"
+                    }`}
+                  >
+                    <span className="min-w-0 truncate">#{tag.name}</span>
+                    <span className="shrink-0 font-mono text-[11px] tabular-nums text-subtle">
+                      {tag.gallery_count.toLocaleString()}
+                    </span>
+                  </li>
+                );
+              })
+            ) : (
+              <li className="px-2.5 py-2 text-subtle">未找到匹配标签</li>
+            )}
+          </ul>
+        </Popover.Content>
+      </Popover.Portal>
+    </Popover.Root>
   );
 }

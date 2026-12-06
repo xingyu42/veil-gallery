@@ -18,6 +18,8 @@ import {
   User,
 } from "lucide-react";
 import { saveAdminReturnPath } from "@/lib/admin-client";
+import { notifyBeforeFeedLeave } from "@/lib/feed-scroll-cache";
+import { markInAppNavigation } from "@/lib/in-app-navigation";
 import { useSearchHistory } from "@/lib/search-history";
 import {
   parseDirectGalleryJump,
@@ -147,6 +149,8 @@ export default function Header() {
     });
     setSearchFocused(false);
     if (directJump) {
+      notifyBeforeFeedLeave();
+      markInAppNavigation();
       router.push(`/gallery/${directJump.galleryId}`);
       return;
     }
@@ -219,7 +223,20 @@ export default function Header() {
           role="search"
           className="hidden w-full min-w-0 justify-center md:flex"
         >
-          <div className="relative flex w-full max-w-md items-center">
+          <SearchHistoryDropdown
+            open={searchFocused && !query.trim() && history.length > 0}
+            onOpenChange={(nextOpen) => {
+              if (!nextOpen) setSearchFocused(false);
+            }}
+            anchorClassName="relative flex w-full max-w-md items-center"
+            items={history}
+            onSelect={(term) => {
+              setQuery(term);
+              navigateSearch(term);
+            }}
+            onRemove={removeTerm}
+            onClearAll={clearAll}
+          >
             <Search
               className="pointer-events-none absolute left-3 h-3.5 w-3.5 text-subtle"
               strokeWidth={1.75}
@@ -250,18 +267,7 @@ export default function Header() {
                 /
               </kbd>
             )}
-            {searchFocused && !query.trim() && history.length > 0 && (
-              <SearchHistoryDropdown
-                items={history}
-                onSelect={(term) => {
-                  setQuery(term);
-                  navigateSearch(term);
-                }}
-                onRemove={removeTerm}
-                onClearAll={clearAll}
-              />
-            )}
-          </div>
+          </SearchHistoryDropdown>
         </form>
 
         <div className="ml-auto flex shrink-0 items-center justify-end gap-1 sm:gap-2 md:ml-0 md:justify-self-end">

@@ -4,6 +4,7 @@ import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { type MouseEvent, useEffect, useRef, useState } from "react";
 import { Compass, Flame, Search, User } from "lucide-react";
+import { scrollPageToTop } from "@/lib/dom-helpers";
 import { installFeedNavigationTracker } from "@/lib/feed-scroll-cache";
 import { markInAppNavigation } from "@/lib/in-app-navigation";
 import { useAuth } from "./AuthProvider";
@@ -45,19 +46,6 @@ export function computeMobileNavScrollState(
   }
 
   return prev;
-}
-
-function scrollPageToTop() {
-  if (typeof window === "undefined" || typeof window.scrollTo !== "function") {
-    return;
-  }
-  const prefersReduced =
-    typeof window.matchMedia === "function" &&
-    window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-  window.scrollTo({
-    top: 0,
-    behavior: prefersReduced ? "auto" : "smooth",
-  });
 }
 
 const STATIC_TABS = [

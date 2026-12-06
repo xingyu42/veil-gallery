@@ -23,7 +23,6 @@ import {
   type AdminUsersResponse,
 } from "@/lib/account-types";
 import {
-  formatBatchSummary,
   formatUtc8DateTime,
   requestAdminJson,
   runAdminBatch,
@@ -32,7 +31,9 @@ import {
   preventShiftTextSelection,
   useShiftRangeSelection,
 } from "@/lib/use-shift-range-selection";
-import AdminBatchActionBar from "./AdminBatchActionBar";
+import AdminBatchActionBar, {
+  emitAdminBatchToast,
+} from "./AdminBatchActionBar";
 import AdminStatusPill from "./AdminStatusPill";
 import AdminStickyTableWrap from "./AdminStickyTableWrap";
 import { useAuth } from "./AuthProvider";
@@ -1275,23 +1276,6 @@ export default function AdminMembersTab({
     [memberItems, memberSelection.selectedIds, selfId]
   );
 
-  const emitBatchToast = useCallback(
-    (
-      actionLabel: string,
-      counts: { succeeded: number; failed: number; skipped?: number }
-    ) => {
-      const summary = formatBatchSummary(actionLabel, counts);
-      if (summary.tone === "success") {
-        toast.success(summary.message);
-      } else if (summary.tone === "warning") {
-        toast.warning(summary.message);
-      } else {
-        toast.error(summary.message);
-      }
-    },
-    []
-  );
-
   const handleConfirmBatchForceLogout = async () => {
     const targets = logoutPartition.eligible;
     if (batchBusy || targets.length === 0) return;
@@ -1322,7 +1306,7 @@ export default function AdminMembersTab({
 
       setBatchLogoutOpen(false);
       memberSelection.clear();
-      emitBatchToast("强制下线", {
+      emitAdminBatchToast("强制下线", {
         succeeded: result.succeeded,
         failed: result.failed,
         skipped: result.skipped + logoutPartition.skippedSelf,
@@ -1380,7 +1364,7 @@ export default function AdminMembersTab({
 
       setBatchBanOpen(false);
       memberSelection.clear();
-      emitBatchToast("停用成员", {
+      emitAdminBatchToast("停用成员", {
         succeeded: result.succeeded,
         failed: result.failed,
         skipped: result.skipped + skippedBeforeRun,

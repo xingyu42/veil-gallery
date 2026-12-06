@@ -2,7 +2,13 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import MasonryGrid from "./MasonryGrid";
+import {
+  buildPopularFeedCacheKey,
+  useFeedScrollSnapshot,
+} from "@/lib/feed-scroll-cache";
 import type { PopularPage } from "@/lib/gallery-views";
+import { buildPopularHref, type PopularWindow } from "@/lib/popular-periods";
+import type { GalleryListItem } from "@/lib/types";
 import {
   describeUpstreamError,
   UPSTREAM_FORBIDDEN,
@@ -13,6 +19,26 @@ export type PopularPageData = Pick<
   PopularPage,
   "items" | "total" | "next_offset" | "has_next"
 >;
+
+interface PopularFeedSnapshot {
+  items: GalleryListItem[];
+  offset: number;
+  hasMore: boolean;
+}
+
+function buildPopularExpectedUrls(
+  popularWindow: string,
+  period?: string
+): string | string[] {
+  const canonical = buildPopularHref(popularWindow as PopularWindow, period);
+  if (popularWindow === "day") {
+    const explicit = period
+      ? `/popular?window=day&period=${encodeURIComponent(period)}`
+      : "/popular?window=day";
+    return [canonical, explicit];
+  }
+  return canonical;
+}
 
 const FETCH_TIMEOUT_MS = 15_000;
 
@@ -60,7 +86,7 @@ function isNetworkError(error: unknown): boolean {
  */
 export default function InfinitePopular({
   initial,
-  window,
+  window: popularWindow,
   period,
   pageSize = 24,
 }: {
@@ -78,6 +104,42 @@ export default function InfinitePopular({
   const offsetRef = useRef(initial.next_offset);
   const hasMoreRef = useRef(initial.has_next);
   const seenRef = useRef(new Set(initial.items.map((g) => g.id)));
+  const initialCountRef = useRef(initial.items.length);
+
+  const cacheKey = buildPopularFeedCacheKey({
+    window: popularWindow,
+    period,
+  });
+  const expectedUrls = buildPopularExpectedUrls(popularWindow, period);
+
+  useFeedScrollSnapshot<PopularFeedSnapshot>({
+    restoreKey: cacheKey,
+    expectedUrl: expectedUrls,
+    getSnapshotState: () =>
+      items.length > 0
+        ? {
+            items,
+            offset: offsetRef.current,
+            hasMore: hasMoreRef.current,
+          }
+        : null,
+    hasExtraItems: () => items.length > initialCountRef.current,
+    onRestore: (snapshotState) => {
+      if (
+        !Array.isArray(snapshotState?.items) ||
+        snapshotState.items.length === 0
+      ) {
+        return false;
+      }
+      setItems(snapshotState.items);
+      offsetRef.current = snapshotState.offset;
+      hasMoreRef.current = Boolean(snapshotState.hasMore);
+      setHasMore(Boolean(snapshotState.hasMore));
+      seenRef.current = new Set(snapshotState.items.map((g) => g.id));
+      setError(null);
+      return true;
+    },
+  });
 
   const loadMore = useCallback(async () => {
     if (loadingRef.current || !hasMoreRef.current) return;
@@ -86,7 +148,7 @@ export default function InfinitePopular({
     setError(null);
     try {
       const params = new URLSearchParams();
-      params.set("window", window);
+      params.set("window", popularWindow);
       if (period) {
         params.set("period", period);
       }
@@ -136,7 +198,7 @@ export default function InfinitePopular({
       setLoading(false);
       loadingRef.current = false;
     }
-  }, [window, period, pageSize]);
+  }, [popularWindow, period, pageSize]);
 
   useEffect(() => {
     const el = sentinelRef.current;

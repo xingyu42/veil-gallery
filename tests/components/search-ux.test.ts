@@ -78,6 +78,81 @@ vi.mock("@radix-ui/react-dropdown-menu", () => ({
   Separator: (rest: Record<string, unknown>) => createElement("hr", rest),
 }));
 
+vi.mock("@radix-ui/react-popover", () => ({
+  Root: ({
+    open,
+    modal,
+    children,
+  }: {
+    open?: boolean;
+    modal?: boolean;
+    children?: ReactNode;
+  }) =>
+    createElement(
+      "div",
+      {
+        "data-popover-root": "true",
+        "data-open": String(Boolean(open)),
+        "data-modal": String(modal),
+      },
+      children
+    ),
+  Anchor: ({
+    children,
+    className,
+  }: {
+    children?: ReactNode;
+    className?: string;
+  }) =>
+    createElement(
+      "div",
+      { "data-popover-anchor": "true", className },
+      children
+    ),
+  Portal: ({ children }: { children?: ReactNode }) =>
+    createElement("div", { "data-popover-portal": "true" }, children),
+  Content: ({
+    children,
+    align,
+    side,
+    sideOffset,
+    collisionPadding,
+    onOpenAutoFocus: _onOpenAutoFocus,
+    onCloseAutoFocus: _onCloseAutoFocus,
+    onPointerDownOutside: _onPointerDownOutside,
+    onFocusOutside: _onFocusOutside,
+    ...rest
+  }: {
+    children?: ReactNode;
+    align?: string;
+    side?: string;
+    sideOffset?: number;
+    collisionPadding?: number;
+    onOpenAutoFocus?: unknown;
+    onCloseAutoFocus?: unknown;
+    onPointerDownOutside?: unknown;
+    onFocusOutside?: unknown;
+    [key: string]: unknown;
+  }) => {
+    void _onOpenAutoFocus;
+    void _onCloseAutoFocus;
+    void _onPointerDownOutside;
+    void _onFocusOutside;
+    return createElement(
+      "div",
+      {
+        "data-popover-content": "true",
+        "data-align": align,
+        "data-side": side,
+        "data-side-offset": sideOffset,
+        "data-collision-padding": collisionPadding,
+        ...rest,
+      },
+      children
+    );
+  },
+}));
+
 vi.mock("@/components/MasonryGrid", () => ({
   default: ({ items }: { items: GalleryListItem[] }) =>
     createElement("div", { "data-masonry-count": String(items.length) }),
@@ -235,7 +310,7 @@ describe("Search UX (exact_gallery jump bar, compact tag strip, popular guidance
     expect(sortedOnlyHtml).toContain("清空筛选");
   });
 
-  it("renders SearchHistoryDropdown with flat zero-shadow styling, single-item delete, and clear-all without nested buttons", () => {
+  it("renders SearchHistoryDropdown inside a non-modal Radix Popover with opaque bg-surface, collisionPadding, flat zero-shadow styling, single-item delete, and clear-all without nested buttons", () => {
     const html = renderToStaticMarkup(
       createElement(SearchHistoryDropdown, {
         items: ["星颜社", "447"],
@@ -245,6 +320,13 @@ describe("Search UX (exact_gallery jump bar, compact tag strip, popular guidance
       })
     );
 
+    expect(html).toContain('data-popover-root="true"');
+    expect(html).toContain('data-modal="false"');
+    expect(html).toContain('data-popover-content="true"');
+    expect(html).toContain('data-collision-padding="12"');
+    expect(html).toContain("veil-dropdown-content");
+    expect(html).toContain("bg-surface");
+    expect(html).toContain("border-border");
     expect(html).toContain("最近搜索");
     expect(html).toContain("清空历史");
     expect(html).toContain("星颜社");

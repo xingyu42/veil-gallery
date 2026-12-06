@@ -229,12 +229,14 @@ interface FakeFrameElement {
 interface FakeBrowserEnv {
   scrollY: number;
   innerHeight: number;
+  innerWidth?: number;
   storage: Map<string, string>;
   observers: FakeObserverRecord[];
   frameElements: Map<number, FakeFrameElement>;
   sentinelEl: HTMLDivElement;
   streamContainerEl: HTMLDivElement;
   fireScroll: (nextScrollY: number) => void;
+  setViewportWidth?: (nextWidth: number) => void;
   fireFrameIntersections: (
     entries: Array<{
       index: number;
@@ -250,6 +252,7 @@ interface FakeBrowserEnv {
 function createFakeBrowserEnv(init?: {
   scrollY?: number;
   innerHeight?: number;
+  innerWidth?: number;
   storedMode?: string;
 }): FakeBrowserEnv {
   const storage = new Map<string, string>();
@@ -259,10 +262,13 @@ function createFakeBrowserEnv(init?: {
   const observers: FakeObserverRecord[] = [];
   const frameElements = new Map<number, FakeFrameElement>();
   const scrollListeners = new Set<() => void>();
+  const mqlListeners = new Set<() => void>();
+  let currentWidth = init?.innerWidth;
 
   const env: FakeBrowserEnv = {
     scrollY: init?.scrollY ?? 0,
     innerHeight: init?.innerHeight ?? 900,
+    innerWidth: currentWidth,
     storage,
     observers,
     frameElements,
@@ -278,6 +284,13 @@ function createFakeBrowserEnv(init?: {
     fireScroll(nextScrollY: number) {
       env.scrollY = nextScrollY;
       for (const listener of Array.from(scrollListeners)) {
+        listener();
+      }
+    },
+    setViewportWidth(nextWidth: number) {
+      currentWidth = nextWidth;
+      env.innerWidth = nextWidth;
+      for (const listener of Array.from(mqlListeners)) {
         listener();
       }
     },
@@ -343,6 +356,24 @@ function createFakeBrowserEnv(init?: {
     get innerHeight() {
       return env.innerHeight;
     },
+    ...(init?.innerWidth !== undefined
+      ? {
+          get innerWidth() {
+            return currentWidth ?? 1280;
+          },
+          matchMedia: () => ({
+            get matches() {
+              return (currentWidth ?? 1280) >= 768;
+            },
+            addEventListener: (_type: string, cb: () => void) => {
+              mqlListeners.add(cb);
+            },
+            removeEventListener: (_type: string, cb: () => void) => {
+              mqlListeners.delete(cb);
+            },
+          }),
+        }
+      : {}),
     localStorage: {
       getItem: (key: string) => storage.get(key) ?? null,
       setItem: (key: string, value: string) => {
@@ -625,6 +656,38 @@ describe("GalleryImages reading modes & progress pill", () => {
     ).toHaveLength(1);
   });
 
+  it("never traps 640-767px viewports in persisted single mode when desktop toggle is hidden, restoring single mode once >= 768px", () => {
+    const gallery = makeGallery();
+    const env = createFakeBrowserEnv({
+      storedMode: "single",
+      innerWidth: 700,
+    });
+
+    // At 700px (< md), persisted "single" MUST fall back to collage flow without wiping localStorage
+    let tree = renderInHarness(gallery, env);
+    expect(
+      findElements(tree, (el) => el.props["data-reading-mode"] === "collage")
+    ).toHaveLength(1);
+    expect(
+      findElements(tree, (el) => el.props["data-reading-mode"] === "single")
+    ).toHaveLength(0);
+    expect(env.storage.get(GALLERY_READING_MODE_STORAGE_KEY)).toBe("single");
+
+    // Resizing to md+ (1024px) activates the persisted "single" mode cleanly
+    env.setViewportWidth!(1024);
+    tree = renderInHarness(gallery, env);
+    expect(
+      findElements(tree, (el) => el.props["data-reading-mode"] === "single")
+    ).toHaveLength(1);
+
+    // Resizing back down to 640px returns safely to collage mode
+    env.setViewportWidth!(640);
+    tree = renderInHarness(gallery, env);
+    expect(
+      findElements(tree, (el) => el.props["data-reading-mode"] === "collage")
+    ).toHaveLength(1);
+  });
+
   it("uses a single IntersectionObserver to track the primary frame and opens lightbox at that frame from the progress pill", () => {
     const gallery = makeGallery();
     const env = createFakeBrowserEnv({ scrollY: 0, innerHeight: 900 });
@@ -662,6 +725,9 @@ describe("GalleryImages reading modes & progress pill", () => {
     // Positioned beside BackToTop so they never collide
     expect(String(pill.props.className)).toContain("right-[4.75rem]");
     expect(String(pill.props.className)).toContain("sm:right-[5.25rem]");
+    expect(String(pill.props.className)).toContain("bg-surface");
+    expect(String(pill.props.className)).toContain("border-border");
+    expect(String(pill.props.className)).not.toContain("backdrop-blur");
     expect(String(pill.props.className)).not.toMatch(/\bshadow-(?:sm|md|lg|xl|2xl)\b/);
     expect(String(pill.props["aria-label"])).toContain("18");
     expect(String(pill.props["aria-label"])).toContain("88");

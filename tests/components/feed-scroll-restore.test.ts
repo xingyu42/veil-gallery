@@ -7,7 +7,9 @@ import {
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { GalleryListItem } from "@/lib/types";
 import {
+  FEED_BEFORE_LEAVE_EVENT,
   buildDiscoverFeedCacheKey,
+  buildPopularFeedCacheKey,
   buildSearchFeedCacheKey,
   clearFeedScrollCache,
   notifyBeforeFeedLeave,
@@ -15,6 +17,10 @@ import {
   resetFeedNavigationTrackerForTests,
   saveFeedScrollSnapshot,
 } from "@/lib/feed-scroll-cache";
+import {
+  canNavigateBackInSite,
+  resetInAppNavigationForTests,
+} from "@/lib/in-app-navigation";
 
 interface HookSlot<T = unknown> {
   value: T;
@@ -167,7 +173,25 @@ vi.mock("@/components/TagAutocompleteInput", () => ({
   default: () => createElement("div", { "data-tag-auto": "true" }),
 }));
 
+vi.mock("@radix-ui/react-popover", () => ({
+  Root: ({ children }: { children?: ReactNode }) =>
+    createElement("div", { "data-popover-root": "true" }, children),
+  Anchor: ({
+    children,
+    className,
+  }: {
+    children?: ReactNode;
+    className?: string;
+  }) => createElement("div", { "data-popover-anchor": "true", className }, children),
+  Portal: ({ children }: { children?: ReactNode }) =>
+    createElement("div", { "data-popover-portal": "true" }, children),
+  Content: ({ children }: { children?: ReactNode }) =>
+    createElement("div", { "data-popover-content": "true" }, children),
+}));
+
 import InfiniteGalleries from "@/components/InfiniteGalleries";
+import InfinitePopular from "@/components/InfinitePopular";
+import MasonryGrid from "@/components/MasonryGrid";
 import SearchClient from "@/components/SearchClient";
 
 function resetHarness() {
@@ -289,6 +313,7 @@ function installFakeBrowser(options?: {
       search: options?.search ?? "",
     },
     history: {
+      length: 2,
       replaceState: vi.fn(),
       pushState: vi.fn(),
     },
@@ -364,6 +389,7 @@ function installFakeBrowser(options?: {
 beforeEach(() => {
   vi.clearAllMocks();
   resetHarness();
+  resetInAppNavigationForTests();
   resetFeedNavigationTrackerForTests();
   clearFeedScrollCache();
   globalThis.fetch = vi.fn().mockResolvedValue({
@@ -374,6 +400,7 @@ beforeEach(() => {
 
 afterEach(() => {
   resetHarness();
+  resetInAppNavigationForTests();
   resetFeedNavigationTrackerForTests();
   clearFeedScrollCache();
   globalThis.fetch = ORIG_FETCH;
@@ -547,7 +574,7 @@ describe("Search feed (SearchClient) POP-only snapshot restore & filter-change i
 
     const restoredGrid = findElement(
       restoredTree,
-      (el) => el.props.items !== undefined
+      (el) => el.type === MasonryGrid
     );
     expect(
       (restoredGrid!.props.items as GalleryListItem[]).map((g) => g.id)
@@ -566,5 +593,253 @@ describe("Search feed (SearchClient) POP-only snapshot restore & filter-change i
     (latestSortBtn!.props.onClick as () => void)();
     expect(readFeedScrollSnapshot(cacheKey)).toBeNull();
     void env;
+  });
+
+  it("restores multi-word search POP snapshots even when browser location uses %20 while SearchClient builds +", () => {
+    const initialItems = [makeGallery(20), makeGallery(21)];
+    const expandedItems = [
+      makeGallery(20),
+      makeGallery(21),
+      makeGallery(22),
+      makeGallery(23),
+    ];
+    const cacheKey = buildSearchFeedCacheKey({
+      q: "Yang Chenchen",
+      category: "",
+      tags: [],
+      sort: "relevance",
+    });
+
+    const popEnv = installFakeBrowser({
+      pathname: "/search",
+      search: "?q=Yang%20Chenchen",
+      navType: "navigate",
+    });
+
+    // Mount once so the popstate tracker is installed, then simulate POP back to %20 URL
+    renderComponent(SearchClient, {
+      initialQuery: "Yang Chenchen",
+      initialCategory: "",
+      initialTags: [],
+      initialSort: "relevance",
+      initialData: {
+        items: initialItems,
+        total: 4,
+        limit: 2,
+        offset: 0,
+        has_next: true,
+        next_offset: 2,
+        sort: "relevance",
+        q: "Yang Chenchen",
+        category: null,
+        tags: [],
+      },
+      initialError: null,
+    });
+
+    saveFeedScrollSnapshot(cacheKey, {
+      scrollY: 1480,
+      state: {
+        items: expandedItems,
+        offset: 4,
+        hasMore: false,
+        total: 4,
+        exactGallery: null,
+        matchedTags: [],
+        matchedCategories: [],
+      },
+    });
+    resetHarness();
+    popEnv.firePopState("/search", "?q=Yang%20Chenchen");
+
+    const restoredTree = renderComponent(SearchClient, {
+      initialQuery: "Yang Chenchen",
+      initialCategory: "",
+      initialTags: [],
+      initialSort: "relevance",
+      initialData: {
+        items: initialItems,
+        total: 4,
+        limit: 2,
+        offset: 0,
+        has_next: true,
+        next_offset: 2,
+        sort: "relevance",
+        q: "Yang Chenchen",
+        category: null,
+        tags: [],
+      },
+      initialError: null,
+    });
+    popEnv.flushRaf();
+
+    const restoredGrid = findElement(
+      restoredTree,
+      (el) => el.type === MasonryGrid
+    );
+    expect(
+      (restoredGrid!.props.items as GalleryListItem[]).map((g) => g.id)
+    ).toEqual([20, 21, 22, 23]);
+    expect(popEnv.scrollToSpy).toHaveBeenCalledWith({
+      top: 1480,
+      behavior: "auto",
+    });
+  });
+
+  it("marks in-app navigation and notifies feed leave before router.push on direct id:/URL jump from SearchClient", () => {
+    installFakeBrowser({
+      pathname: "/search",
+      search: "?q=id:447",
+      navType: "navigate",
+    });
+    const beforeLeaveSpy = vi.fn();
+    (globalThis as unknown as { window: Window }).window.addEventListener(
+      FEED_BEFORE_LEAVE_EVENT,
+      beforeLeaveSpy
+    );
+
+    const tree = renderComponent(SearchClient, {
+      initialQuery: "id:447",
+      initialCategory: "",
+      initialTags: [],
+      initialSort: "relevance",
+      initialData: {
+        items: [makeGallery(1)],
+        total: 1,
+        limit: 2,
+        offset: 0,
+        has_next: false,
+        next_offset: 1,
+        sort: "relevance",
+        q: "id:447",
+        category: null,
+        tags: [],
+      },
+      initialError: null,
+    });
+
+    const form = findElement(tree, (el) => el.type === "form");
+    expect(form).not.toBeNull();
+    (form!.props.onSubmit as (e: { preventDefault: () => void }) => void)({
+      preventDefault: vi.fn(),
+    });
+
+    expect(beforeLeaveSpy).toHaveBeenCalledTimes(1);
+    expect(harness.push).toHaveBeenCalledWith("/gallery/447");
+    expect(
+      canNavigateBackInSite({
+        historyLength: 2,
+        currentOrigin: "https://veil.example",
+        currentPath: "/gallery/447",
+      })
+    ).toBe(true);
+  });
+});
+
+describe("Popular feed (InfinitePopular) POP-only snapshot restore", () => {
+  it("persists items/offset/scrollY on leave, restores on POP for matching window/period URL, and discards on reload", () => {
+    const page1 = [makeGallery(301), makeGallery(302)];
+    const page1And2 = [
+      makeGallery(301),
+      makeGallery(302),
+      makeGallery(303),
+      makeGallery(304),
+    ];
+    const initial = {
+      items: page1,
+      total: 4,
+      next_offset: 2,
+      has_next: true,
+    };
+
+    const env = installFakeBrowser({
+      pathname: "/popular",
+      search: "?window=week&period=2026-W48",
+      navType: "navigate",
+    });
+
+    renderComponent(InfinitePopular, {
+      initial,
+      window: "week",
+      period: "2026-W48",
+      pageSize: 2,
+    });
+    env.setScrollY(1120);
+    notifyBeforeFeedLeave();
+
+    const cacheKey = buildPopularFeedCacheKey({
+      window: "week",
+      period: "2026-W48",
+    });
+    const saved = readFeedScrollSnapshot<{
+      items: GalleryListItem[];
+      offset: number;
+      hasMore: boolean;
+    }>(cacheKey);
+    expect(saved).not.toBeNull();
+    expect(saved!.scrollY).toBe(1120);
+    expect(saved!.state.items.map((g) => g.id)).toEqual([301, 302]);
+
+    // Seed expanded snapshot and simulate POP return to /popular?period=2026-W48&window=week (reversed param order)
+    saveFeedScrollSnapshot(cacheKey, {
+      scrollY: 1840,
+      state: {
+        items: page1And2,
+        offset: 4,
+        hasMore: false,
+      },
+    });
+    resetHarness();
+    env.firePopState("/popular", "?period=2026-W48&window=week");
+
+    const restoredTree = renderComponent(InfinitePopular, {
+      initial,
+      window: "week",
+      period: "2026-W48",
+      pageSize: 2,
+    });
+    env.flushRaf();
+
+    const grid = findElement(restoredTree, (el) => el.props.items !== undefined);
+    expect(
+      (grid!.props.items as GalleryListItem[]).map((g) => g.id)
+    ).toEqual([301, 302, 303, 304]);
+    expect(env.scrollToSpy).toHaveBeenCalledWith({
+      top: 1840,
+      behavior: "auto",
+    });
+
+    // Reload navigation discards the snapshot
+    saveFeedScrollSnapshot(cacheKey, {
+      scrollY: 1840,
+      state: {
+        items: page1And2,
+        offset: 4,
+        hasMore: false,
+      },
+    });
+    resetHarness();
+    const reloadEnv = installFakeBrowser({
+      pathname: "/popular",
+      search: "?window=week&period=2026-W48",
+      navType: "reload",
+    });
+    const reloadTree = renderComponent(InfinitePopular, {
+      initial,
+      window: "week",
+      period: "2026-W48",
+      pageSize: 2,
+    });
+    reloadEnv.flushRaf();
+
+    const reloadGrid = findElement(
+      reloadTree,
+      (el) => el.props.items !== undefined
+    );
+    expect(
+      (reloadGrid!.props.items as GalleryListItem[]).map((g) => g.id)
+    ).toEqual([301, 302]);
+    expect(reloadEnv.scrollToSpy).not.toHaveBeenCalled();
+    expect(readFeedScrollSnapshot(cacheKey)).toBeNull();
   });
 });

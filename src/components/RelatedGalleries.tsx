@@ -3,6 +3,7 @@
 import { useEffect, useId, useRef, useState } from "react";
 import Link from "next/link";
 import { ArrowUp, ChevronLeft, Search } from "lucide-react";
+import { scrollPageToTop } from "@/lib/dom-helpers";
 import MasonryGrid from "./MasonryGrid";
 import type { GalleryListItem } from "@/lib/types";
 
@@ -115,17 +116,6 @@ export default function RelatedGalleries({
 
   const effectiveModel = primaryModel?.trim() || fetchedModel || null;
 
-  const handleScrollToTop = () => {
-    if (typeof window === "undefined") return;
-    const prefersReduced =
-      typeof window.matchMedia === "function" &&
-      window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-    window.scrollTo({
-      top: 0,
-      behavior: prefersReduced ? "auto" : "smooth",
-    });
-  };
-
   return (
     <div className="mt-4">
       <div
@@ -141,7 +131,7 @@ export default function RelatedGalleries({
       >
         <button
           type="button"
-          onClick={handleScrollToTop}
+          onClick={scrollPageToTop}
           className="inline-flex min-h-9 cursor-pointer items-center gap-1.5 rounded-full border border-border bg-surface px-4 py-1.5 text-xs font-medium text-foreground transition-colors duration-150 ease-[var(--ease-out)] hover:bg-surface-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-foreground active:scale-95"
         >
           <ArrowUp
