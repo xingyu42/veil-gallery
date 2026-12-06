@@ -90,7 +90,7 @@ describe("Account & Personal Library architectural boundaries", () => {
     }
   });
 
-  it("guards /admin with stealth notFound() and isolates instrumentation bootstrap to Node runtime", () => {
+  it("guards /admin with stealth notFound() and noindex robots metadata", () => {
     const adminPageSrc = readFileSync(
       resolve(ROOT, "src/app/admin/page.tsx"),
       "utf8"
@@ -99,15 +99,6 @@ describe("Account & Personal Library architectural boundaries", () => {
     expect(adminPageSrc).toContain("notFound");
     expect(adminPageSrc).toMatch(/index:\s*false/);
     expect(adminPageSrc).toMatch(/follow:\s*false/);
-
-    const instrumentationSrc = readFileSync(
-      resolve(ROOT, "src/instrumentation.ts"),
-      "utf8"
-    );
-    expect(instrumentationSrc).toContain('NEXT_RUNTIME === "nodejs"');
-    expect(instrumentationSrc).not.toMatch(
-      /^import\s+.*admin-bootstrap/m
-    );
   });
 
   it("keeps all /me and account UI copy free of backend/engineering jargon", () => {

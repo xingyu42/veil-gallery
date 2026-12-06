@@ -5,7 +5,7 @@ import {
   extractSessionHashes,
   parseStrictPositiveInt,
 } from "./auth-session";
-import { getDb, type DbClient } from "./db";
+import type { DbClient } from "./db";
 import { isPgUniqueViolation, sanitizeDbErrorMessage } from "./db-error";
 
 export interface InitialAdminResult {
@@ -19,8 +19,6 @@ export interface ResetAdminPasswordResult {
   username: "admin";
   temporaryPassword: string;
 }
-
-let bootstrapPromise: Promise<void> | null = null;
 
 /**
  * Generate a 20-character URL-safe high-entropy one-time bootstrap password (`15` random bytes -> base64url).
@@ -102,28 +100,6 @@ export async function ensureInitialAdmin(
     username: "admin",
     temporaryPassword,
   };
-}
-
-/**
- * Fail-open process-memoized bootstrap wrapper invoked during Node.js server startup.
- * Never throws so unconfigured or unmigrated databases do not block app boot.
- */
-export function bootstrapInitialAdminSafely(): Promise<void> {
-  if (!bootstrapPromise) {
-    bootstrapPromise = (async () => {
-      try {
-        const db = getDb({ timeoutMs: 15_000 });
-        if (!db) return;
-        await ensureInitialAdmin(db);
-      } catch (error) {
-        console.warn(
-          "[admin-bootstrap] Initial admin bootstrap skipped:",
-          sanitizeDbErrorMessage(error)
-        );
-      }
-    })();
-  }
-  return bootstrapPromise;
 }
 
 /**

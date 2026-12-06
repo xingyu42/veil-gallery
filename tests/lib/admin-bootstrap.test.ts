@@ -5,12 +5,7 @@ import { verifyPassword } from "@/lib/auth-crypto";
 import type { DbClient, DbRow } from "@/lib/db";
 
 const mocks = vi.hoisted(() => ({
-  getDb: vi.fn(),
   evictSessionCaches: vi.fn(),
-}));
-
-vi.mock("@/lib/db", () => ({
-  getDb: mocks.getDb,
 }));
 
 vi.mock("@/lib/auth-session", async (importOriginal) => {
@@ -22,7 +17,6 @@ vi.mock("@/lib/auth-session", async (importOriginal) => {
 });
 
 import {
-  bootstrapInitialAdminSafely,
   ensureInitialAdmin,
   generateBootstrapPassword,
   resetAdminPassword,
@@ -159,44 +153,12 @@ describe("admin-bootstrap", () => {
     warnSpy.mockRestore();
   });
 
-  it("memoizes bootstrapInitialAdminSafely and swallows DB failures without crashing boot", async () => {
-    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
-    const failingDb: DbClient = {
-      query: vi.fn().mockRejectedValue(
-        new Error("postgres://user:secret@host/db relation users does not exist")
-      ),
-    };
-    mocks.getDb.mockReturnValue(failingDb);
-
-    await expect(bootstrapInitialAdminSafely()).resolves.toBeUndefined();
-    await expect(bootstrapInitialAdminSafely()).resolves.toBeUndefined();
-
-    expect(mocks.getDb).toHaveBeenCalledTimes(1);
-    expect(warnSpy).toHaveBeenCalledTimes(1);
-    expect(String(warnSpy.mock.calls[0]?.[1] ?? "")).not.toContain("secret");
-    warnSpy.mockRestore();
-
-    vi.resetModules();
-    mocks.getDb.mockReturnValueOnce(null);
-    const mod = await import("@/lib/admin-bootstrap");
-    await expect(mod.bootstrapInitialAdminSafely()).resolves.toBeUndefined();
-    expect(mocks.getDb).toHaveBeenCalledTimes(2);
-  });
-
-  it("wires ensureInitialAdmin into db:migrate, Node-only instrumentation, and admin:reset-password CLI", () => {
+  it("wires ensureInitialAdmin into db:migrate and admin:reset-password CLI", () => {
     const migrateSrc = readFileSync(
       resolve(process.cwd(), "scripts/db-migrate.ts"),
       "utf8"
     );
     expect(migrateSrc).toContain("ensureInitialAdmin");
-
-    const instrumentationSrc = readFileSync(
-      resolve(process.cwd(), "src/instrumentation.ts"),
-      "utf8"
-    );
-    expect(instrumentationSrc).toContain('NEXT_RUNTIME === "nodejs"');
-    expect(instrumentationSrc).toContain("@/lib/admin-bootstrap");
-    expect(instrumentationSrc).toContain("bootstrapInitialAdminSafely");
 
     const resetScriptSrc = readFileSync(
       resolve(process.cwd(), "scripts/admin-reset-password.ts"),
