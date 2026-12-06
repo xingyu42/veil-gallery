@@ -36,11 +36,31 @@ import "yet-another-react-lightbox/styles.css";
 import { imageUrl } from "@/lib/image-url";
 import { parseGalleryTitle } from "@/lib/gallery-title";
 import {
+  FILMSTRIP_DEFAULT_VIEWPORT_WIDTH_PX,
+  computeFilmstripOffsets,
+  computeFilmstripScrollLeftForIndex,
+  computeFilmstripVirtualRange,
+} from "@/lib/lightbox-filmstrip";
+import {
+  LIGHTBOX_DOUBLE_CLICK_DELAY_MS,
+  LIGHTBOX_DOUBLE_TAP_DELAY_MS,
+  LIGHTBOX_DOUBLE_TAP_MAX_DIST_PX,
+  LIGHTBOX_SHEET_PULL_START_PX,
   computePullDismissState,
+  computeSheetPullUpOffsetPx,
+  isStageTapGesture,
   parsePullOffsetPx,
   resolveImageMetadataSections,
   resolveLightboxHudState,
+  shouldTriggerSheetOpenFromSwipeUp,
 } from "@/lib/lightbox-layout";
+import { useLightboxTouchContainment } from "@/lib/lightbox-touch-containment";
+import {
+  LIGHTBOX_ZOOM_PILL_HIDE_MS,
+  computeSmartZoomStops,
+  formatZoomPercent,
+  resolveNextSmartZoom,
+} from "@/lib/lightbox-zoom";
 import type { GalleryImage, ImageMeta } from "@/lib/types";
 
 const THUMB_HEIGHT_PX = 48;
@@ -208,7 +228,9 @@ export default function AppLightbox({
 }: Props) {
   const [stripOpen, setStripOpen] = useState(true);
   const [metaOpen, setMetaOpen] = useState(false);
+  const [chromeVisible, setChromeVisible] = useState(true);
   const [zoomLevel, setZoomLevel] = useState(1);
+  const [zoomPillVisible, setZoomPillVisible] = useState(false);
   const [loadedThumbIds, setLoadedThumbIds] = useState<Set<number>>(
     () => new Set()
   );
@@ -223,10 +245,20 @@ export default function AppLightbox({
   const [stripCanScroll, setStripCanScroll] = useState(false);
   const [isStripDragging, setIsStripDragging] = useState(false);
   const [sheetDragY, setSheetDragY] = useState(0);
+  const [sheetPullUpPx, setSheetPullUpPx] = useState(0);
+  const [stripViewport, setStripViewport] = useState<{
+    scrollLeft: number;
+    clientWidth: number;
+  }>({
+    scrollLeft: 0,
+    clientWidth: FILMSTRIP_DEFAULT_VIEWPORT_WIDTH_PX,
+  });
 
   const controllerRef = useRef<ControllerRef | null>(null);
   const zoomRef = useRef<ZoomRef | null>(null);
   const stripRef = useRef<HTMLDivElement | null>(null);
+  const zoomPillTimerRef = useRef<number | null>(null);
+  const prevZoomLevelRef = useRef(1);
   const pendingAdvanceAfterLoadRef = useRef(false);
   const prevImagesLenRef = useRef(images.length);
   const sheetDragRef = useRef<{
@@ -288,15 +320,24 @@ export default function AppLightbox({
     [images]
   );
 
-  const thumbOffsets = useMemo(() => {
-    const starts: number[] = [];
-    let cursor = 0;
-    for (const w of thumbWidths) {
-      starts.push(cursor);
-      cursor += w + THUMB_GAP_PX;
-    }
-    return { starts };
-  }, [thumbWidths]);
+  const thumbOffsets = useMemo(
+    () => computeFilmstripOffsets(thumbWidths, THUMB_GAP_PX),
+    [thumbWidths]
+  );
+
+  const virtualRange = useMemo(
+    () =>
+      computeFilmstripVirtualRange({
+        starts: thumbOffsets.starts,
+        widths: thumbWidths,
+        totalWidth: thumbOffsets.totalWidth,
+        scrollLeft: stripViewport.scrollLeft,
+        viewportWidth: stripViewport.clientWidth,
+      }),
+    [thumbOffsets, thumbWidths, stripViewport]
+  );
+
+  useLightboxTouchContainment(portalHost, open);
 
   const slides = useMemo(
     () =>
@@ -355,20 +396,34 @@ export default function AppLightbox({
 
   useEffect(() => resetStripDrag, [resetStripDrag]);
 
+  const clearZoomPillTimer = useCallback(() => {
+    if (zoomPillTimerRef.current !== null) {
+      window.clearTimeout(zoomPillTimerRef.current);
+      zoomPillTimerRef.current = null;
+    }
+  }, []);
+
+  useEffect(() => clearZoomPillTimer, [clearZoomPillTimer]);
+
   useEffect(() => {
     isExitingRef.current = false;
     if (!open) {
       setMetaOpen(false);
+      setChromeVisible(true);
       setMeta(null);
       setMetaLoading(false);
       setMetaError(null);
       setZoomLevel(1);
+      prevZoomLevelRef.current = 1;
+      clearZoomPillTimer();
+      setZoomPillVisible(false);
       setSheetDragY(0);
+      setSheetPullUpPx(0);
       sheetDragRef.current.pointerId = null;
       pendingAdvanceAfterLoadRef.current = false;
       prevMetaOpenRef.current = false;
     }
-  }, [open]);
+  }, [open, clearZoomPillTimer]);
 
   useEffect(() => {
     if (!open || !portalHost) return;
@@ -442,6 +497,9 @@ export default function AppLightbox({
       setSheetDragY(0);
       sheetDragRef.current.pointerId = null;
     }
+    if (metaOpen || isDesktop) {
+      setSheetPullUpPx(0);
+    }
   }, [metaOpen, isDesktop]);
 
   useLayoutEffect(() => {
@@ -473,22 +531,50 @@ export default function AppLightbox({
   useEffect(() => {
     setMetaError(null);
     setZoomLevel(1);
-  }, [current?.id]);
+    prevZoomLevelRef.current = 1;
+    clearZoomPillTimer();
+    setZoomPillVisible(false);
+    setSheetPullUpPx(0);
+  }, [current?.id, clearZoomPillTimer]);
 
   const syncVisibleThumbnails = useCallback(() => {
     if (!open || !stripOpen || images.length === 0) return;
     const el = stripRef.current;
+    let viewLeft = stripViewport.scrollLeft;
+    let viewWidth = stripViewport.clientWidth;
     if (el) {
       const canScroll = el.scrollWidth > el.clientWidth + 1;
       setStripCanScroll((prev) => (prev === canScroll ? prev : canScroll));
+      viewLeft = el.scrollLeft;
+      viewWidth = el.clientWidth > 0 ? el.clientWidth : FILMSTRIP_DEFAULT_VIEWPORT_WIDTH_PX;
+      setStripViewport((prev) =>
+        Math.abs(prev.scrollLeft - viewLeft) < 0.5 &&
+        Math.abs(prev.clientWidth - viewWidth) < 0.5
+          ? prev
+          : { scrollLeft: viewLeft, clientWidth: viewWidth }
+      );
     }
-    const viewLeft = el ? el.scrollLeft : 0;
-    const viewRight = el ? viewLeft + el.clientWidth : 860;
+    const viewRight = viewLeft + viewWidth;
+    const activeRange = computeFilmstripVirtualRange({
+      starts: thumbOffsets.starts,
+      widths: thumbWidths,
+      totalWidth: thumbOffsets.totalWidth,
+      scrollLeft: viewLeft,
+      viewportWidth: viewWidth,
+    });
 
     setLoadedThumbIds((prev) => {
       let changed = false;
       const next = new Set(prev);
-      for (let idx = 0; idx < images.length; idx += 1) {
+      const scanStart = Math.max(
+        0,
+        Math.min(activeRange.startIndex, currentIndex - 6)
+      );
+      const scanEnd = Math.min(
+        images.length - 1,
+        Math.max(activeRange.endIndex, currentIndex + 6)
+      );
+      for (let idx = scanStart; idx <= scanEnd; idx += 1) {
         const start = thumbOffsets.starts[idx] ?? 0;
         const end = start + (thumbWidths[idx] ?? THUMB_DEFAULT_WIDTH_PX);
         const inViewport = end >= viewLeft - 120 && start <= viewRight + 160;
@@ -503,7 +589,16 @@ export default function AppLightbox({
       }
       return changed ? next : prev;
     });
-  }, [open, stripOpen, images, thumbOffsets, thumbWidths, currentIndex]);
+  }, [
+    open,
+    stripOpen,
+    images,
+    thumbOffsets,
+    thumbWidths,
+    currentIndex,
+    stripViewport.scrollLeft,
+    stripViewport.clientWidth,
+  ]);
 
   useEffect(() => {
     if (!open || !stripOpen || !portalHost) return;
@@ -521,21 +616,42 @@ export default function AppLightbox({
   }, [syncVisibleThumbnails]);
 
   useEffect(() => {
-    if (!open || !stripOpen || !portalHost || !stripRef.current) return;
+    if (!open || !stripOpen || !portalHost) return;
     cancelStripMomentum();
     const el = stripRef.current;
-    const targetBtn = el.querySelector<HTMLElement>(
-      `[data-thumb-index="${currentIndex}"]`
-    );
-    if (targetBtn) {
-      const targetCenter = targetBtn.offsetLeft + targetBtn.offsetWidth / 2;
-      el.scrollLeft = Math.max(0, targetCenter - el.clientWidth / 2);
+    const viewportWidth =
+      el && el.clientWidth > 0
+        ? el.clientWidth
+        : FILMSTRIP_DEFAULT_VIEWPORT_WIDTH_PX;
+    const nextScrollLeft = computeFilmstripScrollLeftForIndex({
+      starts: thumbOffsets.starts,
+      widths: thumbWidths,
+      totalWidth: thumbOffsets.totalWidth,
+      index: currentIndex,
+      viewportWidth,
+    });
+    if (el) {
+      el.scrollLeft = nextScrollLeft;
     }
+    setStripViewport((prev) =>
+      Math.abs(prev.scrollLeft - nextScrollLeft) < 0.5 &&
+      Math.abs(prev.clientWidth - viewportWidth) < 0.5
+        ? prev
+        : { scrollLeft: nextScrollLeft, clientWidth: viewportWidth }
+    );
     const raf = requestAnimationFrame(() => {
       syncVisibleThumbnailsRef.current();
     });
     return () => cancelAnimationFrame(raf);
-  }, [open, stripOpen, portalHost, currentIndex, cancelStripMomentum]);
+  }, [
+    open,
+    stripOpen,
+    portalHost,
+    currentIndex,
+    thumbOffsets,
+    thumbWidths,
+    cancelStripMomentum,
+  ]);
 
   useEffect(() => {
     if (!current || !metaOpen) {
@@ -617,33 +733,345 @@ export default function AppLightbox({
     metaOpen,
     stripOpen,
     zoomLevel,
+    chromeVisible,
   });
   const {
     isZoomed,
+    chromeHidden,
     dockInsetPx,
     sheetOccludesStrip,
     stripInert,
-    mobileTopHudHidden,
+    topHudHidden,
+    navHidden,
+    stagePadding,
   } = hudState;
 
+  const stageStateRef = useRef({
+    isDesktop,
+    isZoomed,
+    metaOpen,
+    current,
+    zoomLevel,
+  });
+  stageStateRef.current = {
+    isDesktop,
+    isZoomed,
+    metaOpen,
+    current,
+    zoomLevel,
+  };
+
   useEffect(() => {
-    if (!open || !isZoomed) return;
+    if (!open || !portalHost) return;
+    const portalEl = portalHost as HTMLElement;
+    let hostObserver: MutationObserver | null = null;
+    let boundContainer: HTMLElement | null = null;
+    let singleTapTimer: number | null = null;
+    let lastTap: { time: number; x: number; y: number } | null = null;
+    let multiTouch = false;
+    const activePointerIds = new Set<number>();
+    let activePointer: {
+      pointerId: number;
+      pointerType: string;
+      startX: number;
+      startY: number;
+      startTime: number;
+      pullingSheet: boolean;
+    } | null = null;
+
+    const clearSingleTapTimer = () => {
+      if (singleTapTimer !== null) {
+        window.clearTimeout(singleTapTimer);
+        singleTapTimer = null;
+      }
+    };
+
+    const isInteractiveTarget = (target: EventTarget | null): boolean => {
+      if (!target || typeof target !== "object") return false;
+      const el = target as { closest?: (selector: string) => unknown };
+      if (typeof el.closest !== "function") return false;
+      return Boolean(el.closest('button, a, input, [role="button"]'));
+    };
+
+    const isZoomablePhotoTarget = (target: EventTarget | null): boolean => {
+      if (!target || typeof target !== "object") return false;
+      const el = target as {
+        tagName?: string;
+        closest?: (selector: string) => unknown;
+      };
+      if (el.tagName === "IMG") return true;
+      if (typeof el.closest === "function") {
+        return Boolean(el.closest(".yarl__slide_wrapper"));
+      }
+      return false;
+    };
+
+    const triggerSmartDoubleClickZoom = (
+      containerEl: HTMLElement,
+      clientX: number,
+      clientY: number
+    ) => {
+      const zr = zoomRef.current;
+      if (!zr || zr.disabled) return;
+      const state = stageStateRef.current;
+      const containerRect =
+        typeof containerEl.getBoundingClientRect === "function"
+          ? containerEl.getBoundingClientRect()
+          : { left: 0, top: 0, width: 0, height: 0 };
+      let viewportWidth = containerRect.width;
+      let viewportHeight = containerRect.height;
+
+      const currentSlideEl = containerEl.querySelector?.(
+        ".yarl__slide_current"
+      ) as HTMLElement | null;
+      if (
+        currentSlideEl &&
+        typeof currentSlideEl.getBoundingClientRect === "function"
+      ) {
+        const slideRect = currentSlideEl.getBoundingClientRect();
+        const cs =
+          typeof window !== "undefined" &&
+          typeof window.getComputedStyle === "function"
+            ? window.getComputedStyle(currentSlideEl)
+            : null;
+        const padX = cs
+          ? (Number.parseFloat(cs.paddingLeft) || 0) +
+            (Number.parseFloat(cs.paddingRight) || 0)
+          : 0;
+        const padY = cs
+          ? (Number.parseFloat(cs.paddingTop) || 0) +
+            (Number.parseFloat(cs.paddingBottom) || 0)
+          : 0;
+        const innerW = slideRect.width - padX;
+        const innerH = slideRect.height - padY;
+        if (innerW > 0 && innerH > 0) {
+          viewportWidth = innerW;
+          viewportHeight = innerH;
+        }
+      }
+
+      const slideImg = containerEl.querySelector?.(
+        ".yarl__slide_current img"
+      ) as HTMLImageElement | null;
+      const naturalWidth =
+        slideImg && slideImg.naturalWidth > 0
+          ? slideImg.naturalWidth
+          : state.current?.width ?? null;
+      const naturalHeight =
+        slideImg && slideImg.naturalHeight > 0
+          ? slideImg.naturalHeight
+          : state.current?.height ?? null;
+
+      const stops = computeSmartZoomStops({
+        naturalWidth,
+        naturalHeight,
+        viewportWidth,
+        viewportHeight,
+        maxZoom: zr.maxZoom,
+      });
+      const currentZoom = zr.zoom || state.zoomLevel;
+      const targetZoom = resolveNextSmartZoom(currentZoom, stops);
+      if (Math.abs(targetZoom - currentZoom) <= 0.01) return;
+
+      const dx =
+        targetZoom <= 1.01
+          ? 0
+          : clientX - containerRect.left - containerRect.width / 2;
+      const dy =
+        targetZoom <= 1.01
+          ? 0
+          : clientY - containerRect.top - containerRect.height / 2;
+      zr.changeZoom(targetZoom, false, dx, dy);
+    };
+
+    const onPointerDown = (event: PointerEvent) => {
+      if (event.pointerType === "mouse" && event.button !== 0) return;
+      if (isInteractiveTarget(event.target)) return;
+
+      // Cancel any pending single-tap toggle as soon as another press begins.
+      clearSingleTapTimer();
+
+      activePointerIds.add(event.pointerId);
+      if (activePointerIds.size > 1) {
+        multiTouch = true;
+        activePointer = null;
+        lastTap = null;
+        setSheetPullUpPx(0);
+        return;
+      }
+
+      activePointer = {
+        pointerId: event.pointerId,
+        pointerType: event.pointerType || "mouse",
+        startX: event.clientX,
+        startY: event.clientY,
+        startTime: event.timeStamp || Date.now(),
+        pullingSheet: false,
+      };
+    };
+
+    const onPointerMove = (event: PointerEvent) => {
+      if (multiTouch || !activePointer || activePointer.pointerId !== event.pointerId) {
+        return;
+      }
+      const state = stageStateRef.current;
+      if (state.isDesktop || state.isZoomed || state.metaOpen) return;
+
+      const dx = event.clientX - activePointer.startX;
+      const dy = event.clientY - activePointer.startY;
+      const reducedMotion =
+        typeof window !== "undefined" &&
+        window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+
+      if (dy < -LIGHTBOX_SHEET_PULL_START_PX && -dy > Math.abs(dx) * 1.2) {
+        activePointer.pullingSheet = true;
+        clearSingleTapTimer();
+        lastTap = null;
+        setSheetPullUpPx(
+          computeSheetPullUpOffsetPx({ deltaX: dx, deltaY: dy, reducedMotion })
+        );
+      } else if (activePointer.pullingSheet) {
+        setSheetPullUpPx(
+          computeSheetPullUpOffsetPx({ deltaX: dx, deltaY: dy, reducedMotion })
+        );
+      }
+    };
+
+    const onPointerUp = (event: PointerEvent) => {
+      activePointerIds.delete(event.pointerId);
+      if (multiTouch) {
+        if (activePointerIds.size === 0) multiTouch = false;
+        activePointer = null;
+        return;
+      }
+      if (!activePointer || activePointer.pointerId !== event.pointerId) return;
+
+      const gesture = activePointer;
+      activePointer = null;
+      const dx = event.clientX - gesture.startX;
+      const dy = event.clientY - gesture.startY;
+      const now = event.timeStamp || Date.now();
+      const durationMs = Math.max(1, now - gesture.startTime);
+      const state = stageStateRef.current;
+
+      setSheetPullUpPx(0);
+
+      if (
+        !state.isDesktop &&
+        !state.isZoomed &&
+        !state.metaOpen &&
+        shouldTriggerSheetOpenFromSwipeUp({ deltaX: dx, deltaY: dy, durationMs })
+      ) {
+        clearSingleTapTimer();
+        lastTap = null;
+        setChromeVisible(true);
+        setMetaOpen(true);
+        return;
+      }
+
+      if (gesture.pullingSheet) return;
+
+      if (!isStageTapGesture({ dx, dy, pointerCount: 1 })) {
+        lastTap = null;
+        return;
+      }
+
+      const delayMs =
+        gesture.pointerType === "touch"
+          ? LIGHTBOX_DOUBLE_TAP_DELAY_MS
+          : LIGHTBOX_DOUBLE_CLICK_DELAY_MS;
+      const isDoubleTap =
+        lastTap !== null &&
+        gesture.startTime - lastTap.time <= delayMs &&
+        Math.hypot(event.clientX - lastTap.x, event.clientY - lastTap.y) <=
+          LIGHTBOX_DOUBLE_TAP_MAX_DIST_PX;
+
+      if (isDoubleTap && isZoomablePhotoTarget(event.target) && boundContainer) {
+        clearSingleTapTimer();
+        lastTap = null;
+        triggerSmartDoubleClickZoom(boundContainer, event.clientX, event.clientY);
+        return;
+      }
+
+      lastTap = { time: now, x: event.clientX, y: event.clientY };
+
+      if (!state.isDesktop && !state.isZoomed && !state.metaOpen) {
+        clearSingleTapTimer();
+        singleTapTimer = window.setTimeout(() => {
+          singleTapTimer = null;
+          lastTap = null;
+          const latest = stageStateRef.current;
+          if (!latest.isDesktop && !latest.isZoomed && !latest.metaOpen) {
+            setChromeVisible((v) => !v);
+          }
+        }, LIGHTBOX_DOUBLE_TAP_DELAY_MS);
+      }
+    };
+
+    const onPointerCancel = (event: PointerEvent) => {
+      activePointerIds.delete(event.pointerId);
+      if (activePointerIds.size === 0) multiTouch = false;
+      if (activePointer?.pointerId === event.pointerId) {
+        activePointer = null;
+        setSheetPullUpPx(0);
+      }
+    };
+
+    const bindContainer = (): boolean => {
+      const containerEl = portalHost.querySelector(
+        ".yarl__container"
+      ) as HTMLElement | null;
+      if (!containerEl) return false;
+      boundContainer = containerEl;
+      containerEl.addEventListener("pointerdown", onPointerDown);
+      containerEl.addEventListener("pointermove", onPointerMove);
+      containerEl.addEventListener("pointerup", onPointerUp);
+      containerEl.addEventListener("pointercancel", onPointerCancel);
+      return true;
+    };
+
+    if (!bindContainer()) {
+      hostObserver = new MutationObserver(() => {
+        if (bindContainer()) {
+          hostObserver?.disconnect();
+          hostObserver = null;
+        }
+      });
+      hostObserver.observe(portalEl, { childList: true, subtree: true });
+    }
+
+    return () => {
+      clearSingleTapTimer();
+      hostObserver?.disconnect();
+      if (boundContainer) {
+        boundContainer.removeEventListener("pointerdown", onPointerDown);
+        boundContainer.removeEventListener("pointermove", onPointerMove);
+        boundContainer.removeEventListener("pointerup", onPointerUp);
+        boundContainer.removeEventListener("pointercancel", onPointerCancel);
+      }
+    };
+  }, [open, portalHost]);
+
+  useEffect(() => {
+    if (!open || (!isZoomed && !chromeHidden)) return;
     const activeEl = document.activeElement;
     if (!(activeEl instanceof HTMLElement)) return;
-    const inHiddenNavOrStrip = Boolean(
-      activeEl.closest("[data-lightbox-nav], [data-lightbox-strip]")
-    );
-    const inHiddenMobileTop =
-      mobileTopHudHidden &&
+    const inHiddenNavOrStrip =
+      (navHidden || stripInert) &&
+      Boolean(activeEl.closest("[data-lightbox-nav], [data-lightbox-strip]"));
+    const inHiddenTop =
+      topHudHidden &&
       Boolean(
         activeEl.closest(
           "[data-lightbox-top-title], [data-lightbox-top-toolbar]"
         )
       );
-    if (inHiddenNavOrStrip || inHiddenMobileTop) {
+    const inHiddenAside =
+      chromeHidden && Boolean(metaAsideRef.current?.contains(activeEl));
+    if (inHiddenNavOrStrip || inHiddenTop || inHiddenAside) {
       controllerRef.current?.focus();
     }
-  }, [open, isZoomed, mobileTopHudHidden]);
+  }, [open, isZoomed, chromeHidden, navHidden, stripInert, topHudHidden]);
 
   useEffect(() => {
     const wasOpen = prevMetaOpenRef.current;
@@ -654,13 +1082,13 @@ export default function AppLightbox({
       activeEl instanceof HTMLElement &&
       Boolean(metaAsideRef.current?.contains(activeEl));
     if (focusInAside || activeEl === document.body) {
-      if (!mobileTopHudHidden && metaToggleButtonRef.current) {
+      if (!topHudHidden && metaToggleButtonRef.current) {
         metaToggleButtonRef.current.focus({ preventScroll: true });
       } else {
         controllerRef.current?.focus();
       }
     }
-  }, [open, metaOpen, mobileTopHudHidden]);
+  }, [open, metaOpen, topHudHidden]);
 
   useEffect(() => {
     if (!open) return;
@@ -711,20 +1139,45 @@ export default function AppLightbox({
             event.preventDefault();
             event.stopPropagation();
             setMetaOpen(false);
+          } else if (!chromeVisible) {
+            event.preventDefault();
+            event.stopPropagation();
+            setChromeVisible(true);
           } else if (!insideContainer) {
             event.preventDefault();
             requestClose();
           }
           break;
+        case "h":
+        case "H":
+          event.preventDefault();
+          setChromeVisible((prev) => {
+            const next = !prev;
+            if (!next) {
+              setMetaOpen(false);
+            }
+            return next;
+          });
+          break;
         case "i":
         case "I":
           event.preventDefault();
-          setMetaOpen((v) => !v);
+          if (!chromeVisible) {
+            setChromeVisible(true);
+            setMetaOpen(true);
+          } else {
+            setMetaOpen((v) => !v);
+          }
           break;
         case "t":
         case "T":
           event.preventDefault();
-          setStripOpen((v) => !v);
+          if (!chromeVisible) {
+            setChromeVisible(true);
+            setStripOpen(true);
+          } else {
+            setStripOpen((v) => !v);
+          }
           break;
         case "+":
         case "=":
@@ -751,6 +1204,7 @@ export default function AppLightbox({
   }, [
     open,
     metaOpen,
+    chromeVisible,
     isZoomed,
     currentIndex,
     images.length,
@@ -758,10 +1212,33 @@ export default function AppLightbox({
     requestClose,
   ]);
 
+  const handleZoomChange = useCallback(
+    ({ zoom }: { zoom: number }) => {
+      const prevZoom = prevZoomLevelRef.current;
+      prevZoomLevelRef.current = zoom;
+      setZoomLevel(zoom);
+      if (!isDesktop) return;
+      const meaningfulChange =
+        Math.abs(zoom - prevZoom) > 0.005 &&
+        (zoom > 1.01 || prevZoom > 1.01);
+      if (!meaningfulChange) return;
+      setZoomPillVisible(true);
+      clearZoomPillTimer();
+      zoomPillTimerRef.current = window.setTimeout(() => {
+        zoomPillTimerRef.current = null;
+        setZoomPillVisible(false);
+      }, LIGHTBOX_ZOOM_PILL_HIDE_MS);
+    },
+    [isDesktop, clearZoomPillTimer]
+  );
+
   const handleView = useCallback(
     ({ index: newIndex }: { index: number }) => {
       onIndexChange(newIndex);
       setZoomLevel(1);
+      prevZoomLevelRef.current = 1;
+      clearZoomPillTimer();
+      setZoomPillVisible(false);
       if (
         canLoadMore &&
         !loadingMore &&
@@ -771,7 +1248,14 @@ export default function AppLightbox({
         void onRequestMore();
       }
     },
-    [canLoadMore, images.length, loadingMore, onIndexChange, onRequestMore]
+    [
+      canLoadMore,
+      images.length,
+      loadingMore,
+      onIndexChange,
+      onRequestMore,
+      clearZoomPillTimer,
+    ]
   );
 
   const handleStripScroll = useCallback(() => {
@@ -1072,6 +1556,7 @@ export default function AppLightbox({
   const atBatchEdge =
     currentIndex === images.length - 1 && images.length > 0 && canLoadMore;
   const showBatchEdgeBanner =
+    !chromeHidden &&
     !sheetOccludesStrip &&
     !isZoomed &&
     atBatchEdge &&
@@ -1086,8 +1571,8 @@ export default function AppLightbox({
             <div
               data-lightbox-top-title="true"
               data-lightbox-pull-hud="true"
-              inert={mobileTopHudHidden}
-              aria-hidden={mobileTopHudHidden || undefined}
+              inert={topHudHidden}
+              aria-hidden={topHudHidden || undefined}
               style={
                 isDesktop
                   ? {
@@ -1096,7 +1581,7 @@ export default function AppLightbox({
                   : undefined
               }
               className={`absolute left-3 top-3 z-[10002] flex max-w-[calc(100vw-200px)] items-center gap-2 rounded-full border border-border bg-surface/85 px-3.5 py-1.5 backdrop-blur-md transition-[opacity,transform,max-width] duration-150 ease-[var(--ease-out)] motion-reduce:transition-opacity md:left-4 md:top-4 ${
-                mobileTopHudHidden
+                topHudHidden
                   ? "pointer-events-none -translate-y-2 opacity-0 motion-reduce:translate-y-0"
                   : "pointer-events-auto translate-y-0 opacity-100"
               }`}
@@ -1118,15 +1603,15 @@ export default function AppLightbox({
             <div
               data-lightbox-top-toolbar="true"
               data-lightbox-pull-hud="true"
-              inert={mobileTopHudHidden}
-              aria-hidden={mobileTopHudHidden || undefined}
+              inert={topHudHidden}
+              aria-hidden={topHudHidden || undefined}
               style={
                 isDesktop
                   ? { right: `${dockInsetPx + 16}px` }
                   : undefined
               }
               className={`absolute right-3 top-3 z-[10003] flex items-center gap-0.5 rounded-full border border-border bg-surface/85 p-1 backdrop-blur-md transition-[right,opacity,transform] duration-200 ease-[var(--ease-out)] motion-reduce:transition-opacity md:top-4 md:gap-1 ${
-                mobileTopHudHidden
+                topHudHidden
                   ? "pointer-events-none -translate-y-2 opacity-0 motion-reduce:translate-y-0"
                   : "pointer-events-auto translate-y-0 opacity-100"
               }`}
@@ -1299,6 +1784,26 @@ export default function AppLightbox({
               </div>
             )}
 
+            {isDesktop && (
+              <div
+                data-lightbox-zoom-pill="true"
+                data-visible={zoomPillVisible ? "true" : "false"}
+                data-lightbox-pull-hud="true"
+                role="status"
+                aria-live="polite"
+                aria-hidden={!zoomPillVisible || undefined}
+                className={`pointer-events-none absolute left-4 z-[10002] hidden items-center rounded-full border border-border bg-surface/85 px-3 py-1 text-xs font-medium tabular-nums text-foreground backdrop-blur-md transition-[opacity,transform,bottom] duration-150 ease-[var(--ease-out)] motion-reduce:transition-opacity md:inline-flex ${
+                  !isZoomed && stripOpen && !chromeHidden ? "bottom-24" : "bottom-4"
+                } ${
+                  zoomPillVisible
+                    ? "translate-y-0 opacity-100"
+                    : "translate-y-1 opacity-0 motion-reduce:translate-y-0"
+                }`}
+              >
+                {formatZoomPercent(zoomLevel)}
+              </div>
+            )}
+
             {stripOpen && (
               <div
                 data-lightbox-strip="true"
@@ -1314,7 +1819,7 @@ export default function AppLightbox({
                     : undefined
                 }
                 className={`absolute bottom-3 left-1/2 z-[10002] w-fit max-w-[calc(100vw-24px)] -translate-x-1/2 rounded-2xl border border-border bg-surface/85 px-1.5 py-1.5 backdrop-blur-md transition-[opacity,transform,left,max-width] duration-200 ease-[var(--ease-out)] motion-reduce:transition-opacity md:bottom-4 ${
-                  isZoomed
+                  isZoomed || chromeHidden
                     ? "pointer-events-none translate-y-2 opacity-0 motion-reduce:translate-y-0"
                     : sheetOccludesStrip
                       ? "pointer-events-none translate-y-0 opacity-100"
@@ -1335,7 +1840,7 @@ export default function AppLightbox({
                   onPointerUp={handleStripPointerUp}
                   onPointerCancel={handleStripPointerUp}
                   onClickCapture={handleStripClickCapture}
-                  className={`group/strip relative max-w-full select-none overflow-x-auto px-1.5 py-1.5 touch-pan-x [scrollbar-width:none] [&::-webkit-scrollbar]:hidden ${
+                  className={`group/strip relative max-w-full select-none overflow-x-auto overscroll-x-contain px-1.5 py-1.5 touch-pan-x [scrollbar-width:none] [&::-webkit-scrollbar]:hidden ${
                     isStripDragging
                       ? "cursor-grabbing [&_button]:cursor-grabbing"
                       : stripCanScroll
@@ -1344,20 +1849,39 @@ export default function AppLightbox({
                   }`}
                 >
                   <div className="flex w-fit items-center gap-2">
-                    {images.map((img, idx) => (
-                      <FilmstripThumb
-                        key={img.id}
-                        imageId={img.id}
-                        index={idx}
-                        active={idx === currentIndex}
-                        shouldLoad={
-                          loadedThumbIds.has(img.id) ||
-                          Math.abs(idx - currentIndex) <= 6
-                        }
-                        widthPx={thumbWidths[idx] ?? THUMB_DEFAULT_WIDTH_PX}
-                        onSelect={handleJumpTo}
-                      />
-                    ))}
+                    <div
+                      data-lightbox-filmstrip-track="true"
+                      style={{
+                        width: `${thumbOffsets.totalWidth}px`,
+                        paddingLeft: `${virtualRange.leftSpacerPx}px`,
+                        paddingRight: `${virtualRange.rightSpacerPx}px`,
+                      }}
+                      className="flex shrink-0 items-center gap-2"
+                    >
+                      {virtualRange.endIndex >= virtualRange.startIndex &&
+                        images
+                          .slice(
+                            virtualRange.startIndex,
+                            virtualRange.endIndex + 1
+                          )
+                          .map((img, sliceOffset) => {
+                            const idx = virtualRange.startIndex + sliceOffset;
+                            return (
+                              <FilmstripThumb
+                                key={img.id}
+                                imageId={img.id}
+                                index={idx}
+                                active={idx === currentIndex}
+                                shouldLoad={
+                                  loadedThumbIds.has(img.id) ||
+                                  Math.abs(idx - currentIndex) <= 6
+                                }
+                                widthPx={thumbWidths[idx] ?? THUMB_DEFAULT_WIDTH_PX}
+                                onSelect={handleJumpTo}
+                              />
+                            );
+                          })}
+                    </div>
 
                     {canLoadMore && images.length < displayTotal && (
                       <button
@@ -1408,26 +1932,32 @@ export default function AppLightbox({
               data-docked={isDesktop ? "true" : undefined}
               data-lightbox-pull-hud="true"
               aria-label="图片信息"
-              aria-hidden={!metaOpen}
-              inert={!metaOpen}
+              aria-hidden={chromeHidden || !metaOpen}
+              inert={chromeHidden || !metaOpen}
               onClick={(e) => e.stopPropagation()}
               style={
-                !isDesktop && sheetDragY > 0
+                !isDesktop && metaOpen && sheetDragY > 0
                   ? {
                       transform: `translateY(${sheetDragY}px)`,
                       transition: "none",
                     }
-                  : undefined
+                  : !isDesktop && !metaOpen && sheetPullUpPx > 0
+                    ? {
+                        transform: `translateY(calc(100% - ${sheetPullUpPx}px))`,
+                        opacity: Math.min(1, sheetPullUpPx / 96),
+                        transition: "none",
+                      }
+                    : undefined
               }
               className={
                 isDesktop
                   ? `absolute bottom-0 right-0 top-0 z-[10003] flex w-80 flex-col overflow-hidden border-l border-border bg-surface/95 backdrop-blur-xl transition-[transform,opacity] duration-200 ease-[var(--ease-out)] motion-reduce:transition-opacity ${
-                      metaOpen
+                      metaOpen && !chromeHidden
                         ? "translate-x-0 opacity-100"
                         : "pointer-events-none translate-x-full opacity-0 motion-reduce:translate-x-0"
                     }`
                   : `absolute inset-x-3 bottom-3 z-[10003] flex max-h-[54vh] flex-col overflow-hidden rounded-2xl border border-border bg-surface/95 backdrop-blur-xl transition-[opacity,transform] duration-200 ease-[var(--ease-out)] motion-reduce:transition-opacity ${
-                      metaOpen
+                      metaOpen && !chromeHidden
                         ? "translate-y-0 opacity-100"
                         : "pointer-events-none translate-y-4 opacity-0 motion-reduce:translate-y-0"
                     }`
@@ -1484,7 +2014,7 @@ export default function AppLightbox({
                 </div>
               </div>
 
-              <div className="flex-1 space-y-4 overflow-y-auto px-4 py-3 pb-[max(1rem,env(safe-area-inset-bottom))] text-xs">
+              <div className="flex-1 space-y-4 overflow-y-auto overscroll-contain px-4 py-3 pb-[max(1rem,env(safe-area-inset-bottom))] text-xs">
                 {hasBasicsSection && (
                   <dl
                     data-meta-section="basics"
@@ -1652,7 +2182,7 @@ export default function AppLightbox({
         }}
         on={{
           view: handleView,
-          zoom: ({ zoom }) => setZoomLevel(zoom),
+          zoom: handleZoomChange,
           exiting: () => {
             isExitingRef.current = true;
             if (Math.abs(window.scrollY - savedScrollYRef.current) > 1) {
@@ -1685,7 +2215,7 @@ export default function AppLightbox({
         }}
         controller={{
           ref: controllerRef,
-          closeOnBackdropClick: true,
+          closeOnBackdropClick: isDesktop,
           closeOnPullDown: true,
         }}
         animation={{
@@ -1701,7 +2231,8 @@ export default function AppLightbox({
           zoomInMultiplier: 1.6,
           wheelZoomDistanceFactor: 180,
           pinchZoomV4: true,
-          doubleClickMaxStops: 2,
+          doubleClickDelay: 0,
+          doubleTapDelay: 0,
         }}
         styles={{
           container: {
@@ -1709,10 +2240,10 @@ export default function AppLightbox({
             right: `${dockInsetPx}px`,
           },
           slide: {
-            paddingTop: isDesktop ? "64px" : "60px",
-            paddingBottom: stripOpen ? (isDesktop ? "96px" : "94px") : "20px",
-            paddingLeft: isDesktop ? "76px" : "8px",
-            paddingRight: isDesktop ? "76px" : "8px",
+            paddingTop: stagePadding.paddingTop,
+            paddingBottom: stagePadding.paddingBottom,
+            paddingLeft: stagePadding.paddingLeft,
+            paddingRight: stagePadding.paddingRight,
           },
         }}
         toolbar={{ buttons: [] }}
@@ -1754,17 +2285,17 @@ export default function AppLightbox({
                 type="button"
                 data-lightbox-nav="true"
                 data-lightbox-pull-hud="true"
-                disabled={isZoomed}
-                tabIndex={isZoomed ? -1 : undefined}
-                aria-hidden={isZoomed || undefined}
+                disabled={navHidden}
+                tabIndex={navHidden ? -1 : undefined}
+                aria-hidden={navHidden || undefined}
                 onClick={(e) => {
                   e.stopPropagation();
                   controllerRef.current?.prev();
                 }}
                 aria-label="上一张"
                 title="上一张 (← / A)"
-                className={`absolute left-4 top-1/2 z-10 hidden h-11 w-11 -translate-y-1/2 cursor-pointer items-center justify-center rounded-full border border-border bg-surface/85 text-foreground backdrop-blur-md transition-[background-color,transform,opacity] duration-150 ease-[var(--ease-out)] hover:bg-surface-hover active:scale-95 disabled:pointer-events-none md:flex ${
-                  isZoomed ? "pointer-events-none opacity-0" : "opacity-100"
+                className={`absolute left-4 top-1/2 z-10 hidden h-11 w-11 -translate-y-1/2 cursor-pointer items-center justify-center rounded-full border border-border bg-surface/85 text-foreground backdrop-blur-md transition-[background-color,transform,opacity] duration-150 ease-[var(--ease-out)] motion-reduce:transition-opacity hover:bg-surface-hover active:scale-95 disabled:pointer-events-none md:flex ${
+                  navHidden ? "pointer-events-none opacity-0" : "opacity-100"
                 }`}
               >
                 <ChevronLeft className="h-5 w-5" strokeWidth={1.75} />
@@ -1776,9 +2307,9 @@ export default function AppLightbox({
                 type="button"
                 data-lightbox-nav="true"
                 data-lightbox-pull-hud="true"
-                disabled={isZoomed || (!canGoNext && loadingMore)}
-                tabIndex={isZoomed ? -1 : undefined}
-                aria-hidden={isZoomed || undefined}
+                disabled={navHidden || (!canGoNext && loadingMore)}
+                tabIndex={navHidden ? -1 : undefined}
+                aria-hidden={navHidden || undefined}
                 onClick={(e) => {
                   e.stopPropagation();
                   advanceNext();
@@ -1798,7 +2329,7 @@ export default function AppLightbox({
                       : "加载后续图片"
                 }
                 className={`absolute right-4 top-1/2 z-10 hidden h-11 w-11 -translate-y-1/2 cursor-pointer items-center justify-center rounded-full border border-border bg-surface/85 text-foreground backdrop-blur-md transition-[background-color,transform,opacity] duration-150 ease-[var(--ease-out)] motion-reduce:transition-opacity hover:bg-surface-hover active:scale-95 disabled:pointer-events-none md:flex ${
-                  isZoomed ? "pointer-events-none opacity-0" : "opacity-100"
+                  navHidden ? "pointer-events-none opacity-0" : "opacity-100"
                 }`}
               >
                 {!canGoNext && loadingMore ? (

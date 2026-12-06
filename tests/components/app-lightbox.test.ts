@@ -12,10 +12,13 @@ import {
   LIGHTBOX_DESKTOP_SIDEBAR_WIDTH_PX,
   LIGHTBOX_PULL_DISMISS_DISTANCE_PX,
   LIGHTBOX_PULL_MIN_SCALE,
+  LIGHTBOX_SHEET_OPEN_THRESHOLD_PX,
   computePullDismissState,
+  computeSheetPullUpOffsetPx,
   parsePullOffsetPx,
   resolveImageMetadataSections,
   resolveLightboxHudState,
+  shouldTriggerSheetOpenFromSwipeUp,
 } from "@/lib/lightbox-layout";
 import type { GalleryImage, ImageMeta } from "@/lib/types";
 
@@ -237,10 +240,23 @@ function createFakeStyleMap(): FakeStyleMap {
 interface FakeDomElement {
   attributes: Map<string, string>;
   style: FakeStyleMap;
+  listeners: Map<string, Set<EventListener>>;
+  tagName?: string;
+  scrollWidth?: number;
+  clientWidth?: number;
+  scrollHeight?: number;
+  clientHeight?: number;
+  scrollLeft?: number;
+  scrollTop?: number;
+  parentElement?: FakeDomElement | null;
+  getBoundingClientRect?: () => { left: number; top: number; width: number; height: number };
   querySelector: (selector: string) => FakeDomElement | null;
   setAttribute: (name: string, value: string) => void;
   removeAttribute: (name: string) => void;
   getAttribute: (name: string) => string | null;
+  addEventListener: (type: string, listener: EventListener) => void;
+  removeEventListener: (type: string, listener: EventListener) => void;
+  dispatch: (type: string, event: Record<string, unknown>) => { defaultPrevented: boolean; stopped: boolean };
 }
 
 function createFakeDomElement(
@@ -248,9 +264,19 @@ function createFakeDomElement(
 ): FakeDomElement {
   const attributes = new Map<string, string>();
   const style = createFakeStyleMap();
+  const listeners = new Map<string, Set<EventListener>>();
   return {
     attributes,
     style,
+    listeners,
+    scrollWidth: 0,
+    clientWidth: 0,
+    scrollHeight: 0,
+    clientHeight: 0,
+    scrollLeft: 0,
+    scrollTop: 0,
+    parentElement: null,
+    getBoundingClientRect: () => ({ left: 0, top: 0, width: 1200, height: 900 }),
     querySelector(selector: string) {
       return childrenBySelector?.[selector] ?? null;
     },
@@ -262,6 +288,30 @@ function createFakeDomElement(
     },
     getAttribute(name: string) {
       return attributes.get(name) ?? null;
+    },
+    addEventListener(type: string, listener: EventListener) {
+      if (!listeners.has(type)) listeners.set(type, new Set());
+      listeners.get(type)!.add(listener);
+    },
+    removeEventListener(type: string, listener: EventListener) {
+      listeners.get(type)?.delete(listener);
+    },
+    dispatch(type: string, event: Record<string, unknown>) {
+      let defaultPrevented = false;
+      let stopped = false;
+      const synthetic = {
+        ...event,
+        preventDefault() {
+          defaultPrevented = true;
+        },
+        stopPropagation() {
+          stopped = true;
+        },
+      };
+      for (const listener of Array.from(listeners.get(type) ?? [])) {
+        listener(synthetic as unknown as Event);
+      }
+      return { defaultPrevented, stopped };
     },
   };
 }
@@ -1002,5 +1052,516 @@ describe("AppLightbox component behavior", () => {
       children: createElement("img", { src: "/api/image/1001" }),
     });
     expect(afterSlideContainer.key).toBe("1");
+  });
+
+  it("toggles pure immersive mode on desktop H key, tightens stage padding, inerts HUD, and restores on Esc/I/T", () => {
+    const env = createFakeBrowserEnv({ isDesktop: true });
+    const onClose = vi.fn();
+    const baseProps = {
+      images: SAMPLE_IMAGES,
+      index: 0,
+      total: 2,
+      title: "[Xiuren] No.100 Sample",
+      onClose,
+      onIndexChange: vi.fn(),
+    };
+
+    const initial = renderLightbox(baseProps);
+    const initialSlideStyles = (initial.lightboxProps.styles as {
+      slide: Record<string, string>;
+    }).slide;
+    expect(initialSlideStyles.paddingTop).toBe("64px");
+    expect(initialSlideStyles.paddingLeft).toBe("76px");
+    expect(initial.hudHtml).not.toMatch(/data-lightbox-top-toolbar="true"[^>]*inert=""/);
+
+    // Press H -> enter pure immersive mode
+    const hPress = env.dispatchKeydown("h");
+    expect(hPress.defaultPrevented).toBe(true);
+    const hidden = renderLightbox(baseProps);
+    const hiddenSlideStyles = (hidden.lightboxProps.styles as {
+      slide: Record<string, string>;
+    }).slide;
+    expect(hiddenSlideStyles.paddingTop).toBe("8px");
+    expect(hiddenSlideStyles.paddingBottom).toBe("8px");
+    expect(hiddenSlideStyles.paddingLeft).toBe("8px");
+    expect(hiddenSlideStyles.paddingRight).toBe("8px");
+    expect(hidden.hudHtml).toMatch(/data-lightbox-top-title="true"[^>]*inert=""/);
+    expect(hidden.hudHtml).toMatch(/data-lightbox-top-title="true"[^>]*aria-hidden="true"/);
+    expect(hidden.hudHtml).toMatch(/data-lightbox-top-toolbar="true"[^>]*inert=""/);
+    expect(hidden.hudHtml).toMatch(/data-lightbox-strip="true"[^>]*inert=""/);
+
+    // Press Esc while hidden -> restores HUD first without closing lightbox
+    const firstEsc = env.dispatchKeydown("Escape");
+    expect(firstEsc.defaultPrevented).toBe(true);
+    expect(firstEsc.stopped).toBe(true);
+    expect(onClose).not.toHaveBeenCalled();
+    const restoredAfterEsc = renderLightbox(baseProps);
+    expect(restoredAfterEsc.hudHtml).not.toMatch(
+      /data-lightbox-top-toolbar="true"[^>]*inert=""/
+    );
+
+    // Hide again with H, then press I -> restores HUD and opens metadata sidebar
+    env.dispatchKeydown("H");
+    renderLightbox(baseProps);
+    env.dispatchKeydown("i");
+    const afterI = renderLightbox(baseProps);
+    expect(afterI.hudHtml).not.toMatch(/data-lightbox-top-toolbar="true"[^>]*inert=""/);
+    expect(afterI.hudHtml).not.toMatch(/aria-label="图片信息"[^>]*inert=""/);
+
+    // Hide with H -> also hides metadata sidebar; press T -> restores HUD and keeps strip visible
+    env.dispatchKeydown("h");
+    const hiddenAgain = renderLightbox(baseProps);
+    expect(hiddenAgain.hudHtml).toMatch(/aria-label="图片信息"[^>]*inert=""/);
+    env.dispatchKeydown("t");
+    const afterT = renderLightbox(baseProps);
+    expect(afterT.hudHtml).not.toMatch(/data-lightbox-top-toolbar="true"[^>]*inert=""/);
+    expect(afterT.hudHtml).not.toMatch(/data-lightbox-strip="true"[^>]*inert=""/);
+  });
+
+  it("shows desktop bottom-left transient tabular-nums zoom pill on zoom changes and auto-fades after 2s", () => {
+    vi.useFakeTimers();
+    try {
+      createFakeBrowserEnv({ isDesktop: true });
+      const baseProps = {
+        images: SAMPLE_IMAGES,
+        index: 0,
+        total: 2,
+        title: "[Xiuren] No.100 Sample",
+        onClose: vi.fn(),
+        onIndexChange: vi.fn(),
+      };
+
+      const initial = renderLightbox(baseProps);
+      expect(initial.hudHtml).not.toMatch(/data-lightbox-zoom-pill="true"[^>]*data-visible="true"/);
+
+      const onHandlers = initial.lightboxProps.on as {
+        zoom: (payload: { zoom: number }) => void;
+      };
+      onHandlers.zoom({ zoom: 2 });
+      const zoomed = renderLightbox(baseProps);
+      expect(zoomed.hudHtml).toMatch(/data-lightbox-zoom-pill="true"[^>]*data-visible="true"/);
+      expect(zoomed.hudHtml).toContain("tabular-nums");
+      expect(zoomed.hudHtml).toContain("200%");
+      expect(zoomed.hudHtml).not.toContain("shadow-");
+
+      vi.advanceTimersByTime(1999);
+      const stillVisible = renderLightbox(baseProps);
+      expect(stillVisible.hudHtml).toMatch(
+        /data-lightbox-zoom-pill="true"[^>]*data-visible="true"/
+      );
+
+      vi.advanceTimersByTime(2);
+      const faded = renderLightbox(baseProps);
+      expect(faded.hudHtml).not.toMatch(
+        /data-lightbox-zoom-pill="true"[^>]*data-visible="true"/
+      );
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("handles 3-stage smart double-click zoom via zoomRef and disables YARL default double-click zoom", () => {
+    const env = createFakeBrowserEnv({ isDesktop: true });
+    const changeZoom = vi.fn();
+    const baseProps = {
+      images: [
+        {
+          id: 2001,
+          sort_order: 1,
+          width: 2400,
+          height: 3600,
+          orientation: "portrait",
+          status: "ready",
+        },
+      ],
+      index: 0,
+      total: 1,
+      title: "[Xiuren] No.200 HighRes",
+      onClose: vi.fn(),
+      onIndexChange: vi.fn(),
+    };
+
+    const rendered = renderLightbox(baseProps);
+    const zoomCfg = rendered.lightboxProps.zoom as {
+      ref: { current: unknown };
+      doubleClickDelay?: number;
+      doubleTapDelay?: number;
+    };
+    expect(zoomCfg.doubleClickDelay).toBe(0);
+    expect(zoomCfg.doubleTapDelay).toBe(0);
+
+    // Populate zoomRef as YARL's Zoom plugin would
+    zoomCfg.ref.current = {
+      zoom: 1,
+      minZoom: 1,
+      maxZoom: 8,
+      offsetX: 0,
+      offsetY: 0,
+      disabled: false,
+      zoomIn: vi.fn(),
+      zoomOut: vi.fn(),
+      changeZoom,
+    };
+
+    const imgTarget = {
+      tagName: "IMG",
+      closest: (sel: string) => (sel.includes("yarl__slide_wrapper") ? {} : null),
+    };
+
+    // First double-click (fit 1 -> fill 2)
+    env.containerEl.dispatch("pointerdown", {
+      pointerId: 1,
+      pointerType: "mouse",
+      button: 0,
+      clientX: 600,
+      clientY: 450,
+      timeStamp: 100,
+      target: imgTarget,
+    });
+    env.containerEl.dispatch("pointerup", {
+      pointerId: 1,
+      pointerType: "mouse",
+      button: 0,
+      clientX: 600,
+      clientY: 450,
+      timeStamp: 120,
+      target: imgTarget,
+    });
+    env.containerEl.dispatch("pointerdown", {
+      pointerId: 1,
+      pointerType: "mouse",
+      button: 0,
+      clientX: 602,
+      clientY: 451,
+      timeStamp: 240,
+      target: imgTarget,
+    });
+    env.containerEl.dispatch("pointerup", {
+      pointerId: 1,
+      pointerType: "mouse",
+      button: 0,
+      clientX: 602,
+      clientY: 451,
+      timeStamp: 260,
+      target: imgTarget,
+    });
+
+    expect(changeZoom).toHaveBeenCalledTimes(1);
+    expect(changeZoom.mock.calls[0]?.[0]).toBeCloseTo(2, 2);
+  });
+
+  it("supports mobile single-tap immersive toggle and swipe-up metadata drawer while ignoring drags", () => {
+    vi.useFakeTimers();
+    try {
+      const env = createFakeBrowserEnv({ isDesktop: false });
+      const baseProps = {
+        images: SAMPLE_IMAGES,
+        index: 0,
+        total: 2,
+        title: "[Xiuren] No.100 Sample",
+        onClose: vi.fn(),
+        onIndexChange: vi.fn(),
+      };
+
+      const initial = renderLightbox(baseProps);
+      expect(
+        (initial.lightboxProps.controller as { closeOnBackdropClick?: boolean })
+          .closeOnBackdropClick
+      ).toBe(false);
+
+      const stageTarget = {
+        tagName: "IMG",
+        closest: (sel: string) => (sel.includes("yarl__slide") ? {} : null),
+      };
+
+      // Single tap on photo toggles immersive mode after double-tap delay
+      env.containerEl.dispatch("pointerdown", {
+        pointerId: 10,
+        pointerType: "touch",
+        clientX: 180,
+        clientY: 320,
+        timeStamp: 100,
+        target: stageTarget,
+      });
+      env.containerEl.dispatch("pointerup", {
+        pointerId: 10,
+        pointerType: "touch",
+        clientX: 182,
+        clientY: 321,
+        timeStamp: 140,
+        target: stageTarget,
+      });
+      vi.advanceTimersByTime(320);
+
+      const immersive = renderLightbox(baseProps);
+      expect(immersive.hudHtml).toMatch(
+        /data-lightbox-top-toolbar="true"[^>]*inert=""/
+      );
+
+      // Swipe up past threshold opens mobile Image Metadata drawer and restores chrome
+      env.containerEl.dispatch("pointerdown", {
+        pointerId: 11,
+        pointerType: "touch",
+        clientX: 180,
+        clientY: 500,
+        timeStamp: 1000,
+        target: stageTarget,
+      });
+      env.containerEl.dispatch("pointermove", {
+        pointerId: 11,
+        pointerType: "touch",
+        clientX: 182,
+        clientY: 420,
+        timeStamp: 1060,
+        target: stageTarget,
+      });
+      env.containerEl.dispatch("pointerup", {
+        pointerId: 11,
+        pointerType: "touch",
+        clientX: 182,
+        clientY: 410,
+        timeStamp: 1100,
+        target: stageTarget,
+      });
+
+      const sheetOpened = renderLightbox(baseProps);
+      expect(sheetOpened.hudHtml).not.toMatch(/aria-label="图片信息"[^>]*inert=""/);
+      expect(sheetOpened.hudHtml).not.toMatch(
+        /data-lightbox-top-toolbar="true"[^>]*inert=""/
+      );
+
+      // Esc closes mobile sheet, re-applies inert, and keeps lightbox open
+      env.dispatchKeydown("Escape");
+      const sheetClosed = renderLightbox(baseProps);
+      expect(sheetClosed.hudHtml).toMatch(/aria-label="图片信息"[^>]*inert=""/);
+
+      // Horizontal drag must NOT toggle immersive chrome
+      env.containerEl.dispatch("pointerdown", {
+        pointerId: 12,
+        pointerType: "touch",
+        clientX: 220,
+        clientY: 320,
+        timeStamp: 2000,
+        target: stageTarget,
+      });
+      env.containerEl.dispatch("pointerup", {
+        pointerId: 12,
+        pointerType: "touch",
+        clientX: 140,
+        clientY: 322,
+        timeStamp: 2080,
+        target: stageTarget,
+      });
+      vi.advanceTimersByTime(320);
+      const afterDrag = renderLightbox(baseProps);
+      expect(afterDrag.hudHtml).not.toMatch(
+        /data-lightbox-top-toolbar="true"[^>]*inert=""/
+      );
+
+      // Double-tap zooms via smart zoom and must NOT toggle immersive chrome
+      const zoomCfg = afterDrag.lightboxProps.zoom as {
+        ref: { current: unknown };
+      };
+      const changeZoom = vi.fn();
+      zoomCfg.ref.current = {
+        zoom: 1,
+        minZoom: 1,
+        maxZoom: 8,
+        offsetX: 0,
+        offsetY: 0,
+        disabled: false,
+        zoomIn: vi.fn(),
+        zoomOut: vi.fn(),
+        changeZoom,
+      };
+      env.containerEl.dispatch("pointerdown", {
+        pointerId: 13,
+        pointerType: "touch",
+        clientX: 180,
+        clientY: 300,
+        timeStamp: 3000,
+        target: stageTarget,
+      });
+      env.containerEl.dispatch("pointerup", {
+        pointerId: 13,
+        pointerType: "touch",
+        clientX: 180,
+        clientY: 300,
+        timeStamp: 3030,
+        target: stageTarget,
+      });
+      env.containerEl.dispatch("pointerdown", {
+        pointerId: 14,
+        pointerType: "touch",
+        clientX: 182,
+        clientY: 301,
+        timeStamp: 3160,
+        target: stageTarget,
+      });
+      env.containerEl.dispatch("pointerup", {
+        pointerId: 14,
+        pointerType: "touch",
+        clientX: 182,
+        clientY: 301,
+        timeStamp: 3210,
+        target: stageTarget,
+      });
+      vi.advanceTimersByTime(350);
+      expect(changeZoom).toHaveBeenCalledTimes(1);
+      const afterDoubleTap = renderLightbox(baseProps);
+      expect(afterDoubleTap.hudHtml).not.toMatch(
+        /data-lightbox-top-toolbar="true"[^>]*inert=""/
+      );
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("centers virtualized filmstrip window when jumping directly to index 80 in a 120-image gallery", () => {
+    createFakeBrowserEnv({ isDesktop: true });
+    const manyImages: GalleryImage[] = Array.from({ length: 120 }, (_, i) => ({
+      id: 6000 + i,
+      sort_order: i + 1,
+      width: 1200,
+      height: 1800,
+      orientation: "portrait",
+      status: "ready",
+    }));
+
+    const rendered = renderLightbox({
+      images: manyImages,
+      index: 80,
+      total: 120,
+      title: "[Xiuren] No.999 Mid Jump",
+      onClose: vi.fn(),
+      onIndexChange: vi.fn(),
+    });
+
+    const mountedThumbs = rendered.hudHtml.match(/data-thumb-index="\d+"/g) ?? [];
+    expect(mountedThumbs.length).toBeGreaterThan(10);
+    expect(mountedThumbs.length).toBeLessThan(48);
+    expect(rendered.hudHtml).toContain('data-thumb-index="80"');
+    expect(rendered.hudHtml).toContain("/api/image/6080");
+    expect(rendered.hudHtml).not.toContain('data-thumb-index="0"');
+    expect(rendered.hudHtml).not.toContain("/api/image/6000");
+    expect(rendered.hudHtml).not.toContain('data-thumb-index="119"');
+  });
+
+  it("virtualizes bottom filmstrip DOM on 120-image galleries while preserving on-demand thumbnail window", () => {
+    createFakeBrowserEnv({ isDesktop: true });
+    const manyImages: GalleryImage[] = Array.from({ length: 120 }, (_, i) => ({
+      id: 5000 + i,
+      sort_order: i + 1,
+      width: 1200,
+      height: 1800,
+      orientation: "portrait",
+      status: "ready",
+    }));
+
+    const rendered = renderLightbox({
+      images: manyImages,
+      index: 0,
+      total: 120,
+      title: "[Xiuren] No.999 Long Set",
+      onClose: vi.fn(),
+      onIndexChange: vi.fn(),
+    });
+
+    const mountedThumbs = rendered.hudHtml.match(/data-thumb-index="\d+"/g) ?? [];
+    const loadedThumbImgs = rendered.hudHtml.match(/src="\/api\/image\/5\d+"/g) ?? [];
+
+    // Mounted DOM nodes must be strictly windowed (well below 120)
+    expect(mountedThumbs.length).toBeGreaterThan(10);
+    expect(mountedThumbs.length).toBeLessThan(45);
+    // On-demand image requests must never bulk-fetch all 120 thumbnails
+    expect(loadedThumbImgs.length).toBeGreaterThan(0);
+    expect(loadedThumbImgs.length).toBeLessThan(35);
+    // Far-away index 100 must NOT be mounted or fetched
+    expect(rendered.hudHtml).not.toContain('data-thumb-index="100"');
+    expect(rendered.hudHtml).not.toContain("/api/image/5100");
+    // Canonical Image URL without cache-busting query
+    expect(rendered.hudHtml).not.toContain("?r=");
+  });
+
+  it("attaches iOS Safari gesturestart containment to the lightbox portal when open", () => {
+    const env = createFakeBrowserEnv({ isDesktop: false });
+    renderLightbox({
+      images: SAMPLE_IMAGES,
+      index: 0,
+      total: 2,
+      title: "[Xiuren] No.100 Sample",
+      onClose: vi.fn(),
+      onIndexChange: vi.fn(),
+    });
+
+    const gesture = env.portalEl.dispatch("gesturestart", { target: env.portalEl });
+    expect(gesture.defaultPrevented).toBe(true);
+  });
+});
+
+describe("lightbox immersive HUD & mobile swipe-up pure helpers", () => {
+  it("hides all HUD, removes dock inset, and tightens stage padding when chromeVisible is false", () => {
+    const immersive = resolveLightboxHudState({
+      isDesktop: true,
+      metaOpen: true,
+      stripOpen: true,
+      zoomLevel: 1,
+      chromeVisible: false,
+    });
+    expect(immersive.chromeHidden).toBe(true);
+    expect(immersive.topHudHidden).toBe(true);
+    expect(immersive.navHidden).toBe(true);
+    expect(immersive.stripHidden).toBe(true);
+    expect(immersive.stripInert).toBe(true);
+    expect(immersive.desktopDocked).toBe(false);
+    expect(immersive.dockInsetPx).toBe(0);
+    expect(immersive.stagePadding).toEqual({
+      paddingTop: "8px",
+      paddingBottom: "8px",
+      paddingLeft: "8px",
+      paddingRight: "8px",
+    });
+  });
+
+  it("evaluates mobile swipe-up thresholds and respects reduced-motion pull preview", () => {
+    expect(LIGHTBOX_SHEET_OPEN_THRESHOLD_PX).toBeGreaterThanOrEqual(48);
+    expect(
+      shouldTriggerSheetOpenFromSwipeUp({
+        deltaX: 4,
+        deltaY: -72,
+        durationMs: 250,
+      })
+    ).toBe(true);
+    // Horizontal swipe must not open metadata sheet
+    expect(
+      shouldTriggerSheetOpenFromSwipeUp({
+        deltaX: -90,
+        deltaY: -65,
+        durationMs: 200,
+      })
+    ).toBe(false);
+    // Downward pull must not open metadata sheet (reserved for pull-to-dismiss)
+    expect(
+      shouldTriggerSheetOpenFromSwipeUp({
+        deltaX: 0,
+        deltaY: 80,
+        durationMs: 200,
+      })
+    ).toBe(false);
+    // Reduced motion suppresses intermediate displacement while still opening at release
+    expect(
+      computeSheetPullUpOffsetPx({
+        deltaX: 2,
+        deltaY: -40,
+        reducedMotion: true,
+      })
+    ).toBe(0);
+    expect(
+      computeSheetPullUpOffsetPx({
+        deltaX: 2,
+        deltaY: -40,
+        reducedMotion: false,
+      })
+    ).toBe(40);
   });
 });
