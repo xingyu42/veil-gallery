@@ -123,6 +123,8 @@ describe("Account & Personal Library architectural boundaries", () => {
       "src/components/MasonryGrid.tsx",
       "src/components/GalleryCard.tsx",
       "src/components/HomeFeed.tsx",
+      "src/components/HomeCategoryPicker.tsx",
+      "src/components/ModalDialog.tsx",
       "src/components/SearchClient.tsx",
       "src/components/SearchHistoryDropdown.tsx",
       "src/components/TagAutocompleteInput.tsx",
