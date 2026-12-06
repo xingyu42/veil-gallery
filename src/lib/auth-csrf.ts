@@ -121,16 +121,26 @@ function resolveExpectedOrigin(req: Request): string | null {
 }
 
 /**
- * Verify that the request's `Origin` (or fallback `Referer`) matches the target site's
+ * Verify that the request is same-origin using Fetch Metadata (`Sec-Fetch-Site`)
+ * when present, falling back to `Origin` / `Referer` against the target site's
  * normalized origin (`Host` / `x-forwarded-host` + `x-forwarded-proto`).
  */
 export function verifySameOrigin(req: Request): boolean {
+  const originHeader = req.headers.get("origin");
+  if (originHeader !== null && parseHttpOrigin(originHeader) === null) {
+    return false;
+  }
+
+  const secFetchSite = req.headers.get("sec-fetch-site")?.trim().toLowerCase();
+  if (secFetchSite) {
+    return secFetchSite === "same-origin";
+  }
+
   const expectedOrigin = resolveExpectedOrigin(req);
   if (!expectedOrigin) {
     return false;
   }
 
-  const originHeader = req.headers.get("origin");
   if (originHeader !== null) {
     const requestOrigin = parseHttpOrigin(originHeader);
     return requestOrigin !== null && requestOrigin === expectedOrigin;

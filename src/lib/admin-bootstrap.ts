@@ -112,7 +112,7 @@ export function bootstrapInitialAdminSafely(): Promise<void> {
   if (!bootstrapPromise) {
     bootstrapPromise = (async () => {
       try {
-        const db = getDb();
+        const db = getDb({ timeoutMs: 15_000 });
         if (!db) return;
         await ensureInitialAdmin(db);
       } catch (error) {

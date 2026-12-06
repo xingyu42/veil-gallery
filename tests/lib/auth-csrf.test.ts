@@ -98,6 +98,59 @@ describe("auth-csrf", () => {
     ).toBe(false);
   });
 
+  it("trusts browser Fetch Metadata Sec-Fetch-Site for reverse-proxied origins while blocking cross-site requests", () => {
+    expect(
+      verifySameOrigin(
+        makePost("https://gallery.zelvant.xyz/api/auth/login", {
+          host: "gallery.zelvant.xyz",
+          "x-forwarded-host": "gallery.zelvant.xyz",
+          "x-forwarded-proto": "https",
+          origin: "https://mirror-cdn.example.com",
+          "sec-fetch-site": "same-origin",
+        })
+      )
+    ).toBe(true);
+
+    expect(
+      verifySameOrigin(
+        makePost("https://gallery.zelvant.xyz/api/auth/login", {
+          host: "gallery.zelvant.xyz",
+          origin: "https://gallery.zelvant.xyz",
+          "sec-fetch-site": "cross-site",
+        })
+      )
+    ).toBe(false);
+
+    expect(
+      verifySameOrigin(
+        makePost("https://gallery.zelvant.xyz/api/auth/login", {
+          host: "gallery.zelvant.xyz",
+          origin: "https://sub.zelvant.xyz",
+          "sec-fetch-site": "same-site",
+        })
+      )
+    ).toBe(false);
+
+    expect(
+      verifySameOrigin(
+        makePost("https://gallery.zelvant.xyz/api/auth/login", {
+          host: "gallery.zelvant.xyz",
+          origin: "null",
+          "sec-fetch-site": "same-origin",
+        })
+      )
+    ).toBe(false);
+
+    expect(
+      verifySameOrigin(
+        makePost("https://gallery.zelvant.xyz/api/auth/login", {
+          host: "gallery.zelvant.xyz",
+          "sec-fetch-site": "none",
+        })
+      )
+    ).toBe(false);
+  });
+
   it("checks Content-Type for application/json strictly", () => {
     expect(
       requireJsonBody(
