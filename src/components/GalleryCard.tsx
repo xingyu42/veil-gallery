@@ -66,12 +66,14 @@ export default function GalleryCard({
   ratioOverride,
   onRatioDetected,
   itemAction,
+  rank,
 }: {
   gallery: GalleryListItem;
   priority?: boolean;
   ratioOverride?: number;
   onRatioDetected?: (id: number, ratio: number) => void;
   itemAction?: GalleryCardAction;
+  rank?: number;
 }) {
   const coverId = gallery.cover?.image_id ?? null;
   const title = gallery.title || `图集 #${gallery.id}`;
@@ -224,6 +226,12 @@ export default function GalleryCard({
   const itemActionAriaLabel = itemAction
     ? `${itemAction.label} ${parsed.primaryTitle}`
     : "";
+  const validRank =
+    typeof rank === "number" && Number.isInteger(rank) && rank > 0
+      ? rank
+      : null;
+  const formattedRank =
+    validRank !== null ? String(validRank).padStart(2, "0") : null;
 
   return (
     <article
@@ -343,6 +351,19 @@ export default function GalleryCard({
       </div>
 
       <div className="mt-1.5 flex items-center justify-between gap-1.5 px-0.5">
+        {formattedRank && validRank !== null && (
+          <span
+            data-popular-rank={validRank}
+            aria-label={`第 ${validRank} 名`}
+            className={`shrink-0 font-mono text-xs tabular-nums tracking-tight ${
+              validRank <= 3
+                ? "font-semibold text-foreground"
+                : "text-subtle"
+            }`}
+          >
+            {formattedRank}
+          </span>
+        )}
         <Link
           href={href}
           target="_blank"
