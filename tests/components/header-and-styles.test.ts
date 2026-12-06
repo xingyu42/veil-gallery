@@ -27,6 +27,8 @@ const harness = vi.hoisted(() => ({
   authValue: null as AuthContextValue | null,
   stateSlots: [] as HookSlot[],
   stateCursor: 0,
+  refSlots: [] as Array<{ current: unknown }>,
+  refCursor: 0,
   passiveEffects: [] as EffectSlot[],
   passiveCursor: 0,
   contextCursor: 0,
@@ -84,6 +86,25 @@ vi.mock("react", async (importOriginal) => {
       }
       const slot = harness.stateSlots[idx] as HookSlot<S>;
       return [slot.value, slot.setter!] as const;
+    },
+    useRef<T>(initial: T) {
+      if (!harness.enabled) {
+        return original.useRef(initial);
+      }
+      const idx = harness.refCursor++;
+      if (!(idx in harness.refSlots)) {
+        harness.refSlots[idx] = { current: initial };
+      }
+      return harness.refSlots[idx] as { current: T };
+    },
+    useCallback<T extends (...args: never[]) => unknown>(
+      fn: T,
+      deps: readonly unknown[]
+    ): T {
+      if (!harness.enabled) {
+        return original.useCallback(fn, deps);
+      }
+      return fn;
     },
     useEffect(create: () => (() => void) | void, deps?: readonly unknown[]) {
       if (!harness.enabled) {
@@ -177,6 +198,8 @@ function resetHarness() {
   }
   harness.stateSlots = [];
   harness.stateCursor = 0;
+  harness.refSlots = [];
+  harness.refCursor = 0;
   harness.passiveEffects = [];
   harness.passiveCursor = 0;
   harness.contextCursor = 0;
@@ -190,6 +213,7 @@ function renderHeader(auth: AuthContextValue): ReactElement {
     let tree!: ReactElement;
     for (let pass = 0; pass < 6; pass++) {
       harness.stateCursor = 0;
+      harness.refCursor = 0;
       harness.passiveCursor = 0;
       harness.contextCursor = 0;
       harness.needsRerender = false;
