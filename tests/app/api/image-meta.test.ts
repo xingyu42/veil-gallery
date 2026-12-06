@@ -71,7 +71,6 @@ describe("GET /api/image/[id]/meta", () => {
     await expect(res.json()).resolves.toEqual(meta);
 
     expect(mocks.after).toHaveBeenCalledTimes(1);
-    // DB write happens inside after(), not synchronously before response
     expect(queries).toHaveLength(0);
 
     const task = mocks.after.mock.calls[0]![0] as () => Promise<void>;
@@ -111,7 +110,6 @@ describe("GET /api/image/[id]/meta", () => {
     const meta = makeMeta();
     mocks.getImageMeta.mockResolvedValue(meta);
 
-    // 1. Unconfigured Neon
     mocks.getDb.mockReturnValue(null);
     const res1 = await GET(
       new Request("http://localhost:3000/api/image/12345/meta"),
@@ -123,7 +121,6 @@ describe("GET /api/image/[id]/meta", () => {
       (mocks.after.mock.calls[0]![0] as () => Promise<void>)()
     ).resolves.toBeUndefined();
 
-    // 2. DB throws inside after()
     vi.clearAllMocks();
     const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
     mocks.getImageMeta.mockResolvedValue(meta);

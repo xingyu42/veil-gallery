@@ -2,25 +2,21 @@ import { NextRequest } from "next/server";
 import { buildAdminAuditCteFragment } from "@/lib/admin-audit";
 import { createAdminMethodGuard, requireAdminContext } from "@/lib/admin-auth";
 import { resolveAdminUserActionTarget } from "@/lib/admin-users";
-import { authUnavailableResponse, guardSameOrigin } from "@/lib/auth-http";
-import { clearUserDisabledCache } from "@/lib/auth-session";
+import { authUnavailableResponse } from "@/lib/auth-http";
+import {
+  clearUserDisabledCache,
+  parseStrictPositiveInt,
+} from "@/lib/auth-session";
 import { sanitizeDbErrorMessage } from "@/lib/db-error";
 
 export const runtime = "nodejs";
 
-/**
- * Unban (re-enable) a disabled Member account by clearing `disabled_at` and `disabled_reason`.
- * Stealth-404 protected for Visitors and non-admin Members.
- */
 export async function POST(
   req: NextRequest,
   context: { params: Promise<{ id: string }> }
 ) {
-  const ctx = await requireAdminContext(req);
+  const ctx = await requireAdminContext(req, { mutation: "same-origin" });
   if (!ctx.ok) return ctx.response;
-
-  const guardError = guardSameOrigin(req);
-  if (guardError) return ctx.withRefreshedCookie(guardError);
 
   const { id } = await context.params;
 
@@ -65,11 +61,8 @@ export async function POST(
       return ctx.json({ error: "不能对管理员或当前账号执行此操作" }, 400);
     }
 
-    const parsedVersion = Number(rows[0]?.session_version);
     const sessionVersion =
-      Number.isSafeInteger(parsedVersion) && parsedVersion >= 1
-        ? parsedVersion
-        : undefined;
+      parseStrictPositiveInt(rows[0]?.session_version) ?? undefined;
     await clearUserDisabledCache(target.id, sessionVersion);
 
     return ctx.json({ ok: true }, 200);

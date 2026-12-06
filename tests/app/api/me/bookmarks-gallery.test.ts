@@ -202,7 +202,6 @@ describe("PUT / DELETE /api/me/bookmarks/[galleryId]", () => {
     expect(queries[0]!.params).toEqual([21, 447]);
     expect(mocks.scheduleMissingGalleryEnrichment).toHaveBeenCalledWith(db, 447);
 
-    // Private isolation check: bookmarks must NEVER affect /popular or Redis gallery:pv*
     expect(mocks.recordGalleryView).not.toHaveBeenCalled();
     expect(mocks.adjustGalleryPopularityScore).not.toHaveBeenCalled();
     expect(mocks.redisIncr).not.toHaveBeenCalled();

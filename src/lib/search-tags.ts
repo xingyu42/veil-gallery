@@ -245,7 +245,6 @@ export async function syncTags(
     }
   }
 
-  // Verify paused pagination boundary before trusting a non-zero checkpoint offset
   if (activeCheckpoint && offset > 0) {
     if (activeCheckpoint.boundaryTagId == null) {
       console.warn(
@@ -384,8 +383,6 @@ export async function syncTags(
   );
 
   if (total > 0 && (totalChangedDuringRun || (startedFromZero && seenIdSet.size !== total))) {
-    // Clear stale checkpoint so next run restarts cleanly from offset 0
-    // rather than recording lastFullSyncAt or deleting valid shifted tags.
     if (existingCursor || activeCheckpoint) {
       await upsertSyncState(db, TAGS_CURSOR_KEY, {
         total: existingCursor?.total ?? 0,
@@ -412,7 +409,6 @@ export async function syncTags(
   if (startedFromZero && total > 0) {
     const seenIdsArray = Array.from(seenIdSet);
     if (pagesFetched === 1) {
-      // Single-page snapshot has no inter-page offset drift, so unseen DB tags can be removed directly.
       await db.query(
         `DELETE FROM tags AS t
          WHERE NOT EXISTS (
@@ -545,9 +541,6 @@ async function executeRankedTagSearch(
   const prefixNorm = `${escapeLikePattern(normalizedQuery)}%`;
   const subNorm = `%${escapeLikePattern(normalizedQuery)}%`;
 
-  // Parameter slots:
-  // $1: exactRaw, $2: prefixRaw, $3: subRaw
-  // $4: exactNorm, $5: prefixNorm, $6: subNorm (when hasNormalized)
   const params: unknown[] = [exactRaw, prefixRaw, subRaw];
   if (hasNormalized) {
     params.push(exactNorm, prefixNorm, subNorm);

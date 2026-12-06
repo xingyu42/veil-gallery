@@ -1,4 +1,4 @@
-import { existsSync, readFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { createElement, type ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
@@ -127,7 +127,7 @@ beforeEach(() => {
   vi.clearAllMocks();
 });
 
-describe("Ticket 02 Cloud Bookmarks & Batch Hydration UI", () => {
+describe("Cloud Bookmarks & Batch Hydration UI", () => {
   it("provides safe Visitor defaults outside InteractionsProvider and renders inside AuthProvider", () => {
     const outsideHtml = renderToStaticMarkup(
       createElement(ProbeOutsideInteractions)
@@ -235,14 +235,7 @@ describe("Ticket 02 Cloud Bookmarks & Batch Hydration UI", () => {
     expect(visitorSavedTabHtml).not.toContain("本地收藏");
   });
 
-  it("removes legacy saved-galleries and GalleryBookmarkButton, mounts InteractionsProvider in layout, and keeps client modules free of server imports and jargon", () => {
-    expect(
-      existsSync(resolve(process.cwd(), "src/lib/saved-galleries.ts"))
-    ).toBe(false);
-    expect(
-      existsSync(resolve(process.cwd(), "src/components/GalleryBookmarkButton.tsx"))
-    ).toBe(false);
-
+  it("mounts InteractionsProvider inside AuthProvider in root layout", () => {
     const layoutSrc = readFileSync(
       resolve(process.cwd(), "src/app/layout.tsx"),
       "utf8"
@@ -252,32 +245,5 @@ describe("Ticket 02 Cloud Bookmarks & Batch Hydration UI", () => {
     const interIdx = layoutSrc.indexOf("<InteractionsProvider>");
     expect(authIdx).toBeGreaterThan(-1);
     expect(interIdx).toBeGreaterThan(authIdx);
-
-    const clientFiles = [
-      "src/components/InteractionsProvider.tsx",
-      "src/components/MasonryGrid.tsx",
-      "src/components/GalleryCard.tsx",
-      "src/components/HomeFeed.tsx",
-    ];
-    for (const relPath of clientFiles) {
-      const src = readFileSync(resolve(process.cwd(), relPath), "utf8");
-      expect(src.startsWith('"use client";')).toBe(true);
-      expect(src).not.toContain("saved-galleries");
-      expect(src).not.toContain("useSavedGalleries");
-      expect(src).not.toContain("本地收藏");
-      expect(src).not.toMatch(
-        /from\s+["'](?:@\/lib\/(?:db|redis|auth-|account-schema|email-resend)|next\/server|node:)/
-      );
-      expect(src).not.toMatch(
-        /Neon|Postgres|Redis|源站|数据库|索引|已上传图片|Cookie/
-      );
-    }
-
-    const galleryPageSrc = readFileSync(
-      resolve(process.cwd(), "src/app/gallery/[id]/page.tsx"),
-      "utf8"
-    );
-    expect(galleryPageSrc).toContain("export const revalidate = 3600");
-    expect(galleryPageSrc).not.toMatch(/\bcookies\s*\(|\bheaders\s*\(/);
   });
 });

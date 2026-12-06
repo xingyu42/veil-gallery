@@ -16,10 +16,6 @@ import { sanitizeDbErrorMessage } from "@/lib/db-error";
 
 export const runtime = "nodejs";
 
-/**
- * Update Member privacy preferences (e.g. `historyPaused`) and evict
- * every cached Redis session for this Member so all devices refresh immediately.
- */
 export async function PATCH(req: NextRequest) {
   const guardError = guardJsonMutation(req);
   if (guardError) return guardError;

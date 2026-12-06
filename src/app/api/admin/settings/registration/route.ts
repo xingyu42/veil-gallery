@@ -2,7 +2,6 @@ import { NextRequest } from "next/server";
 import { createAdminMethodGuard, requireAdminContext } from "@/lib/admin-auth";
 import {
   authUnavailableResponse,
-  guardJsonMutation,
   parseJsonObject,
 } from "@/lib/auth-http";
 import { sanitizeDbErrorMessage } from "@/lib/db-error";
@@ -13,10 +12,6 @@ import {
 
 export const runtime = "nodejs";
 
-/**
- * Read current open-registration pause status for `/admin` members tab.
- * Stealth-404 protected for Visitors and non-admin Members.
- */
 export async function GET(req: NextRequest) {
   const ctx = await requireAdminContext(req);
   if (!ctx.ok) return ctx.response;
@@ -25,17 +20,9 @@ export async function GET(req: NextRequest) {
   return ctx.json({ registrationPaused }, 200);
 }
 
-/**
- * Toggle site-wide open-registration switch (`registrationPaused`),
- * refreshing Redis `site:controls` and appending an Audit Log entry.
- * Stealth-404 protected for Visitors and non-admin Members.
- */
 export async function PATCH(req: NextRequest) {
-  const ctx = await requireAdminContext(req);
+  const ctx = await requireAdminContext(req, { mutation: "json" });
   if (!ctx.ok) return ctx.response;
-
-  const guardError = guardJsonMutation(req);
-  if (guardError) return ctx.withRefreshedCookie(guardError);
 
   const body = await parseJsonObject(req);
   if (!body || typeof body.paused !== "boolean") {

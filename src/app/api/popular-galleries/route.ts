@@ -1,25 +1,12 @@
 import { NextRequest, NextResponse } from "next/server";
-import {
-  getPopularGalleries,
-  POPULAR_WINDOWS,
-  type PopularWindow,
-} from "@/lib/gallery-views";
+import { normalizePopularWindow } from "@/lib/account-types";
+import { getPopularGalleries } from "@/lib/gallery-views";
 
 export const runtime = "nodejs";
 
-/**
- * Paginated popular boards (?window=day|week|month|all&limit=&offset=).
- * Backs the /popular infinite scroll; also usable by other clients.
- */
 export async function GET(req: NextRequest) {
   const sp = req.nextUrl.searchParams;
-
-  const rawWindow = sp.get("window") ?? "all";
-  const window = (
-    POPULAR_WINDOWS.includes(rawWindow as PopularWindow)
-      ? rawWindow
-      : "all"
-  ) as PopularWindow;
+  const window = normalizePopularWindow(sp.get("window"), "all");
 
   const limit = Math.min(
     24,

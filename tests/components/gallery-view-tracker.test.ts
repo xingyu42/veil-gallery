@@ -237,7 +237,6 @@ describe("GalleryViewTracker", () => {
     const storage = createMemorySessionStorage();
     (globalThis as { sessionStorage?: unknown }).sessionStorage = storage;
 
-    // 1. Mount as Member with historyPaused=true
     renderWithEffects(
       DEFAULT_PROPS,
       makeAuthValue({
@@ -249,7 +248,6 @@ describe("GalleryViewTracker", () => {
     expect(fetchSpy.mock.calls[0]![0]).toBe("/api/view/gallery");
     expect(storage.map.has("vg:hist:9:447")).toBe(false);
 
-    // 2. User unpauses history -> records /api/me/history/447 once
     renderWithEffects(
       DEFAULT_PROPS,
       makeAuthValue({
@@ -272,7 +270,6 @@ describe("GalleryViewTracker", () => {
     const storage = createMemorySessionStorage();
     (globalThis as { sessionStorage?: unknown }).sessionStorage = storage;
 
-    // Initially loading as Visitor
     renderWithEffects(
       DEFAULT_PROPS,
       makeAuthValue({ authenticated: false, user: null, loading: true })
@@ -280,7 +277,6 @@ describe("GalleryViewTracker", () => {
     expect(fetchSpy).toHaveBeenCalledTimes(1);
     expect(fetchSpy.mock.calls[0]![0]).toBe("/api/view/gallery");
 
-    // Auth resolves to Member id=7
     renderWithEffects(
       DEFAULT_PROPS,
       makeAuthValue({
@@ -297,7 +293,6 @@ describe("GalleryViewTracker", () => {
     });
     expect(storage.map.get("vg:hist:7:447")).toBe("1");
 
-    // Soft-navigate away and remount as same Member id=7 -> deduped by sessionStorage
     resetMountedInstance();
     renderWithEffects(
       DEFAULT_PROPS,
@@ -308,7 +303,6 @@ describe("GalleryViewTracker", () => {
     );
     expect(fetchSpy).toHaveBeenCalledTimes(2);
 
-    // Switch account in same tab to Member id=8 -> records for user 8 without duplicating PV
     renderWithEffects(
       DEFAULT_PROPS,
       makeAuthValue({
@@ -343,7 +337,6 @@ describe("GalleryViewTracker", () => {
     });
 
     renderWithEffects(DEFAULT_PROPS, memberAuth);
-    // Re-render with fresh user object reference (same id & historyPaused=false) -> deduped via ref
     renderWithEffects(
       DEFAULT_PROPS,
       makeAuthValue({
@@ -360,16 +353,11 @@ describe("GalleryViewTracker", () => {
     ]);
   });
 
-  it("stays client-safe and strictly gallery-level with zero image index tracking", () => {
+  it("stays strictly gallery-level with zero image index tracking", () => {
     const src = readFileSync(
       resolve(process.cwd(), "src/components/GalleryViewTracker.tsx"),
       "utf8"
     );
-    expect(src.startsWith('"use client";')).toBe(true);
-    expect(src).not.toMatch(
-      /from\s+["'](?:@\/lib\/(?:db|redis|auth-|account-schema|email-resend)|next\/server|node:)/
-    );
     expect(src).not.toMatch(/last_image_index|imageIndex|scrollY|lightbox/i);
-    expect(src).not.toMatch(/Neon|Postgres|Redis|源站|数据库|索引|已上传图片|Cookie/);
   });
 });

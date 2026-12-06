@@ -26,9 +26,6 @@ import {
 
 export const runtime = "nodejs";
 
-/**
- * Request a 6-digit verification code to bind or rebind the Member's optional email.
- */
 export async function POST(req: NextRequest) {
   const guardError = guardJsonMutation(req);
   if (guardError) return guardError;
@@ -50,7 +47,6 @@ export async function POST(req: NextRequest) {
     return authJson({ error: emailCheck.error }, 400);
   }
 
-  // Enforce email + IP rate limits BEFORE touching Neon or running scrypt password checks.
   const rateLimitError = await guardEmailSendRateLimits(
     req,
     "bind_email",
@@ -92,7 +88,6 @@ export async function POST(req: NextRequest) {
     return clearSessionCookie(authJson({ error: "请先登录" }, 401));
   }
 
-  // Rebind guard: already-bound accounts must verify currentPassword and choose a different email.
   if (currentUser.email_lower !== null && currentUser.email_lower !== undefined) {
     if (!sensitivePasswordRateLimitChecked) {
       const passwordRateLimitErr = await guardSensitivePasswordRateLimit(ctx.user.id);

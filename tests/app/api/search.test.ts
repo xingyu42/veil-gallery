@@ -253,7 +253,6 @@ describe("GET /api/search", () => {
     });
     mocks.getDb.mockReturnValue({ query });
 
-    // Pure category browse without q
     const categoryOnlyRes = await GET(makeRequest("category=Cosplay&limit=12&offset=0"));
     expect(categoryOnlyRes.status).toBe(200);
     const categoryOnlyBody = await categoryOnlyRes.json();
@@ -265,7 +264,6 @@ describe("GET /api/search", () => {
     expect(categoryOnlySql.sql).toMatch(/category\s*=\s*\$1/i);
     expect(categoryOnlySql.params).toEqual(["Cosplay", 13, 0]);
 
-    // Combined q + category with matched_categories capped at 6 (exact match ranked first)
     executed.length = 0;
     const combinedRes = await GET(
       makeRequest(`q=${encodeURIComponent("Cosplay")}&category=Cosplay&limit=12&offset=0`)
@@ -432,7 +430,6 @@ describe("GET /api/search", () => {
     expect(singleSql.sql).toMatch(/tags\s*@>\s*ARRAY\[\$\d+\]::text\[\]/i);
     expect(singleSql.params).toContain("%丝袜%");
 
-    // Multi-tag with duplicate tag + q + category
     executed.length = 0;
     const res = await GET(
       makeRequest(

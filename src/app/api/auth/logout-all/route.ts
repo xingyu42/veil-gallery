@@ -13,9 +13,6 @@ import { sanitizeDbErrorMessage } from "@/lib/db-error";
 
 export const runtime = "nodejs";
 
-/**
- * Revoke every active session for the signed-in Member and clear `vg_session`.
- */
 export async function POST(req: NextRequest) {
   const originError = guardSameOrigin(req);
   if (originError) return originError;

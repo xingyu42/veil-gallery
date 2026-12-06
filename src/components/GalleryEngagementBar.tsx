@@ -10,13 +10,12 @@ import {
   useState,
 } from "react";
 import {
-  ACCOUNT_UNAVAILABLE_MESSAGE,
   INTERACTIONS_BROADCAST_CHANNEL,
   INTERACTION_CHANGE_EVENT,
   type InteractionBroadcastMessage,
   type InteractionChangeEventDetail,
 } from "@/lib/account-types";
-import { safeAccountErrorCopy } from "@/lib/interactions-client";
+import { type MeActionResult, sendMeRequest } from "@/lib/me-client";
 import { useAuth } from "./AuthProvider";
 import { InteractionsContext } from "./InteractionsProvider";
 
@@ -27,53 +26,29 @@ interface EngagementPayload {
   liked?: unknown;
 }
 
+function computeOptimisticLikeCount(
+  prevLiked: boolean,
+  nextLiked: boolean,
+  prevCount: number | null
+): number | null {
+  if (nextLiked === prevLiked) return prevCount;
+  if (prevCount === null) return nextLiked ? 1 : 0;
+  return Math.max(0, prevCount + (nextLiked ? 1 : -1));
+}
+
 export async function sendInteractionMutation(
   url: string,
   method: "PUT" | "DELETE"
-): Promise<
-  | { ok: true; data: Record<string, unknown> }
-  | { ok: false; unauthorized: boolean; error: string }
-> {
-  try {
-    const res = await fetch(url, {
-      method,
-      credentials: "same-origin",
-    });
-
-    let data: Record<string, unknown> | null = null;
-    try {
-      const parsed = (await res.json()) as unknown;
-      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
-        data = parsed as Record<string, unknown>;
-      }
-    } catch {
-      data = null;
-    }
-
-    if (res.status === 401) {
-      return {
-        ok: false,
-        unauthorized: true,
-        error: "请先登录",
-      };
-    }
-
-    if (!res.ok) {
-      return {
-        ok: false,
-        unauthorized: false,
-        error: safeAccountErrorCopy(data?.error),
-      };
-    }
-
-    return { ok: true, data: data ?? {} };
-  } catch {
+): Promise<MeActionResult<Record<string, unknown>>> {
+  const result = await sendMeRequest<Record<string, unknown>>(url, { method });
+  if (!result.ok && result.unauthorized) {
     return {
       ok: false,
-      unauthorized: false,
-      error: ACCOUNT_UNAVAILABLE_MESSAGE,
+      unauthorized: true,
+      error: "请先登录",
     };
   }
+  return result;
 }
 
 export default function GalleryEngagementBar({
@@ -125,9 +100,7 @@ export default function GalleryEngagementBar({
               detail: { ...detail, sourceId: instanceId },
             })
           );
-        } catch {
-          // Ignore environments restricting custom events.
-        }
+        } catch {}
       }
       if (typeof BroadcastChannel !== "undefined" && activeUserIdRef.current) {
         try {
@@ -148,9 +121,7 @@ export default function GalleryEngagementBar({
           };
           channel.postMessage(msg);
           channel.close();
-        } catch {
-          // Ignore environments restricting BroadcastChannel.
-        }
+        } catch {}
       }
     },
     [instanceId, interactions]
@@ -293,9 +264,7 @@ export default function GalleryEngagementBar({
       }
       try {
         channel?.close();
-      } catch {
-        // Ignore close errors.
-      }
+      } catch {}
     };
   }, [commitBookmarkedState, commitLikedState, galleryId, instanceId, interactions]);
 
@@ -305,14 +274,11 @@ export default function GalleryEngagementBar({
 
       const prevLiked = likedRef.current;
       const prevCount = likeCountRef.current;
-      const optimisticCount =
-        nextLiked === prevLiked
-          ? prevCount
-          : prevCount === null
-            ? nextLiked
-              ? 1
-              : 0
-            : Math.max(0, prevCount + (nextLiked ? 1 : -1));
+      const optimisticCount = computeOptimisticLikeCount(
+        prevLiked,
+        nextLiked,
+        prevCount
+      );
 
       likeBusyRef.current = true;
       likeSeqRef.current += 1;

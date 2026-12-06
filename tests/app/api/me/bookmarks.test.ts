@@ -211,7 +211,6 @@ describe("GET /api/me/bookmarks", () => {
       next_offset: 12,
     });
 
-    // Missing gallery row (id: null) schedules after() server-side enrichment
     expect(mocks.after).toHaveBeenCalledTimes(1);
     mocks.getGallery.mockResolvedValueOnce({
       id: 999,

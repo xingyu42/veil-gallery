@@ -40,6 +40,18 @@ export function isUpstreamRateLimitError(
   );
 }
 
+export function isUpstreamNotFoundError(error: unknown): boolean {
+  if (
+    typeof error === "object" &&
+    error !== null &&
+    "status" in error &&
+    (error as { status?: unknown }).status === 404
+  ) {
+    return true;
+  }
+  return error instanceof Error && /^API\s+404\b/i.test(error.message);
+}
+
 /** Rate-limit or forbidden — abort the whole batch / rebuild, do not soft-fail. */
 export function isHardUpstreamFailure(error: unknown): boolean {
   return (

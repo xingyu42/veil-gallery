@@ -5,7 +5,7 @@ import {
   authUnavailableResponse,
   requireAccountDb,
 } from "@/lib/auth-http";
-import { applySessionCookie, getSession } from "@/lib/auth-session";
+import { applyRefreshedSessionCookie, getSession } from "@/lib/auth-session";
 import { getDb } from "@/lib/db";
 import { sanitizeDbErrorMessage } from "@/lib/db-error";
 import { isGalleryHidden } from "@/lib/gallery-hidden";
@@ -17,10 +17,6 @@ interface RouteContext {
   params: Promise<{ id: string }>;
 }
 
-/**
- * Return public like count (cached in Redis for Visitors) plus personal
- * bookmark/like status when authenticated.
- */
 export async function GET(req: NextRequest, context: RouteContext) {
   const { id: rawId } = await context.params;
   const galleryId = parsePositiveIntId(rawId);
@@ -64,11 +60,10 @@ export async function GET(req: NextRequest, context: RouteContext) {
   const userId = session.user.id;
   try {
     if (await isGalleryHidden(galleryId, db)) {
-      const res = authJson({ error: "Not Found" }, 404);
-      if (session.refreshedCookieValue) {
-        applySessionCookie(res, session.refreshedCookieValue);
-      }
-      return res;
+      return applyRefreshedSessionCookie(
+        authJson({ error: "Not Found" }, 404),
+        session.refreshedCookieValue
+      );
     }
 
     const [likeCount, statusRows] = await Promise.all([
@@ -86,20 +81,19 @@ export async function GET(req: NextRequest, context: RouteContext) {
     ]);
 
     const row = statusRows[0];
-    const res = authJson(
-      {
-        galleryId,
-        likeCount,
-        authenticated: true,
-        bookmarked: Boolean(row?.bookmarked),
-        liked: Boolean(row?.liked),
-      },
-      200
+    return applyRefreshedSessionCookie(
+      authJson(
+        {
+          galleryId,
+          likeCount,
+          authenticated: true,
+          bookmarked: Boolean(row?.bookmarked),
+          liked: Boolean(row?.liked),
+        },
+        200
+      ),
+      session.refreshedCookieValue
     );
-    if (session.refreshedCookieValue) {
-      applySessionCookie(res, session.refreshedCookieValue);
-    }
-    return res;
   } catch (error) {
     console.error(
       "[galleries/engagement] GET failed:",

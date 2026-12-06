@@ -8,8 +8,10 @@ import {
 import type { AdminContext } from "./admin-auth";
 import { formatEmailMasked } from "./auth-crypto";
 import type { DbClient, DbRow } from "./db";
-import type { LikeRollbackEntry } from "./gallery-views";
 import type { NextResponse } from "next/server";
+
+export { extractSessionHashes } from "./auth-session";
+export { extractRollbackLikes } from "./gallery-views";
 
 export interface AdminTargetUser {
   id: number;
@@ -113,54 +115,4 @@ export async function resolveAdminUserActionTarget(
   }
 
   return { ok: true, target };
-}
-
-function parseJsonArray(raw: unknown): unknown[] {
-  if (Array.isArray(raw)) {
-    return raw;
-  }
-  if (typeof raw === "string") {
-    try {
-      const parsed = JSON.parse(raw);
-      return Array.isArray(parsed) ? parsed : [];
-    } catch {
-      return [];
-    }
-  }
-  return [];
-}
-
-/**
- * Extract `LikeRollbackEntry[]` from CTE `json_agg(json_build_object('gallery_id', ..., 'created_at', ...))`.
- */
-export function extractRollbackLikes(
-  userId: number,
-  rawLikes: unknown
-): LikeRollbackEntry[] {
-  const entries: LikeRollbackEntry[] = [];
-  for (const item of parseJsonArray(rawLikes)) {
-    if (!item || typeof item !== "object") continue;
-    const rec = item as Record<string, unknown>;
-    const galleryId = Number(rec.gallery_id);
-    if (!Number.isSafeInteger(galleryId) || galleryId <= 0) continue;
-    const createdAt = rec.created_at;
-    if (typeof createdAt !== "string" && !(createdAt instanceof Date)) {
-      continue;
-    }
-    entries.push({ userId, galleryId, createdAt });
-  }
-  return entries;
-}
-
-/**
- * Extract unique non-empty session `token_hash` values from CTE `json_agg(token_hash)`.
- */
-export function extractSessionHashes(rawHashes: unknown): string[] {
-  const hashes = new Set<string>();
-  for (const item of parseJsonArray(rawHashes)) {
-    if (typeof item === "string" && item.length > 0) {
-      hashes.add(item);
-    }
-  }
-  return Array.from(hashes);
 }

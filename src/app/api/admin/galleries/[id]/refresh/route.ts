@@ -10,32 +10,21 @@ import {
   mapAdminGalleryRow,
 } from "@/lib/admin-catalog";
 import { getGallery } from "@/lib/api";
-import { authUnavailableResponse, guardSameOrigin } from "@/lib/auth-http";
+import { authUnavailableResponse } from "@/lib/auth-http";
 import { sanitizeDbErrorMessage } from "@/lib/db-error";
 import { safeRevalidateCatalogCaches } from "@/lib/gallery-hidden";
-import {
-  updateExistingEnrichmentFromDetail,
-  upsertGalleryEnrichmentFromDetail,
-} from "@/lib/search-enrichment";
+import { syncGalleryDetailEnrichment } from "@/lib/search-enrichment";
 import type { GalleryDetail } from "@/lib/types";
-import { describeUpstreamError, getErrorMessage } from "@/lib/upstream-error";
+import {
+  describeUpstreamError,
+  getErrorMessage,
+  isUpstreamNotFoundError,
+} from "@/lib/upstream-error";
 
 export const runtime = "nodejs";
 
 interface RouteContext {
   params: Promise<{ id: string }>;
-}
-
-function isUpstreamNotFound(error: unknown): boolean {
-  if (
-    typeof error === "object" &&
-    error !== null &&
-    "status" in error &&
-    (error as { status?: unknown }).status === 404
-  ) {
-    return true;
-  }
-  return error instanceof Error && /^API\s+404\b/i.test(error.message);
 }
 
 function buildFallbackSummary(detail: GalleryDetail): AdminGallerySummary {
@@ -54,16 +43,9 @@ function buildFallbackSummary(detail: GalleryDetail): AdminGallerySummary {
   };
 }
 
-/**
- * Re-fetch a single gallery from upstream and refresh its metadata in `galleries`
- * without altering `hidden_at`, then revalidate `/gallery/[id]` and record an audit log.
- */
 export async function POST(req: NextRequest, context: RouteContext) {
-  const ctx = await requireAdminContext(req);
+  const ctx = await requireAdminContext(req, { mutation: "same-origin" });
   if (!ctx.ok) return ctx.response;
-
-  const originError = guardSameOrigin(req);
-  if (originError) return ctx.withRefreshedCookie(originError);
 
   const { id: rawId } = await context.params;
   const id = parsePositiveIntId(rawId);
@@ -78,7 +60,7 @@ export async function POST(req: NextRequest, context: RouteContext) {
       timeoutMs: 15_000,
     });
   } catch (error) {
-    if (isUpstreamNotFound(error)) {
+    if (isUpstreamNotFoundError(error)) {
       return ctx.json({ error: "未找到对应图集" }, 404);
     }
     const safeMsg = describeUpstreamError(
@@ -89,19 +71,9 @@ export async function POST(req: NextRequest, context: RouteContext) {
   }
 
   try {
-    const saved = await upsertGalleryEnrichmentFromDetail(detail, ctx.db, {
+    await syncGalleryDetailEnrichment(detail, ctx.db, {
       throwOnDbError: true,
     });
-    if (
-      !saved &&
-      !(
-        typeof detail.uploaded_images === "number" &&
-        Number.isFinite(detail.uploaded_images) &&
-        detail.uploaded_images <= 0
-      )
-    ) {
-      await updateExistingEnrichmentFromDetail(detail, ctx.db);
-    }
 
     const rows = await ctx.db.query(
       `SELECT ${ADMIN_GALLERY_SELECT_COLUMNS}

@@ -13,12 +13,15 @@ import { parseGalleryTitle } from "@/lib/gallery-title";
 import {
   cleanGalleryTags,
   scheduleGalleryEnrichment,
-  updateExistingEnrichmentFromDetail,
-  upsertGalleryEnrichmentFromDetail,
+  syncGalleryDetailEnrichment,
 } from "@/lib/search-enrichment";
 import type { GalleryDetail } from "@/lib/types";
 import type { Metadata } from "next";
-import { describeUpstreamError, getErrorMessage } from "@/lib/upstream-error";
+import {
+  describeUpstreamError,
+  getErrorMessage,
+  isUpstreamNotFoundError,
+} from "@/lib/upstream-error";
 
 export const revalidate = 3600;
 
@@ -72,6 +75,7 @@ export default async function GalleryPage({ params }: Props) {
   try {
     gallery = await getCachedGallery(id);
   } catch (caught) {
+    if (isUpstreamNotFoundError(caught)) notFound();
     const message = getErrorMessage(caught, "加载失败");
     if (message.includes("404")) notFound();
     error = message;
@@ -81,19 +85,7 @@ export default async function GalleryPage({ params }: Props) {
 
   if (gallery) {
     const loadedGallery = gallery;
-    scheduleGalleryEnrichment(async () => {
-      const saved = await upsertGalleryEnrichmentFromDetail(loadedGallery);
-      if (
-        !saved &&
-        !(
-          typeof loadedGallery.uploaded_images === "number" &&
-          Number.isFinite(loadedGallery.uploaded_images) &&
-          loadedGallery.uploaded_images <= 0
-        )
-      ) {
-        await updateExistingEnrichmentFromDetail(loadedGallery);
-      }
-    });
+    scheduleGalleryEnrichment(() => syncGalleryDetailEnrichment(loadedGallery));
   }
 
   const models = gallery ? getUniqueModels(gallery) : [];

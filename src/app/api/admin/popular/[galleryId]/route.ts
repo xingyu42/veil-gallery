@@ -2,7 +2,7 @@ import { NextRequest } from "next/server";
 import { parsePositiveIntId } from "@/lib/account-types";
 import { recordAdminAuditLog } from "@/lib/admin-audit";
 import { createAdminMethodGuard, requireAdminContext } from "@/lib/admin-auth";
-import { authUnavailableResponse, guardSameOrigin } from "@/lib/auth-http";
+import { authUnavailableResponse } from "@/lib/auth-http";
 import { sanitizeDbErrorMessage } from "@/lib/db-error";
 import {
   POPULAR_WINDOWS,
@@ -27,15 +27,9 @@ function parseRemovalWindow(raw: string | null): PopularRemovalTarget | null {
   return null;
 }
 
-/**
- * Remove a gallery from one or all `/popular` leaderboard windows and record an audit log.
- */
 export async function DELETE(req: NextRequest, context: RouteContext) {
-  const ctx = await requireAdminContext(req);
+  const ctx = await requireAdminContext(req, { mutation: "same-origin" });
   if (!ctx.ok) return ctx.response;
-
-  const originError = guardSameOrigin(req);
-  if (originError) return ctx.withRefreshedCookie(originError);
 
   const { galleryId: rawId } = await context.params;
   const galleryId = parsePositiveIntId(rawId);

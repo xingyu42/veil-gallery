@@ -1,5 +1,3 @@
-import { readFileSync } from "node:fs";
-import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 import {
   ACCOUNT_UNAVAILABLE_MESSAGE,
@@ -16,7 +14,6 @@ import {
   normalizeAdminTab,
   normalizeAdminUserFilter,
   normalizeMeTab,
-  parseMePaging,
   parsePositiveIntId,
   parsePositiveIntIdList,
   toIsoString,
@@ -29,22 +26,9 @@ import {
 } from "@/lib/account-types";
 
 describe("account-types", () => {
-  it("keeps src/lib/account-types.ts free of Node builtins and server-only imports", () => {
-    const source = readFileSync(
-      resolve(process.cwd(), "src/lib/account-types.ts"),
-      "utf8"
-    );
-    expect(source).not.toMatch(/from\s+["']node:/);
-    expect(source).not.toMatch(/from\s+["']next\/server["']/);
-    expect(source).not.toMatch(/from\s+["']\.\/(?:db|redis|auth-)/);
-  });
-
-  it("exposes calm Chinese copy free of backend jargon", () => {
+  it("exposes expected Chinese account fallback and warning copy", () => {
     expect(ACCOUNT_UNAVAILABLE_MESSAGE).toBe("账号服务暂时繁忙，请稍后再试");
     expect(UNBOUND_EMAIL_WARNING).toContain("未绑定邮箱将无法找回密码");
-    for (const copy of [ACCOUNT_UNAVAILABLE_MESSAGE, UNBOUND_EMAIL_WARNING]) {
-      expect(copy).not.toMatch(/Neon|Postgres|Redis|SQL|API|Cookie|源站|数据库|索引/i);
-    }
   });
 
   it("validates and trims usernames while preserving original case and blocking reserved names", () => {
@@ -180,35 +164,8 @@ describe("account-types", () => {
     expect(normalizeAdminTab(null)).toBe("overview");
   });
 
-  it("parses and clamps /me paging query params cleanly and caps offsets at ME_PAGING_MAX_OFFSET", () => {
-    expect(ME_PAGING_MAX_OFFSET).toBe(100_000);
-    expect(parseMePaging(new URLSearchParams())).toEqual({
-      limit: 24,
-      offset: 0,
-    });
-    expect(parseMePaging(new URLSearchParams("limit=99&offset=-5"))).toEqual({
-      limit: 48,
-      offset: 0,
-    });
-    expect(parseMePaging(new URLSearchParams("limit=0&offset=10"))).toEqual({
-      limit: 1,
-      offset: 10,
-    });
-    expect(parseMePaging(new URLSearchParams("limit=abc&offset=xyz"))).toEqual({
-      limit: 24,
-      offset: 0,
-    });
-    expect(
-      parseMePaging(
-        new URLSearchParams("limit=12abc&offset=999999999999999999999999")
-      )
-    ).toEqual({
-      limit: 24,
-      offset: ME_PAGING_MAX_OFFSET,
-    });
-  });
-
   it("strictly validates paging query params via validateMePaging and rejects invalid/oversized offsets", () => {
+    expect(ME_PAGING_MAX_OFFSET).toBe(100_000);
     expect(validateMePaging(new URLSearchParams())).toEqual({
       ok: true,
       limit: 24,

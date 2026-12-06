@@ -288,7 +288,7 @@ describe("gallery info storage", () => {
     expect(page.items.map((item) => item.id)).toEqual([10088, 10089]);
   });
 
-  it("filters hidden members via smismember when available, advances next_offset, and fails open if smismember throws", async () => {
+  it("filters hidden members via smismember and advances next_offset", async () => {
     const boardPipeline = {
       zcard: vi.fn(),
       zrange: vi.fn(),
@@ -328,19 +328,52 @@ describe("gallery info storage", () => {
     expect(page.items.map((item) => item.id)).toEqual([10088, 10090]);
     expect(page.next_offset).toBe(3);
     expect(page.has_next).toBe(false);
+  });
 
-    // If all members are hidden, skips hmget cleanly
-    boardPipeline.exec.mockResolvedValueOnce([2, ["10089", "10091"]]);
-    smismember.mockResolvedValueOnce([1, 1]);
-    hmget.mockClear();
+  it("skips hmget cleanly when all ranked members are hidden", async () => {
+    const boardPipeline = {
+      zcard: vi.fn(),
+      zrange: vi.fn(),
+      exec: vi.fn().mockResolvedValue([2, ["10089", "10091"]]),
+    };
+    const smismember = vi.fn().mockResolvedValue([1, 1]);
+    const hmget = vi.fn();
+    mocks.getRedis.mockReturnValue({
+      pipeline: vi.fn(() => boardPipeline),
+      smismember,
+      hmget,
+    });
+    const { getPopularGalleries } = await import("@/lib/gallery-views");
+
     const allHiddenPage = await getPopularGalleries({ window: "all", limit: 2 });
     expect(allHiddenPage.items).toEqual([]);
     expect(hmget).not.toHaveBeenCalled();
+  });
 
-    // Fail-open when smismember throws
+  it("fails open when smismember throws", async () => {
+    const boardPipeline = {
+      zcard: vi.fn(),
+      zrange: vi.fn(),
+      exec: vi.fn().mockResolvedValue([1, ["10088"]]),
+    };
+    const smismember = vi.fn().mockRejectedValue(new Error("redis err"));
+    const hmget = vi.fn().mockResolvedValue({
+      "10088": {
+        title: "Visible 1",
+        cover_id: 501,
+        category: "A",
+        image_count: 12,
+        updated_at: "2026-08-22T00:00:00.000Z",
+      },
+    });
+    mocks.getRedis.mockReturnValue({
+      pipeline: vi.fn(() => boardPipeline),
+      smismember,
+      hmget,
+    });
+    const { getPopularGalleries } = await import("@/lib/gallery-views");
+
     const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
-    boardPipeline.exec.mockResolvedValueOnce([1, ["10088"]]);
-    smismember.mockRejectedValueOnce(new Error("redis err"));
     const fallbackPage = await getPopularGalleries({ window: "all", limit: 2 });
     expect(fallbackPage.items.map((item) => item.id)).toEqual([10088]);
     warnSpy.mockRestore();
@@ -392,36 +425,45 @@ describe("gallery info storage", () => {
 });
 
 describe("like counts & composite popularity score", () => {
-  it("caches gallery like counts for 300s (including zero) and serves hits with 0 DB queries", async () => {
+  it("caches gallery like counts for 300s on miss and serves subsequent hits with zero DB queries", async () => {
     const redis = statefulRedis();
     mocks.getRedis.mockReturnValue(redis);
     const db: DbClient = {
       query: vi.fn().mockResolvedValue([{ count: 14 }]),
     };
-    const { AccountDbUnavailableError } = await import("@/lib/auth-session");
-    const {
-      GALLERY_LIKES_CACHE_TTL_S,
-      getGalleryLikeCount,
-      invalidateGalleryLikeCount,
-    } = await import("@/lib/gallery-views");
+    const { GALLERY_LIKES_CACHE_TTL_S, getGalleryLikeCount } = await import(
+      "@/lib/gallery-views"
+    );
 
     expect(GALLERY_LIKES_CACHE_TTL_S).toBe(300);
 
-    // Miss -> DB query -> caches with ex=300
     expect(await getGalleryLikeCount(db, 447)).toBe(14);
     expect(db.query).toHaveBeenCalledTimes(1);
     expect(redis.ttls.get("gallery:likes:447")).toBe(300);
 
-    // Hit -> 0 DB queries (even if db is null)
     expect(await getGalleryLikeCount(null, 447)).toBe(14);
     expect(db.query).toHaveBeenCalledTimes(1);
+  });
 
-    // Zero cache hit must NOT treat 0 as a miss
+  it("treats a cached zero like count as a cache hit without querying DB", async () => {
+    const redis = statefulRedis();
     await redis.set("gallery:likes:448", 0, { ex: 300 });
-    expect(await getGalleryLikeCount(db, 448)).toBe(0);
-    expect(db.query).toHaveBeenCalledTimes(1);
+    mocks.getRedis.mockReturnValue(redis);
+    const db: DbClient = {
+      query: vi.fn().mockResolvedValue([{ count: 99 }]),
+    };
+    const { getGalleryLikeCount } = await import("@/lib/gallery-views");
 
-    // Invalidation clears cache key and returns true; unconfigured returns true; Redis error or invalid ID returns false
+    expect(await getGalleryLikeCount(db, 448)).toBe(0);
+    expect(db.query).not.toHaveBeenCalled();
+  });
+
+  it("invalidates cached like counts and reports false on invalid ID or Redis delete error", async () => {
+    const redis = statefulRedis();
+    await redis.set("gallery:likes:447", 14, { ex: 300 });
+    mocks.getRedis.mockReturnValue(redis);
+    const { invalidateGalleryLikeCount } = await import("@/lib/gallery-views");
+
     expect(await invalidateGalleryLikeCount(447)).toBe(true);
     expect(redis.kv.has("gallery:likes:447")).toBe(false);
     expect(await invalidateGalleryLikeCount(0)).toBe(false);
@@ -433,8 +475,14 @@ describe("like counts & composite popularity score", () => {
     redis.del.mockRejectedValueOnce(new Error("redis del fail"));
     expect(await invalidateGalleryLikeCount(447)).toBe(false);
     warnSpy.mockRestore();
+  });
 
-    // Miss + DB unavailable -> AccountDbUnavailableError
+  it("throws AccountDbUnavailableError on like count cache miss when DB is null or fails", async () => {
+    const redis = statefulRedis();
+    mocks.getRedis.mockReturnValue(redis);
+    const { AccountDbUnavailableError } = await import("@/lib/auth-session");
+    const { getGalleryLikeCount } = await import("@/lib/gallery-views");
+
     await expect(getGalleryLikeCount(null, 447)).rejects.toThrow(
       AccountDbUnavailableError
     );
@@ -447,9 +495,8 @@ describe("like counts & composite popularity score", () => {
     );
   });
 
-  it("applies +5 composite popularity score across all/day/week/month boards and skips info hash without title/cover", async () => {
+  it("applies +5 composite popularity score across all/day/week/month boards and clears likes cache", async () => {
     vi.useFakeTimers();
-    // 2026-12-06 10:00:00 UTC+8 (2026-W49)
     vi.setSystemTime(new Date("2026-12-06T02:00:00.000Z"));
 
     const redis = statefulRedis();
@@ -480,8 +527,27 @@ describe("like counts & composite popularity score", () => {
     expect(redis.zsets.get("gallery:pv:week:2026-W49")?.get("447")).toBe(6);
     expect(redis.zsets.get("gallery:pv:month:2026-12")?.get("447")).toBe(6);
     expect(redis.kv.has("gallery:likes:447")).toBe(false);
+  });
 
-    // Existing gallery:info snapshot must NOT be overwritten or re-serialized on like
+  it("preserves an existing gallery:info snapshot on like even when incoming metadata differs or is blank", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-12-06T02:00:00.000Z"));
+
+    const redis = statefulRedis();
+    mocks.getRedis.mockReturnValue(redis);
+
+    const { applyGalleryLikeScore, recordGalleryView } = await import(
+      "@/lib/gallery-views"
+    );
+
+    await recordGalleryView({
+      id: 447,
+      title: "Original Title",
+      coverId: 9001,
+      category: "Cat",
+      imageCount: 70,
+    });
+
     const beforeRaw = redis.hashes.get("gallery:info")!.get("447")!;
     await applyGalleryLikeScore(8, 447, {
       title: "Different Title",
@@ -491,14 +557,22 @@ describe("like counts & composite popularity score", () => {
     });
     expect(redis.hashes.get("gallery:info")!.get("447")).toBe(beforeRaw);
 
-    // Snapshot without title/cover must not overwrite gallery:info
     await applyGalleryLikeScore(8, 447, { title: "   ", coverId: 0 });
     expect(JSON.parse(redis.hashes.get("gallery:info")!.get("447")!)).toMatchObject({
       title: "Original Title",
       cover_id: 9001,
     });
+  });
 
-    // Valid snapshot populates gallery:info for unviewed gallery
+  it("populates gallery:info on like for an unviewed gallery when a valid snapshot is supplied", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-12-06T02:00:00.000Z"));
+
+    const redis = statefulRedis();
+    mocks.getRedis.mockReturnValue(redis);
+
+    const { applyGalleryLikeScore } = await import("@/lib/gallery-views");
+
     await applyGalleryLikeScore(8, 500, {
       title: "New Gallery",
       coverId: 5001,
@@ -513,9 +587,9 @@ describe("like counts & composite popularity score", () => {
     });
   });
 
-  it("rolls back same-window scores safely with floor clamping and ZREM at zero", async () => {
+  it("rolls back same-window scores safely with floor clamping, ZREM at zero, and no same-day window lock", async () => {
     vi.useFakeTimers();
-    vi.setSystemTime(new Date("2026-12-06T02:00:00.000Z")); // 2026-12-06 10:00 +08
+    vi.setSystemTime(new Date("2026-12-06T02:00:00.000Z"));
 
     const redis = statefulRedis();
     mocks.getRedis.mockReturnValue(redis);
@@ -531,7 +605,6 @@ describe("like counts & composite popularity score", () => {
     expect(SAFE_ZINCRBY_FLOOR_SCRIPT).toContain("ZREM");
     expect(SAFE_ZINCRBY_FLOOR_SCRIPT).toContain("ZADD");
 
-    // Gallery 447: 1 view (+1) + 1 like (+5) = 6 -> rollback -> 1
     await recordGalleryView({
       id: 447,
       title: "T",
@@ -543,12 +616,10 @@ describe("like counts & composite popularity score", () => {
       createdAt: "2026-12-06T01:00:00.000Z",
     });
 
-    // Gallery 448: only 1 like (+5) -> rollback -> 0 -> ZREM removed
     await applyGalleryLikeScore(7, 448, undefined, {
       createdAt: "2026-12-06T01:30:00.000Z",
     });
 
-    // Gallery 449: only 2 views (+2), legacy like (15m ago >= 300s) without receipt -> rollback shouldn't go negative -> ZREM
     await recordGalleryView({
       id: 449,
       title: "T2",
@@ -575,11 +646,10 @@ describe("like counts & composite popularity score", () => {
     expect(redis.zsets.get("gallery:pv")?.has("448")).toBe(false);
     expect(redis.zsets.get("gallery:pv:day:2026-12-06")?.has("448")).toBe(false);
     expect(redis.zsets.get("gallery:pv")?.has("449")).toBe(false);
-    // Same-day unlike writes NO window lock
     expect(redis.kv.has("like:window_lock:7:447")).toBe(false);
   });
 
-  it("prevents cross-day unlike+re-like farming while accurately restoring unlocked windows", async () => {
+  it("locks today's day window on cross-day unlike so same-day re-like/unlike cannot farm or erode other members' scores", async () => {
     vi.useFakeTimers();
     const redis = statefulRedis();
     mocks.getRedis.mockReturnValue(redis);
@@ -588,10 +658,8 @@ describe("like counts & composite popularity score", () => {
       "@/lib/gallery-views"
     );
 
-    // Day 1 (Saturday 2026-12-05 22:00 UTC+8, W49, Dec)
     vi.setSystemTime(new Date("2026-12-05T14:00:00.000Z"));
     await applyGalleryLikeScore(7, 447);
-    // Another member likes on Day 2 (Sunday 2026-12-06 09:00 UTC+8, still W49, Dec)
     vi.setSystemTime(new Date("2026-12-06T01:00:00.000Z"));
     await applyGalleryLikeScore(99, 447);
 
@@ -600,39 +668,51 @@ describe("like counts & composite popularity score", () => {
     expect(redis.zsets.get("gallery:pv:week:2026-W49")?.get("447")).toBe(10);
     expect(redis.zsets.get("gallery:pv:month:2026-12")?.get("447")).toBe(10);
 
-    // Member 7 unlikes on Day 2 (2026-12-06) their Day 1 (2026-12-05) like
     await rollbackGalleryLikeScores([
       { userId: 7, galleryId: 447, createdAt: "2026-12-05T14:00:00.000Z" },
     ]);
 
-    // All/week/month decremented; today's day board untouched (staying 5 from member 99)
     expect(redis.zsets.get("gallery:pv")?.get("447")).toBe(5);
     expect(redis.zsets.get("gallery:pv:day:2026-12-06")?.get("447")).toBe(5);
     expect(redis.zsets.get("gallery:pv:week:2026-W49")?.get("447")).toBe(5);
     expect(redis.zsets.get("gallery:pv:month:2026-12")?.get("447")).toBe(5);
     expect(redis.ttls.get("like:window_lock:7:447")).toBe(62 * 86_400);
 
-    // Member 7 immediately re-likes on Day 2: all/week/month restored (+5), today's day skipped!
     await applyGalleryLikeScore(7, 447);
     expect(redis.zsets.get("gallery:pv")?.get("447")).toBe(10);
     expect(redis.zsets.get("gallery:pv:day:2026-12-06")?.get("447")).toBe(5);
     expect(redis.zsets.get("gallery:pv:week:2026-W49")?.get("447")).toBe(10);
     expect(redis.zsets.get("gallery:pv:month:2026-12")?.get("447")).toBe(10);
 
-    // If Member 7 unlikes AGAIN on Day 2, locked day:2026-12-06 must NOT be subtracted from member 99's score!
     await rollbackGalleryLikeScores([
       { userId: 7, galleryId: 447, createdAt: "2026-12-06T01:00:00.000Z" },
     ]);
     expect(redis.zsets.get("gallery:pv:day:2026-12-06")?.get("447")).toBe(5);
     expect(redis.zsets.get("gallery:pv:week:2026-W49")?.get("447")).toBe(5);
+  });
 
-    // Next day (Monday 2026-12-07 09:00 UTC+8, W50): new day/week keys are NOT locked
+  it("allows scoring on new day/week windows after a prior window lock and clears locks on recordWindowLock: false rollback", async () => {
+    vi.useFakeTimers();
+    const redis = statefulRedis();
+    mocks.getRedis.mockReturnValue(redis);
+
+    const { applyGalleryLikeScore, rollbackGalleryLikeScores } = await import(
+      "@/lib/gallery-views"
+    );
+
+    vi.setSystemTime(new Date("2026-12-05T14:00:00.000Z"));
+    await applyGalleryLikeScore(7, 447);
+    vi.setSystemTime(new Date("2026-12-06T01:00:00.000Z"));
+    await rollbackGalleryLikeScores([
+      { userId: 7, galleryId: 447, createdAt: "2026-12-05T14:00:00.000Z" },
+    ]);
+    expect(redis.kv.has("like:window_lock:7:447")).toBe(true);
+
     vi.setSystemTime(new Date("2026-12-07T01:00:00.000Z"));
     await applyGalleryLikeScore(7, 447);
     expect(redis.zsets.get("gallery:pv:day:2026-12-07")?.get("447")).toBe(5);
     expect(redis.zsets.get("gallery:pv:week:2026-W50")?.get("447")).toBe(5);
 
-    // Account deletion batch rollback (`recordWindowLock: false`) cleans lock and decrements scores
     await rollbackGalleryLikeScores(
       [{ userId: 7, galleryId: 447, createdAt: "2026-12-07T01:00:00.000Z" }],
       { recordWindowLock: false }
@@ -641,7 +721,7 @@ describe("like counts & composite popularity score", () => {
     expect(redis.kv.has("like:window_lock:7:447")).toBe(false);
   });
 
-  it("aligns applyGalleryLikeScore windows to DB createdAt, blocks out-of-order apply after revoke, and skips rollback on failed apply", async () => {
+  it("aligns applyGalleryLikeScore windows to DB createdAt across midnight and writes a revoked watermark on rollback", async () => {
     vi.useFakeTimers();
     const redis = statefulRedis();
     mocks.getRedis.mockReturnValue(redis);
@@ -652,8 +732,6 @@ describe("like counts & composite popularity score", () => {
       rollbackGalleryLikeScores,
     } = await import("@/lib/gallery-views");
 
-    // 1. Midnight drift protection: DB created_at is 2026-12-05 23:59:59 UTC+8 (15:59:59Z),
-    //    but apply runs 2s later on 2026-12-06 00:00:01 UTC+8 (16:00:01Z).
     vi.setSystemTime(new Date("2026-12-05T16:00:01.000Z"));
     await applyGalleryLikeScore(7, 447, undefined, {
       createdAt: "2026-12-05T15:59:59.000Z",
@@ -672,7 +750,6 @@ describe("like counts & composite popularity score", () => {
     });
     expect(redis.ttls.get("gallery:like:applied:7:447")).toBe(62 * 86_400);
 
-    // Unliking on 2026-12-06 only rolls back week/month/all (not day:2026-12-06) and writes revoked watermark
     await recordGalleryView({
       id: 447,
       title: "T",
@@ -690,15 +767,53 @@ describe("like counts & composite popularity score", () => {
       String(Date.parse("2026-12-05T15:59:59.000Z"))
     );
     expect(redis.ttls.get("gallery:like:revoked:7:447")).toBe(300);
+  });
 
-    // 2. Delayed out-of-order apply with createdAt <= revoked watermark is skipped completely
+  it("skips delayed out-of-order applyGalleryLikeScore when createdAt is at or before the revoked watermark", async () => {
+    vi.useFakeTimers();
+    const redis = statefulRedis();
+    mocks.getRedis.mockReturnValue(redis);
+
+    const {
+      applyGalleryLikeScore,
+      recordGalleryView,
+      rollbackGalleryLikeScores,
+    } = await import("@/lib/gallery-views");
+
+    vi.setSystemTime(new Date("2026-12-05T16:00:01.000Z"));
+    await applyGalleryLikeScore(7, 447, undefined, {
+      createdAt: "2026-12-05T15:59:59.000Z",
+    });
+    await recordGalleryView({
+      id: 447,
+      title: "T",
+      coverId: 1,
+      category: null,
+      imageCount: 10,
+    });
+    await rollbackGalleryLikeScores([
+      { userId: 7, galleryId: 447, createdAt: "2026-12-05T15:59:59.000Z" },
+    ]);
+
     await applyGalleryLikeScore(7, 447, undefined, {
       createdAt: "2026-12-05T15:59:59.000Z",
     });
     expect(redis.zsets.get("gallery:pv")?.get("447")).toBe(1);
     expect(redis.kv.has("gallery:like:applied:7:447")).toBe(false);
+  });
 
-    // 3. Failed apply records __FAILED__; rollback must NOT subtract existing PV score
+  it("records __FAILED__ when apply pipeline throws and skips score deduction on subsequent rollback", async () => {
+    vi.useFakeTimers();
+    const redis = statefulRedis();
+    mocks.getRedis.mockReturnValue(redis);
+
+    const {
+      applyGalleryLikeScore,
+      recordGalleryView,
+      rollbackGalleryLikeScores,
+    } = await import("@/lib/gallery-views");
+
+    vi.setSystemTime(new Date("2026-12-05T16:00:01.000Z"));
     await recordGalleryView({
       id: 449,
       title: "View Only",
@@ -736,16 +851,15 @@ describe("like counts & composite popularity score", () => {
     await rollbackGalleryLikeScores([
       { userId: 8, galleryId: 449, createdAt: "2026-12-05T16:00:01.000Z" },
     ]);
-    // PV score of 2 is untouched, applied marker & likes cache are cleaned
     expect(redis.zsets.get("gallery:pv")?.get("449")).toBe(2);
     expect(redis.zsets.get("gallery:pv:day:2026-12-06")?.get("449")).toBe(2);
     expect(redis.kv.has("gallery:like:applied:8:449")).toBe(false);
     expect(redis.kv.has("gallery:likes:449")).toBe(false);
   });
 
-  it("skips ZSET -5 for recent likes without an applied receipt and ignores mismatched newer re-like receipts", async () => {
+  it("skips ZSET deduction for recent likes without an applied receipt and blocks delayed apply via revoked watermark", async () => {
     vi.useFakeTimers();
-    vi.setSystemTime(new Date("2026-12-06T02:00:00.000Z")); // 2026-12-06 10:00 +08
+    vi.setSystemTime(new Date("2026-12-06T02:00:00.000Z"));
 
     const redis = statefulRedis();
     mocks.getRedis.mockReturnValue(redis);
@@ -756,7 +870,6 @@ describe("like counts & composite popularity score", () => {
       rollbackGalleryLikeScores,
     } = await import("@/lib/gallery-views");
 
-    // Seed 10 organic PV views on gallery 550
     for (let i = 0; i < 10; i += 1) {
       await recordGalleryView({
         id: 550,
@@ -769,8 +882,6 @@ describe("like counts & composite popularity score", () => {
     await redis.set("gallery:likes:550", 1, { ex: 300 });
     expect(redis.zsets.get("gallery:pv")?.get("550")).toBe(10);
 
-    // 1. Concurrent DELETE wins before PUT writes receipt (created 2s ago < 300s, no applied receipt):
-    //    must write revoked watermark, clear likes cache, and NOT subtract -5 from organic PV!
     await rollbackGalleryLikeScores([
       { userId: 12, galleryId: 550, createdAt: "2026-12-06T01:59:58.000Z" },
     ]);
@@ -781,15 +892,35 @@ describe("like counts & composite popularity score", () => {
       String(Date.parse("2026-12-06T01:59:58.000Z"))
     );
 
-    // Delayed PUT apply arriving afterwards is blocked by the revoked watermark
     await applyGalleryLikeScore(12, 550, undefined, {
       createdAt: "2026-12-06T01:59:58.000Z",
     });
     expect(redis.zsets.get("gallery:pv")?.get("550")).toBe(10);
+  });
 
-    // 2. Rapid re-like PUT #2 writes a newer receipt (02:00:00Z, +5 -> 15),
-    //    then a delayed DELETE #1 for an older like (01:59:55Z) runs:
-    //    must NOT delete PUT #2's receipt or deduct PUT #2's +5 score!
+  it("ignores a delayed rollback for an older like when a newer re-like receipt is active", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-12-06T02:00:00.000Z"));
+
+    const redis = statefulRedis();
+    mocks.getRedis.mockReturnValue(redis);
+
+    const {
+      applyGalleryLikeScore,
+      recordGalleryView,
+      rollbackGalleryLikeScores,
+    } = await import("@/lib/gallery-views");
+
+    for (let i = 0; i < 10; i += 1) {
+      await recordGalleryView({
+        id: 550,
+        title: "Popular Target",
+        coverId: 5501,
+        category: "Cat",
+        imageCount: 20,
+      });
+    }
+
     await applyGalleryLikeScore(12, 550, undefined, {
       createdAt: "2026-12-06T02:00:00.000Z",
     });
@@ -806,17 +937,16 @@ describe("like counts & composite popularity score", () => {
 });
 
 describe("admin popular board controls", () => {
-  it("removeGalleryFromPopular deletes from a single window or all 4 windows and reports structured failure on unconfigured/invalid/error", async () => {
+  it("removes a gallery from a single popular window without touching other windows", async () => {
     vi.useFakeTimers();
-    vi.setSystemTime(new Date("2026-12-06T02:00:00.000Z")); // 2026-12-06 10:00 +08, W49
+    vi.setSystemTime(new Date("2026-12-06T02:00:00.000Z"));
 
     const redis = statefulRedis();
     mocks.getRedis.mockReturnValue(redis);
 
-    const {
-      recordGalleryView,
-      removeGalleryFromPopular,
-    } = await import("@/lib/gallery-views");
+    const { recordGalleryView, removeGalleryFromPopular } = await import(
+      "@/lib/gallery-views"
+    );
 
     await recordGalleryView({
       id: 447,
@@ -825,6 +955,27 @@ describe("admin popular board controls", () => {
       category: "Cat",
       imageCount: 70,
     });
+
+    await expect(removeGalleryFromPopular(447, "day")).resolves.toEqual({
+      ok: true,
+    });
+    expect(redis.zsets.get("gallery:pv:day:2026-12-06")?.has("447")).toBe(false);
+    expect(redis.zsets.get("gallery:pv:week:2026-W49")?.has("447")).toBe(true);
+    expect(redis.zsets.get("gallery:pv:month:2026-12")?.has("447")).toBe(true);
+    expect(redis.zsets.get("gallery:pv")?.has("447")).toBe(true);
+  });
+
+  it("removes a gallery from all four popular windows when scope is all_windows", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-12-06T02:00:00.000Z"));
+
+    const redis = statefulRedis();
+    mocks.getRedis.mockReturnValue(redis);
+
+    const { recordGalleryView, removeGalleryFromPopular } = await import(
+      "@/lib/gallery-views"
+    );
+
     await recordGalleryView({
       id: 448,
       title: "Gallery 448",
@@ -833,16 +984,6 @@ describe("admin popular board controls", () => {
       imageCount: 50,
     });
 
-    // Single window removal leaves other windows untouched
-    await expect(removeGalleryFromPopular(447, "day")).resolves.toEqual({
-      ok: true,
-    });
-    expect(redis.zsets.get("gallery:pv:day:2026-12-06")?.has("447")).toBe(false);
-    expect(redis.zsets.get("gallery:pv:week:2026-W49")?.has("447")).toBe(true);
-    expect(redis.zsets.get("gallery:pv:month:2026-12")?.has("447")).toBe(true);
-    expect(redis.zsets.get("gallery:pv")?.has("447")).toBe(true);
-
-    // all_windows removes across all 4 ZSETs
     await expect(removeGalleryFromPopular(448, "all_windows")).resolves.toEqual({
       ok: true,
     });
@@ -850,8 +991,14 @@ describe("admin popular board controls", () => {
     expect(redis.zsets.get("gallery:pv:week:2026-W49")?.has("448")).toBe(false);
     expect(redis.zsets.get("gallery:pv:month:2026-12")?.has("448")).toBe(false);
     expect(redis.zsets.get("gallery:pv")?.has("448")).toBe(false);
+  });
 
-    // Invalid ID, missing Redis, and Redis error report structured failure reasons
+  it("reports structured failures from removeGalleryFromPopular on missing Redis, invalid ID, or pipeline error", async () => {
+    const redis = statefulRedis();
+    mocks.getRedis.mockReturnValue(redis);
+
+    const { removeGalleryFromPopular } = await import("@/lib/gallery-views");
+
     mocks.getRedis.mockReturnValueOnce(null);
     await expect(removeGalleryFromPopular(447, "all")).resolves.toEqual({
       ok: false,
@@ -879,7 +1026,7 @@ describe("admin popular board controls", () => {
     errSpy.mockRestore();
   });
 
-  it("records clear watermarks on removeGalleryFromPopular so unliking older likes never erodes post-clear views while post-clear likes still roll back", async () => {
+  it("records clear watermarks on all_windows removal so unliking pre-clear likes preserves post-clear views", async () => {
     vi.useFakeTimers();
     const redis = statefulRedis();
     mocks.getRedis.mockReturnValue(redis);
@@ -892,14 +1039,12 @@ describe("admin popular board controls", () => {
       rollbackGalleryLikeScores,
     } = await import("@/lib/gallery-views");
 
-    // 1. T=10:00 +08: User 7 likes gallery 600 (+5 across all/day/week/month)
     const oldLikeTime = "2026-12-06T02:00:00.000Z";
     vi.setSystemTime(new Date(oldLikeTime));
     await applyGalleryLikeScore(7, 600, undefined, { createdAt: oldLikeTime });
     expect(redis.zsets.get("gallery:pv")?.get("600")).toBe(5);
     expect(redis.zsets.get("gallery:pv:day:2026-12-06")?.get("600")).toBe(5);
 
-    // 2. T=10:05 +08: Admin removes gallery 600 from all_windows -> writes clear watermarks
     const clearTime = "2026-12-06T02:05:00.000Z";
     vi.setSystemTime(new Date(clearTime));
     await expect(removeGalleryFromPopular(600, "all_windows")).resolves.toEqual({
@@ -912,7 +1057,6 @@ describe("admin popular board controls", () => {
       expect(redis.ttls.get(popularClearedKey(scope, 600))).toBe(62 * 86_400);
     }
 
-    // 3. T=10:10 +08: 3 new organic views accumulate after clear (score = 3)
     vi.setSystemTime(new Date("2026-12-06T02:10:00.000Z"));
     for (let i = 0; i < 3; i += 1) {
       await recordGalleryView({
@@ -927,7 +1071,6 @@ describe("admin popular board controls", () => {
     expect(redis.zsets.get("gallery:pv")?.get("600")).toBe(3);
     expect(redis.zsets.get("gallery:pv:day:2026-12-06")?.get("600")).toBe(3);
 
-    // 4. T=10:15 +08: User 7 unlikes the pre-clear 10:00 like -> must NOT deduct -5 from the 3 new views!
     vi.setSystemTime(new Date("2026-12-06T02:15:00.000Z"));
     await rollbackGalleryLikeScores([
       { userId: 7, galleryId: 600, createdAt: oldLikeTime },
@@ -938,8 +1081,34 @@ describe("admin popular board controls", () => {
     expect(redis.zsets.get("gallery:pv:month:2026-12")?.get("600")).toBe(3);
     expect(redis.kv.has("gallery:likes:600")).toBe(false);
     expect(redis.kv.has("gallery:like:applied:7:600")).toBe(false);
+  });
 
-    // 5. T=10:20 +08: User 8 adds a NEW post-clear like (+5 -> 8), then unlikes at 10:25 -> normal -5 -> 3
+  it("rolls back post-clear likes normally after an all_windows removal", async () => {
+    vi.useFakeTimers();
+    const redis = statefulRedis();
+    mocks.getRedis.mockReturnValue(redis);
+
+    const {
+      applyGalleryLikeScore,
+      recordGalleryView,
+      removeGalleryFromPopular,
+      rollbackGalleryLikeScores,
+    } = await import("@/lib/gallery-views");
+
+    vi.setSystemTime(new Date("2026-12-06T02:05:00.000Z"));
+    await removeGalleryFromPopular(600, "all_windows");
+
+    vi.setSystemTime(new Date("2026-12-06T02:10:00.000Z"));
+    for (let i = 0; i < 3; i += 1) {
+      await recordGalleryView({
+        id: 600,
+        title: "Fresh Views",
+        coverId: 6001,
+        category: "Cat",
+        imageCount: 10,
+      });
+    }
+
     const newLikeTime = "2026-12-06T02:20:00.000Z";
     vi.setSystemTime(new Date(newLikeTime));
     await applyGalleryLikeScore(8, 600, undefined, { createdAt: newLikeTime });
@@ -954,8 +1123,20 @@ describe("admin popular board controls", () => {
     expect(redis.zsets.get("gallery:pv:day:2026-12-06")?.get("600")).toBe(3);
     expect(redis.zsets.get("gallery:pv:week:2026-W49")?.get("600")).toBe(3);
     expect(redis.zsets.get("gallery:pv:month:2026-12")?.get("600")).toBe(3);
+  });
 
-    // 6. Single-window clear ("day" only): pre-clear unlike skips "day" but still deducts "all"/"week"/"month"
+  it("applies single-window clear watermarks only to the cleared window during pre-clear unlike", async () => {
+    vi.useFakeTimers();
+    const redis = statefulRedis();
+    mocks.getRedis.mockReturnValue(redis);
+
+    const {
+      applyGalleryLikeScore,
+      recordGalleryView,
+      removeGalleryFromPopular,
+      rollbackGalleryLikeScores,
+    } = await import("@/lib/gallery-views");
+
     const like601Time = "2026-12-06T02:30:00.000Z";
     vi.setSystemTime(new Date(like601Time));
     await applyGalleryLikeScore(9, 601, undefined, { createdAt: like601Time });
@@ -968,7 +1149,7 @@ describe("admin popular board controls", () => {
       category: null,
       imageCount: 5,
     });
-    // day = 1 (post-clear view), all/week/month = 6 (5 like + 1 view)
+
     await rollbackGalleryLikeScores([
       { userId: 9, galleryId: 601, createdAt: like601Time },
     ]);
@@ -978,8 +1159,7 @@ describe("admin popular board controls", () => {
     expect(redis.zsets.get("gallery:pv:month:2026-12")?.get("601")).toBe(1);
   });
 
-  it("getPopularBoardWithScores parses both flat and tuple Upstash zrange shapes, merges gallery:info + batch user_likes + hidden status", async () => {
-    // Shape 1: flat alternating [member, score, ...]
+  it("getPopularBoardWithScores parses flat alternating zrange scores and merges gallery:info, user_likes, and DB metadata", async () => {
     const boardPipeline1 = {
       zcard: vi.fn(),
       zrange: vi.fn(),
@@ -1065,8 +1245,9 @@ describe("admin popular board controls", () => {
         },
       ],
     });
+  });
 
-    // Shape 2: object tuples [{ member, score }] with db = null
+  it("getPopularBoardWithScores parses object tuple zrange scores when DB is null", async () => {
     const boardPipeline2 = {
       zcard: vi.fn(),
       zrange: vi.fn(),
@@ -1084,6 +1265,7 @@ describe("admin popular board controls", () => {
       }),
     });
 
+    const { getPopularBoardWithScores } = await import("@/lib/gallery-views");
     const res2 = await getPopularBoardWithScores(null, "all", 10);
     expect(res2).toEqual({
       window: "all",

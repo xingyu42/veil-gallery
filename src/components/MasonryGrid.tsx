@@ -11,6 +11,11 @@ import {
 import { useAuth } from "./AuthProvider";
 import GalleryCard, { type GalleryCardAction } from "./GalleryCard";
 import { useInteractions } from "./InteractionsProvider";
+import {
+  FALLBACK_COVER_RATIO,
+  clampCoverRatio,
+  getExplicitCoverRatio,
+} from "@/lib/cover-ratio";
 import type { GalleryListItem } from "@/lib/types";
 
 export type MasonryGridDensity = "default" | "compact";
@@ -40,9 +45,6 @@ export interface GridMetricsReadOptions extends GridViewportEnv {
     | null;
 }
 
-const MIN_COVER_RATIO = 0.52;
-const MAX_COVER_RATIO = 1.85;
-const FALLBACK_COVER_RATIO = 0.75;
 const ROW_UNIT_PX = 8;
 
 const BREAKPOINT_QUERIES_BY_DENSITY: Record<
@@ -118,9 +120,7 @@ export function resolveGridColumns(env?: GridViewportEnv): number {
       if (validMediaResult) {
         return 2;
       }
-    } catch {
-      // Fall back to numeric viewport/container width if matchMedia throws.
-    }
+    } catch {}
   }
 
   const rawInnerWidth =
@@ -183,26 +183,17 @@ export function readGridMetrics(
   return { cols, colWidth };
 }
 
-function clampRatio(raw: number): number {
-  return Math.min(MAX_COVER_RATIO, Math.max(MIN_COVER_RATIO, raw));
-}
-
-function hasExplicitSize(item: GalleryListItem): boolean {
-  const w = item.cover?.width;
-  const h = item.cover?.height;
-  return typeof w === "number" && typeof h === "number" && w > 0 && h > 0;
-}
-
 function getNormalizedRatio(
   item: GalleryListItem,
   measuredRatios: Record<number, number>
 ): number {
-  if (hasExplicitSize(item)) {
-    return clampRatio(item.cover!.width! / item.cover!.height!);
+  const explicit = getExplicitCoverRatio(item);
+  if (explicit !== null) {
+    return explicit;
   }
   const measured = measuredRatios[item.id];
   if (typeof measured === "number" && Number.isFinite(measured) && measured > 0) {
-    return clampRatio(measured);
+    return clampCoverRatio(measured);
   }
   return FALLBACK_COVER_RATIO;
 }
@@ -402,7 +393,7 @@ export default function MasonryGrid({
   }, [items, metrics?.cols]);
 
   const handleRatioDetected = useCallback((id: number, ratio: number) => {
-    const clamped = clampRatio(ratio);
+    const clamped = clampCoverRatio(ratio);
     setMeasuredRatios((prev) => {
       const existing = prev[id];
       if (existing !== undefined && Math.abs(existing - clamped) < 0.01) {
@@ -503,7 +494,9 @@ export default function MasonryGrid({
                 priority={index < priorityCount}
                 ratioOverride={ratio}
                 onRatioDetected={
-                  hasExplicitSize(item) ? undefined : handleRatioDetected
+                  getExplicitCoverRatio(item) !== null
+                    ? undefined
+                    : handleRatioDetected
                 }
                 itemAction={itemAction}
               />

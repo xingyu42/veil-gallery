@@ -202,7 +202,6 @@ describe("/api/admin/popular/*", () => {
       })
     );
 
-    // Redis failure or unconfigured returns 503 and must NOT write a false success audit
     mocks.recordAdminAuditLog.mockClear();
     mocks.removeGalleryFromPopular.mockResolvedValueOnce({
       ok: false,
@@ -268,7 +267,6 @@ describe("/api/admin/popular/*", () => {
       })
     );
 
-    // Cache invalidation failure returns 503 without recording false success audit
     mocks.recordAdminAuditLog.mockClear();
     mocks.invalidateGalleryLikeCount.mockResolvedValueOnce(false);
     const cacheFailRes = await recalibrateLikes(

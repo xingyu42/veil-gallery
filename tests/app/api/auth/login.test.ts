@@ -228,7 +228,6 @@ describe("POST /api/auth/login", () => {
       }),
     });
 
-    // Wrong password on disabled user MUST still return 401 (no state leak)
     mocks.verifyPasswordOrDummy.mockResolvedValueOnce(false);
     const wrongPassRes = await POST(
       makeLoginRequest({ username: "BannedUser", password: "wrong-password" })
@@ -236,7 +235,6 @@ describe("POST /api/auth/login", () => {
     expect(wrongPassRes.status).toBe(401);
     expect(mocks.createSession).not.toHaveBeenCalled();
 
-    // Correct password on disabled user -> 403 without creating session
     mocks.verifyPasswordOrDummy.mockResolvedValueOnce(true);
     const disabledRes = await POST(
       makeLoginRequest({ username: "BannedUser", password: "correct-password" })
@@ -296,7 +294,6 @@ describe("POST /api/auth/login", () => {
     };
     mocks.getDb.mockReturnValue(db);
 
-    // Concurrent password change / session version bump -> 401 without cookie
     mocks.createSession.mockRejectedValueOnce(new SessionCreationRejectedError());
     const changedRes = await POST(
       makeLoginRequest({ username: "Alice_01", password: "password123" })
@@ -316,7 +313,6 @@ describe("POST /api/auth/login", () => {
       }
     );
 
-    // Concurrent ban during login -> 403 without cookie
     recheckDisabledAt = "2026-12-06T00:00:00.000Z";
     mocks.createSession.mockRejectedValueOnce(new SessionCreationRejectedError());
     const bannedRes = await POST(

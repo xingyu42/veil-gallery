@@ -45,7 +45,6 @@ describe("auth-verification", () => {
       code: "23505",
     });
 
-    // 1. First attempt throws 23505 -> retries once and succeeds
     const retryDb: DbClient = {
       query: vi
         .fn()
@@ -62,7 +61,6 @@ describe("auth-verification", () => {
     expect(recovered.code).toMatch(/^\d{6}$/);
     expect(retryDb.query).toHaveBeenCalledTimes(2);
 
-    // 2. Two consecutive 23505 errors -> throws after max 2 attempts
     const failingDb: DbClient = {
       query: vi
         .fn()

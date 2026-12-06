@@ -1,28 +1,16 @@
 import { NextRequest } from "next/server";
+import { normalizePopularWindow } from "@/lib/account-types";
 import { createAdminMethodGuard, requireAdminContext } from "@/lib/admin-auth";
-import {
-  getPopularBoardWithScores,
-  POPULAR_WINDOWS,
-  type PopularWindow,
-} from "@/lib/gallery-views";
+import { getPopularBoardWithScores } from "@/lib/gallery-views";
 
 export const runtime = "nodejs";
 
-/**
- * Inspect `/popular` leaderboards with Composite Popularity Scores and authoritative
- * Postgres `user_likes` counts for Administrators.
- */
 export async function GET(req: NextRequest) {
   const ctx = await requireAdminContext(req);
   if (!ctx.ok) return ctx.response;
 
   const sp = req.nextUrl.searchParams;
-  const rawWindow = sp.get("window")?.trim() ?? "day";
-  const window: PopularWindow = POPULAR_WINDOWS.includes(
-    rawWindow as PopularWindow
-  )
-    ? (rawWindow as PopularWindow)
-    : "day";
+  const window = normalizePopularWindow(sp.get("window"), "day");
 
   const rawLimit = Number.parseInt(sp.get("limit") || "50", 10);
   const limit = Number.isFinite(rawLimit)

@@ -4,6 +4,11 @@ import Link from "next/link";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Bookmark, Heart, X } from "lucide-react";
 import RemoteImage from "./RemoteImage";
+import {
+  FALLBACK_COVER_RATIO,
+  clampCoverRatio,
+  getExplicitCoverRatio,
+} from "@/lib/cover-ratio";
 import { imageUrl } from "@/lib/image-url";
 import { parseGalleryTitle } from "@/lib/gallery-title";
 import { useInteractions } from "./InteractionsProvider";
@@ -11,14 +16,10 @@ import type { GalleryImagePage, GalleryListItem } from "@/lib/types";
 
 const HOVER_FETCH_DELAY_MS = 160;
 const PREVIEW_LIMIT = 6;
-const MIN_CARD_RATIO = 0.52;
-const MAX_CARD_RATIO = 1.85;
-const FALLBACK_CARD_RATIO = 0.75;
 
 const MAX_PREVIEW_CACHE_ENTRIES = 120;
 const MAX_PRELOADED_URLS = 400;
 
-/** Bounded module-level frame cache so revisiting or re-hovering costs zero extra API calls. */
 const previewFrameCache = new Map<number, number[]>();
 const preloadedUrls = new Set<string>();
 
@@ -42,19 +43,6 @@ function preloadImageUrl(url: string): void {
   const img = new window.Image();
   img.referrerPolicy = "no-referrer";
   img.src = url;
-}
-
-function clampCardRatio(raw: number): number {
-  return Math.min(MAX_CARD_RATIO, Math.max(MIN_CARD_RATIO, raw));
-}
-
-function getExplicitRatio(gallery: GalleryListItem): number | null {
-  const w = gallery.cover?.width;
-  const h = gallery.cover?.height;
-  if (typeof w === "number" && typeof h === "number" && w > 0 && h > 0) {
-    return clampCardRatio(w / h);
-  }
-  return null;
 }
 
 function CoverPlaceholder({ label }: { label: string }) {
@@ -88,12 +76,12 @@ export default function GalleryCard({
   const coverId = gallery.cover?.image_id ?? null;
   const title = gallery.title || `图集 #${gallery.id}`;
   const href = `/gallery/${gallery.id}`;
-  const explicitRatio = getExplicitRatio(gallery);
+  const explicitRatio = getExplicitCoverRatio(gallery);
   const [localMeasuredRatio, setLocalMeasuredRatio] = useState<number | null>(
     null
   );
   const ratio =
-    explicitRatio ?? ratioOverride ?? localMeasuredRatio ?? FALLBACK_CARD_RATIO;
+    explicitRatio ?? ratioOverride ?? localMeasuredRatio ?? FALLBACK_COVER_RATIO;
 
   const parsed = useMemo(
     () => parseGalleryTitle(title, gallery.series_number),
@@ -139,7 +127,7 @@ export default function GalleryCard({
       ) {
         return;
       }
-      const nextRatio = clampCardRatio(naturalWidth / naturalHeight);
+      const nextRatio = clampCoverRatio(naturalWidth / naturalHeight);
       if (onRatioDetected) {
         onRatioDetected(gallery.id, nextRatio);
       } else {
@@ -185,7 +173,6 @@ export default function GalleryCard({
         }
       }
     } catch {
-      // Silent degradation: keep cover image intact when preview fetch fails.
     } finally {
       fetchingRef.current = false;
     }

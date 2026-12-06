@@ -129,7 +129,6 @@ describe("HomePage (/)", () => {
       query: vi.fn().mockRejectedValue(new Error("neon outage")),
     });
 
-    // DB fails, Redis available -> filters out 102
     m.getRedis.mockReturnValue({
       mget: vi.fn().mockResolvedValue(["visible", "hidden"]),
     });
@@ -139,7 +138,6 @@ describe("HomePage (/)", () => {
     expect(filteredHtml).toContain('data-item-ids="101"');
     expect(filteredHtml).toContain('data-initial-error=""');
 
-    // DB fails and Redis unavailable -> fail-closed: sets initialError and omits unfiltered items
     m.getRedis.mockReturnValue(null);
     const failClosedHtml = renderToStaticMarkup(
       await HomePage({ searchParams: Promise.resolve({}) })

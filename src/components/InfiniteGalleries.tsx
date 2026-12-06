@@ -113,7 +113,6 @@ export default function InfiniteGalleries({
           data,
         };
       } catch {
-        // silent
       } finally {
         window.clearTimeout(timer);
         if (prefetchAbortRef.current === controller) {

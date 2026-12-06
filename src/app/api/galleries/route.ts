@@ -44,11 +44,9 @@ export async function GET(req: NextRequest) {
   const clientSource = parseCursorSource(searchParams.get("source"));
 
   let db = null;
-  let dbInitFailed = false;
   try {
     db = getDb();
   } catch (error) {
-    dbInitFailed = true;
     console.warn(
       "[api/galleries] Neon index unavailable, handling fallback:",
       sanitizeDbErrorMessage(error)
@@ -114,8 +112,6 @@ export async function GET(req: NextRequest) {
         sanitizeDbErrorMessage(error)
       );
     }
-  } else if (dbInitFailed) {
-    // Fall through cleanly to upstream/degraded handling below.
   }
 
   if (category) {

@@ -16,10 +16,6 @@ import { DISPLAYABLE_GALLERY_SQL, escapeLikePattern } from "@/lib/search-sql";
 
 export const runtime = "nodejs";
 
-/**
- * Search and filter catalog galleries for Administrators (`all | hidden | unenriched`).
- * Prioritizes exact numeric `id` match when `q` is a positive integer.
- */
 export async function GET(req: NextRequest) {
   const ctx = await requireAdminContext(req);
   if (!ctx.ok) return ctx.response;

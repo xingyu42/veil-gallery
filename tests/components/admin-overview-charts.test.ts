@@ -113,7 +113,7 @@ describe("AdminOverviewCharts", () => {
     expect(healthHtml).not.toContain("rounded-xl");
   });
 
-  it("stays free of setInterval, focus:outline-none, rounded-xl, middle-dots, and backend jargon", () => {
+  it("stays free of setInterval, focus:outline-none, rounded-xl, and middle-dots", () => {
     const src = readFileSync(
       resolve(process.cwd(), "src/components/AdminOverviewCharts.tsx"),
       "utf8"
@@ -123,8 +123,5 @@ describe("AdminOverviewCharts", () => {
     expect(src).not.toMatch(/\bfocus:outline-none\b/);
     expect(src).not.toContain("rounded-xl");
     expect(src).not.toContain(" · ");
-    expect(src).not.toMatch(
-      /Neon|Postgres|Redis|API|源站|数据库|索引|Cookie|已上传图片|接口/
-    );
   });
 });

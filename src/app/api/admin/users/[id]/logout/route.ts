@@ -5,25 +5,21 @@ import {
   extractSessionHashes,
   resolveAdminUserActionTarget,
 } from "@/lib/admin-users";
-import { authUnavailableResponse, guardSameOrigin } from "@/lib/auth-http";
-import { evictSessionCaches } from "@/lib/auth-session";
+import { authUnavailableResponse } from "@/lib/auth-http";
+import {
+  evictSessionCaches,
+  parseStrictPositiveInt,
+} from "@/lib/auth-session";
 import { sanitizeDbErrorMessage } from "@/lib/db-error";
 
 export const runtime = "nodejs";
 
-/**
- * Force-logout all active device sessions for a target Member.
- * Stealth-404 protected for Visitors and non-admin Members.
- */
 export async function POST(
   req: NextRequest,
   context: { params: Promise<{ id: string }> }
 ) {
-  const ctx = await requireAdminContext(req);
+  const ctx = await requireAdminContext(req, { mutation: "same-origin" });
   if (!ctx.ok) return ctx.response;
-
-  const guardError = guardSameOrigin(req);
-  if (guardError) return ctx.withRefreshedCookie(guardError);
 
   const { id } = await context.params;
 
@@ -79,11 +75,8 @@ export async function POST(
     }
 
     const tokenHashes = extractSessionHashes(row?.token_hashes);
-    const parsedVersion = Number(row?.session_version);
     const minSessionVersion =
-      Number.isSafeInteger(parsedVersion) && parsedVersion >= 1
-        ? parsedVersion
-        : undefined;
+      parseStrictPositiveInt(row?.session_version) ?? undefined;
 
     await evictSessionCaches(tokenHashes, {
       userId: target.id,

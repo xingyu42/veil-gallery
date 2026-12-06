@@ -216,14 +216,12 @@ describe("GET /api/galleries/[id]/engagement", () => {
       liked: false,
     });
 
-    // Session DB outage -> 503
     mocks.getSession.mockRejectedValueOnce(new AccountDbUnavailableError());
     const sessErr = await GET(makeReq("447"), {
       params: Promise.resolve({ id: "447" }),
     });
     expect(sessErr.status).toBe(503);
 
-    // Member interaction lookup DB outage -> 503
     mocks.getDb.mockReturnValueOnce(null);
     const memberNoDb = await GET(makeReq("447"), {
       params: Promise.resolve({ id: "447" }),

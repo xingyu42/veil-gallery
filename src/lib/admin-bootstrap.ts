@@ -1,6 +1,10 @@
 import { randomBytes } from "node:crypto";
 import { hashPassword } from "./auth-crypto";
-import { evictSessionCaches } from "./auth-session";
+import {
+  evictSessionCaches,
+  extractSessionHashes,
+  parseStrictPositiveInt,
+} from "./auth-session";
 import { getDb, type DbClient } from "./db";
 import { isPgUniqueViolation, sanitizeDbErrorMessage } from "./db-error";
 
@@ -122,25 +126,6 @@ export function bootstrapInitialAdminSafely(): Promise<void> {
   return bootstrapPromise;
 }
 
-function extractTokenHashes(raw: unknown): string[] {
-  let list: unknown[] = [];
-  if (Array.isArray(raw)) {
-    list = raw;
-  } else if (typeof raw === "string") {
-    try {
-      const parsed = JSON.parse(raw);
-      if (Array.isArray(parsed)) {
-        list = parsed;
-      }
-    } catch {
-      list = [];
-    }
-  }
-  return list.filter(
-    (item): item is string => typeof item === "string" && item.length > 0
-  );
-}
-
 /**
  * Insert or reset the `admin` account with a fresh 20-char one-time password,
  * clear any disabled flags, enforce `must_change_password = TRUE`, bump
@@ -193,12 +178,9 @@ export async function resetAdminPassword(
     throw new Error("Failed to reset admin password");
   }
 
-  const parsedVersion = Number(row?.session_version);
   const minSessionVersion =
-    Number.isSafeInteger(parsedVersion) && parsedVersion >= 1
-      ? parsedVersion
-      : undefined;
-  const tokenHashes = extractTokenHashes(row?.token_hashes);
+    parseStrictPositiveInt(row?.session_version) ?? undefined;
+  const tokenHashes = extractSessionHashes(row?.token_hashes);
 
   try {
     await evictSessionCaches(tokenHashes, {

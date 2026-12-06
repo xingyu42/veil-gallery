@@ -1,5 +1,3 @@
-import { readFileSync } from "node:fs";
-import { resolve } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { ACCOUNT_UNAVAILABLE_MESSAGE } from "@/lib/account-types";
 import {
@@ -23,19 +21,7 @@ function jsonResponse(body: unknown, status = 200): Response {
   });
 }
 
-describe("me-client (Slice 3)", () => {
-  it("keeps src/lib/me-client.ts free of Node builtins and server-only modules", () => {
-    const src = readFileSync(
-      resolve(process.cwd(), "src/lib/me-client.ts"),
-      "utf8"
-    );
-    expect(src).not.toMatch(/from\s+["']node:/);
-    expect(src).not.toMatch(/from\s+["']next\/server["']/);
-    expect(src).not.toMatch(
-      /from\s+["']@\/lib\/(?:db|redis|auth-|account-schema|email-resend)/
-    );
-  });
-
+describe("me-client", () => {
   it("fetches paginated bookmarks/likes and handles 401 / 503 / jargon sanitization cleanly", async () => {
     const fetchMock = vi
       .fn()

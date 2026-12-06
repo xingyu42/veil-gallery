@@ -108,9 +108,7 @@ export function InteractionsProvider({ children }: { children: ReactNode }) {
     return () => {
       try {
         channel?.close();
-      } catch {
-        // Ignore close errors.
-      }
+      } catch {}
     };
   }, [store]);
 

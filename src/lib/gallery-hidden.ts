@@ -23,7 +23,6 @@ function safeRevalidate(fn: () => void): void {
   try {
     fn();
   } catch {
-    // Ignore outside Next.js request/cache contexts (e.g. unit tests, CLI scripts).
   }
 }
 
@@ -64,6 +63,23 @@ async function persistHiddenSet(
   await candidate.persist(GALLERY_HIDDEN_SET_KEY);
 }
 
+async function saddHiddenMembersChunked(
+  redis: NonNullable<ReturnType<typeof getRedis>>,
+  members: readonly string[]
+): Promise<void> {
+  if (
+    members.length === 0 ||
+    typeof (redis as { sadd?: unknown }).sadd !== "function"
+  ) {
+    return;
+  }
+  const chunkSize = 500;
+  for (let i = 0; i < members.length; i += chunkSize) {
+    const chunk = members.slice(i, i + chunkSize);
+    await redis.sadd(GALLERY_HIDDEN_SET_KEY, chunk[0]!, ...chunk.slice(1));
+  }
+}
+
 /**
  * Synchronize the complete set of hidden gallery IDs from Neon Postgres into Redis
  * (`gallery:hidden`), clear any legacy TTL via `PERSIST`, and set `gallery:hidden:ready = "1"`.
@@ -90,16 +106,7 @@ export async function syncFullHiddenSetToRedis(
       }
     }
 
-    if (
-      members.length > 0 &&
-      typeof (redis as { sadd?: unknown }).sadd === "function"
-    ) {
-      const chunkSize = 500;
-      for (let i = 0; i < members.length; i += chunkSize) {
-        const chunk = members.slice(i, i + chunkSize);
-        await redis.sadd(GALLERY_HIDDEN_SET_KEY, chunk[0]!, ...chunk.slice(1));
-      }
-    }
+    await saddHiddenMembersChunked(redis, members);
 
     await persistHiddenSet(redis);
 
@@ -123,9 +130,7 @@ async function syncHiddenIdsFromDbRead(
   if (hiddenIds.size === 0) return;
   if (typeof (redis as { sadd?: unknown }).sadd !== "function") return;
   try {
-    for (const hiddenId of hiddenIds) {
-      await redis.sadd(GALLERY_HIDDEN_SET_KEY, String(hiddenId));
-    }
+    await saddHiddenMembersChunked(redis, Array.from(hiddenIds, String));
     await persistHiddenSet(redis);
   } catch (error) {
     console.warn(
@@ -144,7 +149,6 @@ async function syncRedisVisibilityFromAuthoritativeDb(
   const member = String(galleryId);
   const visKey = galleryVisibilityKey(galleryId);
 
-  // 1. Delete single-key visibility cache immediately so stale values cannot be served.
   if (typeof (redis as { del?: unknown }).del === "function") {
     try {
       await redis.del(visKey);
@@ -156,7 +160,6 @@ async function syncRedisVisibilityFromAuthoritativeDb(
     }
   }
 
-  // 2. Re-read authoritative DB state so out-of-order hide/unhide completions converge.
   let authoritativeHidden = expectedHidden;
   let confirmedFromDb = false;
   try {
@@ -173,9 +176,7 @@ async function syncRedisVisibilityFromAuthoritativeDb(
     );
   }
 
-  // 3. Sync permanent gallery:hidden set (+ PERSIST to remove any legacy 300s TTL):
-  //    - When hidden: overwrite gallery:vis:{id} = "hidden" (EX 300) to block concurrent reads' SET NX "visible".
-  //    - When unhidden (confirmed from DB): remove from gallery:hidden and keep gallery:vis:{id} deleted.
+  // Overwriting gallery:vis:{id}="hidden" blocks concurrent stale reads' SET NX "visible".
   const applyOnce = async () => {
     if (authoritativeHidden) {
       if (typeof (redis as { sadd?: unknown }).sadd === "function") {
@@ -214,7 +215,6 @@ async function syncRedisVisibilityFromAuthoritativeDb(
     }
   }
 
-  // 4. Opportunistically build the complete gallery:hidden mirror if gallery:hidden:ready is not yet set.
   if (applied && confirmedFromDb) {
     try {
       const ready = await isRedisHiddenSetInitialized(redis);

@@ -208,7 +208,6 @@ export default function TagsCloud({
     [buildApiUrl, syncBrowserUrl]
   );
 
-  // Sync props when navigating to /tags, or reconcile with replaceState URL on history back/forward
   useEffect(() => {
     abortRef.current?.abort();
     abortRef.current = null;
@@ -259,7 +258,6 @@ export default function TagsCloud({
     };
   }, [fetchTags, initialData, initialError, initialPage, initialQuery, initialSort]);
 
-  // Keep state synced when navigating browser history within /tags
   useEffect(() => {
     if (typeof window === "undefined") return;
     const handlePopState = () => {
@@ -291,7 +289,6 @@ export default function TagsCloud({
     };
   }, [fetchTags]);
 
-  // 300ms debounced search when query changes
   useEffect(() => {
     const key = `${query}::${sortMode}`;
     if (key === lastFetchedQuerySortRef.current) return;

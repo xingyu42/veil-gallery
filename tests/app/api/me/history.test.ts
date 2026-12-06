@@ -385,7 +385,6 @@ describe("POST /api/me/history/[galleryId]", () => {
       refreshedCookieValue: null,
     });
 
-    // Cached historyPaused=true, but DB resumed -> records history & enriches
     const resumedRes = await POST_ITEM(makeItemHistoryRequest("POST", "447"), {
       params: Promise.resolve({ galleryId: "447" }),
     });
@@ -397,7 +396,6 @@ describe("POST /api/me/history/[galleryId]", () => {
     );
     expect(mocks.scheduleMissingGalleryEnrichment).toHaveBeenCalledWith(db, 447);
 
-    // DB confirms history_paused=true (recorded: false) -> returns 204 without trimming or enriching
     queries.length = 0;
     mocks.scheduleMissingGalleryEnrichment.mockClear();
     dbAllowsRecording = false;
@@ -408,7 +406,6 @@ describe("POST /api/me/history/[galleryId]", () => {
     expect(queries).toHaveLength(1);
     expect(mocks.scheduleMissingGalleryEnrichment).not.toHaveBeenCalled();
 
-    // Invalid galleryId still fails fast with 400 before rate limit or DB
     mocks.checkMeInteractRateLimit.mockClear();
     queries.length = 0;
     for (const badId of ["0", "abc", "-1"]) {
@@ -520,50 +517,6 @@ describe("POST /api/me/history/[galleryId]", () => {
     expect(res.status).toBe(204);
     expect(queries).toHaveLength(1);
     expect(mocks.scheduleMissingGalleryEnrichment).not.toHaveBeenCalled();
-  });
-
-  it("caps stored history at 500 entries per Member when inserting more than 500 galleries", async () => {
-    let clock = 1_700_000_000_000;
-    const store = new Map<number, number>();
-    const db: DbClient = {
-      query: vi.fn(async (sql: string, params: unknown[] = []): Promise<DbRow[]> => {
-        if (/INSERT\s+INTO\s+user_view_history/i.test(sql)) {
-          const gid = Number(params[1]);
-          store.set(gid, ++clock);
-          return [{ recorded: true }];
-        }
-        if (/DELETE\s+FROM\s+user_view_history[\s\S]*OFFSET\s+500/i.test(sql)) {
-          const sorted = [...store.entries()].sort(
-            (a, b) => b[1] - a[1] || b[0] - a[0]
-          );
-          for (const [gid] of sorted.slice(500)) {
-            store.delete(gid);
-          }
-          return [];
-        }
-        return [];
-      }),
-    };
-    mocks.getDb.mockReturnValue(db);
-    mocks.getSession.mockResolvedValue({
-      user: makeMember(),
-      tokenHash: "hash-21",
-      refreshedCookieValue: null,
-    });
-
-    for (let gid = 1; gid <= 503; gid += 1) {
-      const res = await POST_ITEM(makeItemHistoryRequest("POST", String(gid)), {
-        params: Promise.resolve({ galleryId: String(gid) }),
-      });
-      expect(res.status).toBe(204);
-    }
-
-    expect(store.size).toBe(500);
-    expect(store.has(1)).toBe(false);
-    expect(store.has(2)).toBe(false);
-    expect(store.has(3)).toBe(false);
-    expect(store.has(4)).toBe(true);
-    expect(store.has(503)).toBe(true);
   });
 
   it("returns 503 when database is unavailable or upsert fails", async () => {

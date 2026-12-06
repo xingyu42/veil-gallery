@@ -12,10 +12,6 @@ import { escapeLikePattern } from "@/lib/search-sql";
 
 export const runtime = "nodejs";
 
-/**
- * List and search Member accounts with aggregate interaction and active-session counts.
- * Stealth-404 protected for Visitors and non-admin Members; never selects `password_hash`.
- */
 export async function GET(req: NextRequest) {
   const ctx = await requireAdminContext(req);
   if (!ctx.ok) return ctx.response;

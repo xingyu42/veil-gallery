@@ -137,7 +137,6 @@ describe("syncGalleries", () => {
       expect(ms).toBeGreaterThanOrEqual(3500);
     }
 
-    // Never truncate, delete, or heuristically range-delete galleries
     expect(queries.some((q) => /\b(TRUNCATE|DELETE)\b/i.test(q.sql))).toBe(false);
     expect(queries.some((q) => /status\s*=\s*'deleted'/i.test(q.sql))).toBe(false);
 
@@ -329,7 +328,6 @@ describe("syncGalleries", () => {
     );
     const { db, queries, cursorStore } = createFakeDb();
 
-    // Run 1 pauses on 429 at offset 4 during forward scan (after upserting 2009..2006)
     let seenLocateZero = false;
     const run1 = await syncGalleries(db, {
       mode: "full",
@@ -360,11 +358,9 @@ describe("syncGalleries", () => {
       expect.objectContaining({ nextOffset: 4, stoppedReason: "rate_limit" })
     );
 
-    // During pause: prepend +2 at head (2011, 2010) and delete -2 at tail (2001, 2000) -> resumeDelta === 0
     dataset.unshift(makeGallery(2011), makeGallery(2010));
     dataset.splice(-2, 2);
 
-    // Run 2 resumes, hits TimeoutError at offset 6 after head scan + offset 4, then Run 3 finishes cleanly
     let timeoutHit = false;
     const run2 = await syncGalleries(db, {
       mode: "incremental",
@@ -481,7 +477,6 @@ describe("syncGalleries", () => {
   });
 
   it("covers mixed dense-tail boundaries, non-contiguous pre-tail galleries across >4 empty windows, and head prepends during full scan", async () => {
-    // 1. Mixed window + non-contiguous split baseline ([50..99] pre-tail separated by >4 empty windows from [10..49])
     const splitDataset: GalleryListItem[] = Array.from({ length: 100 }, (_, idx) => {
       const id = 100 - idx;
       if ((idx >= 15 && idx <= 24) || idx >= 80) {
@@ -633,7 +628,6 @@ describe("syncGalleries", () => {
     expect(upsertSql).toMatch(
       /WHERE\s+EXCLUDED\.updated_at\s*>\s*galleries\.updated_at[\s\S]*IS\s+DISTINCT\s+FROM/i
     );
-    // Incremental/full sync must never overwrite or clear hidden_at
     expect(upsertSql).not.toMatch(/\bhidden_at\b/i);
   });
 });

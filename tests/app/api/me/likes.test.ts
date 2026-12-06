@@ -9,6 +9,7 @@ const mocks = vi.hoisted(() => ({
   checkMeInteractRateLimit: vi.fn(),
   applyGalleryLikeScore: vi.fn(),
   rollbackGalleryLikeScores: vi.fn(),
+  enqueueGalleryEnrichment: vi.fn(),
   scheduleMissingGalleryEnrichment: vi.fn(),
   scheduleMissingGalleriesEnrichment: vi.fn(),
   isGalleryHidden: vi.fn(),
@@ -43,6 +44,7 @@ vi.mock("@/lib/account-galleries", async (importOriginal) => {
   const original = await importOriginal<typeof import("@/lib/account-galleries")>();
   return {
     ...original,
+    enqueueGalleryEnrichment: mocks.enqueueGalleryEnrichment,
     scheduleMissingGalleryEnrichment: mocks.scheduleMissingGalleryEnrichment,
     scheduleMissingGalleriesEnrichment: mocks.scheduleMissingGalleriesEnrichment,
   };
@@ -329,9 +331,9 @@ describe("PUT / DELETE /api/me/likes/[galleryId]", () => {
       },
       { createdAt: "2026-12-06T01:00:00.000Z" }
     );
+    expect(mocks.enqueueGalleryEnrichment).not.toHaveBeenCalled();
     expect(mocks.scheduleMissingGalleryEnrichment).not.toHaveBeenCalled();
 
-    // Duplicate PUT: ON CONFLICT DO NOTHING returns empty -> must NOT add +5 again
     vi.clearAllMocks();
     mocks.getSession.mockResolvedValue({
       user: MEMBER,
@@ -389,7 +391,8 @@ describe("PUT / DELETE /api/me/likes/[galleryId]", () => {
       undefined,
       { createdAt: "2026-12-06T01:00:00.000Z" }
     );
-    expect(mocks.scheduleMissingGalleryEnrichment).toHaveBeenCalledWith(db, 888);
+    expect(mocks.enqueueGalleryEnrichment).toHaveBeenCalledWith(db, 888);
+    expect(mocks.scheduleMissingGalleryEnrichment).not.toHaveBeenCalled();
   });
 
   it("blocks PUT with 404 before DB write or applyGalleryLikeScore when gallery is hidden, while leaving DELETE idempotent", async () => {
@@ -414,9 +417,9 @@ describe("PUT / DELETE /api/me/likes/[galleryId]", () => {
     expect(mocks.isGalleryHidden).toHaveBeenCalledWith(447, db);
     expect(db.query).not.toHaveBeenCalled();
     expect(mocks.applyGalleryLikeScore).not.toHaveBeenCalled();
+    expect(mocks.enqueueGalleryEnrichment).not.toHaveBeenCalled();
     expect(mocks.scheduleMissingGalleryEnrichment).not.toHaveBeenCalled();
 
-    // DELETE remains allowed even for a hidden gallery so Members can clean old likes.
     mocks.isGalleryHidden.mockResolvedValue(true);
     const delRes = await DELETE(makeMutateReq("DELETE", "447"), {
       params: Promise.resolve({ galleryId: "447" }),
@@ -455,7 +458,6 @@ describe("PUT / DELETE /api/me/likes/[galleryId]", () => {
       { userId: 7, galleryId: 447, createdAt: "2026-12-05T14:00:00.000Z" },
     ]);
 
-    // Idempotent DELETE when not liked
     vi.clearAllMocks();
     mocks.getSession.mockResolvedValue({
       user: MEMBER,
@@ -481,7 +483,6 @@ describe("PUT / DELETE /api/me/likes/[galleryId]", () => {
     expect(noopRes.status).toBe(200);
     expect(mocks.rollbackGalleryLikeScores).not.toHaveBeenCalled();
 
-    // Neon unavailable -> 503
     mocks.getDb.mockReturnValue(null);
     const unavailableRes = await DELETE(makeMutateReq("DELETE", "447"), {
       params: Promise.resolve({ galleryId: "447" }),

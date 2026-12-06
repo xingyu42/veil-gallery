@@ -1,9 +1,6 @@
 import type { DbClient } from "./db";
 import { sanitizeDbErrorMessage } from "./db-error";
-import {
-  updateExistingEnrichmentFromDetail,
-  upsertGalleryEnrichmentFromDetail,
-} from "./search-enrichment";
+import { syncGalleryDetailEnrichment } from "./search-enrichment";
 import { DISPLAYABLE_GALLERY_SQL } from "./search-sql";
 import {
   UpstreamNotFoundError,
@@ -15,6 +12,7 @@ import {
   upsertSyncState,
 } from "./search-sync-helpers";
 import type { GalleryDetail } from "./types";
+import { isUpstreamNotFoundError } from "./upstream-error";
 
 export const DEFAULT_ENRICHMENT_SYNC_DELAY_MS = 3500;
 export const MAX_ENRICHMENT_BATCH_LIMIT = 80;
@@ -55,16 +53,7 @@ export function clampEnrichmentBatchLimit(limit?: number): number {
 }
 
 function isNotFoundError(error: unknown): boolean {
-  if (error instanceof UpstreamNotFoundError) return true;
-  if (
-    typeof error === "object" &&
-    error !== null &&
-    "status" in error &&
-    (error as { status?: unknown }).status === 404
-  ) {
-    return true;
-  }
-  return error instanceof Error && /^API\s+404\b/i.test(error.message);
+  return error instanceof UpstreamNotFoundError || isUpstreamNotFoundError(error);
 }
 
 async function markNotFoundGallery(
@@ -210,46 +199,28 @@ export async function syncGalleryEnrichment(
         throw error;
       }
 
-      const saved = await upsertGalleryEnrichmentFromDetail(detail, db, {
+      const syncStatus = await syncGalleryDetailEnrichment(detail, db, {
         throwOnDbError: true,
         expectedUpdatedAt: updatedAt,
       });
-      if (saved) {
+      if (syncStatus === "upserted" || syncStatus === "updated_existing") {
         enrichedCount += 1;
         if (deferred[String(id)]) {
           delete deferred[String(id)];
           backoffDirty = true;
         }
-      } else {
-        const hasAuthoritativeZeroUploads =
-          typeof detail.uploaded_images === "number" &&
-          Number.isFinite(detail.uploaded_images) &&
-          detail.uploaded_images <= 0;
-        if (hasAuthoritativeZeroUploads) {
-          // upsertGalleryEnrichmentFromDetail already executed the version-gated delist UPDATE.
-          skippedCount += 1;
-          if (deferred[String(id)]) {
-            delete deferred[String(id)];
-            backoffDirty = true;
-          }
-        } else {
-          // Detail lacks cover/page-1 uploads without saying uploaded_images=0:
-          // preserve existing display state and only stamp enriched_at when not rejected as stale.
-          const metadataSaved = await updateExistingEnrichmentFromDetail(detail, db);
-          if (metadataSaved) {
-            enrichedCount += 1;
-            if (deferred[String(id)]) {
-              delete deferred[String(id)];
-              backoffDirty = true;
-            }
-          } else {
-            skippedCount += 1;
-            deferred[String(id)] = new Date(
-              nowFn() + STALE_DETAIL_BACKOFF_MS
-            ).toISOString();
-            backoffDirty = true;
-          }
+      } else if (syncStatus === "delisted") {
+        skippedCount += 1;
+        if (deferred[String(id)]) {
+          delete deferred[String(id)];
+          backoffDirty = true;
         }
+      } else {
+        skippedCount += 1;
+        deferred[String(id)] = new Date(
+          nowFn() + STALE_DETAIL_BACKOFF_MS
+        ).toISOString();
+        backoffDirty = true;
       }
 
       options.onProgress?.({

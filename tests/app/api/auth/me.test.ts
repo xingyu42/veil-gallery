@@ -152,7 +152,6 @@ describe("GET /api/auth/me", () => {
       cacheOnly: true,
     });
 
-    // Cookie-bearing request uses normal DB-backed fallback path
     mocks.isRegistrationPaused.mockClear();
     mocks.isRegistrationPaused.mockResolvedValueOnce(false);
     const withCookie = await GET(

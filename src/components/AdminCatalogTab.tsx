@@ -37,7 +37,16 @@ export type AdminCatalogViewMode = "all" | "galleries" | "popular";
 
 export interface AdminCatalogTabProps {
   refreshSignal?: number;
-  initialView?: AdminCatalogViewMode;
+}
+
+export function getCatalogViewPanels(viewMode: AdminCatalogViewMode): {
+  showCatalog: boolean;
+  showPopular: boolean;
+} {
+  return {
+    showCatalog: viewMode === "all" || viewMode === "galleries",
+    showPopular: viewMode === "all" || viewMode === "popular",
+  };
 }
 
 const VIEW_MODE_OPTIONS: ReadonlyArray<{
@@ -320,7 +329,6 @@ export function AdminCatalogSection({
 
   return (
     <section className="border-b border-border bg-background">
-      {/* Integrated Flush Section Toolbar */}
       <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border bg-surface/40 px-4 py-2.5 sm:px-6">
         <div className="flex flex-wrap items-center gap-2.5">
           <div className="flex items-center gap-2">
@@ -632,7 +640,6 @@ export function AdminPopularSection({
 }) {
   return (
     <section className="border-b border-border bg-background">
-      {/* Integrated Flush Section Toolbar */}
       <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border bg-surface/40 px-4 py-2.5 sm:px-6">
         <div className="flex items-center gap-2">
           <Flame
@@ -846,11 +853,9 @@ export function AdminPopularSection({
 
 export default function AdminCatalogTab({
   refreshSignal = 0,
-  initialView = "all",
 }: AdminCatalogTabProps) {
-  const [viewMode, setViewMode] = useState<AdminCatalogViewMode>(initialView);
+  const [viewMode, setViewMode] = useState<AdminCatalogViewMode>("all");
 
-  // Catalog search & moderation state
   const [filter, setFilter] = useState<AdminGalleryFilter>("all");
   const [queryInput, setQueryInput] = useState("");
   const [submittedQuery, setSubmittedQuery] = useState("");
@@ -866,7 +871,6 @@ export default function AdminCatalogTab({
   );
   const galleriesAbortRef = useRef<AbortController | null>(null);
 
-  // Hide dialog state
   const [hideTarget, setHideTarget] = useState<AdminGallerySummary | null>(
     null
   );
@@ -874,7 +878,6 @@ export default function AdminCatalogTab({
   const [hideSubmitting, setHideSubmitting] = useState(false);
   const [hideError, setHideError] = useState<string | null>(null);
 
-  // Popular board patrol state
   const [popularWindow, setPopularWindow] = useState<AdminPopularWindow>("day");
   const [popularBoard, setPopularBoard] = useState<AdminPopularResponse | null>(
     null
@@ -887,16 +890,11 @@ export default function AdminCatalogTab({
   );
   const popularAbortRef = useRef<AbortController | null>(null);
 
-  // Remove popular dialog state
   const [removeTarget, setRemoveTarget] = useState<AdminPopularItem | null>(
     null
   );
   const [removeSubmitting, setRemoveSubmitting] = useState(false);
   const [removeError, setRemoveError] = useState<string | null>(null);
-
-  useEffect(() => {
-    setViewMode(initialView);
-  }, [initialView]);
 
   const loadGalleries = useCallback(
     async (
@@ -959,26 +957,11 @@ export default function AdminCatalogTab({
 
   useEffect(() => {
     void loadGalleries(filter, submittedQuery, offset);
-  }, [filter, loadGalleries, offset, submittedQuery]);
+  }, [filter, loadGalleries, offset, refreshSignal, submittedQuery]);
 
   useEffect(() => {
     void loadPopular(popularWindow);
-  }, [loadPopular, popularWindow]);
-
-  useEffect(() => {
-    if (refreshSignal > 0) {
-      void loadGalleries(filter, submittedQuery, offset);
-      void loadPopular(popularWindow);
-    }
-  }, [
-    filter,
-    loadGalleries,
-    loadPopular,
-    offset,
-    popularWindow,
-    refreshSignal,
-    submittedQuery,
-  ]);
+  }, [loadPopular, popularWindow, refreshSignal]);
 
   useEffect(() => {
     return () => {
@@ -1245,12 +1228,10 @@ export default function AdminCatalogTab({
     );
   }, []);
 
-  const showCatalog = viewMode === "all" || viewMode === "galleries";
-  const showPopular = viewMode === "all" || viewMode === "popular";
+  const { showCatalog, showPopular } = getCatalogViewPanels(viewMode);
 
   return (
     <div>
-      {/* Top Flush Sub-Navigation Strip */}
       <div className="flex flex-wrap items-center justify-between gap-2.5 border-b border-border bg-surface/25 px-4 py-2 sm:px-6">
         <div
           role="group"

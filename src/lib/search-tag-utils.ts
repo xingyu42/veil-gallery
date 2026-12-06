@@ -10,6 +10,14 @@ function normalizeTagComparisonKey(value: string): string {
     .trim();
 }
 
+/**
+ * Strip trailing page/video count markers such as `(70P)`, `(70P – 1V)`, or `[12P]`
+ * from a title without touching the display title itself.
+ */
+export function stripTrailingCountMarker(title: string): string {
+  return title.normalize("NFKC").replace(TRAILING_COUNT_MARKER_RE, "").trim();
+}
+
 /** Deduplicate raw tags while preserving order and trimming whitespace. */
 export function dedupeTags(tags: readonly string[]): string[] {
   const seen = new Set<string>();
@@ -39,14 +47,14 @@ export function cleanDisplayTags(
 
   const rawTitleKey = normalizeTagComparisonKey(title);
   const strippedTitleKey = normalizeTagComparisonKey(
-    title.normalize("NFKC").replace(TRAILING_COUNT_MARKER_RE, "").trim()
+    stripTrailingCountMarker(title)
   );
   if (!rawTitleKey && !strippedTitleKey) return deduped;
 
   return deduped.filter((tag) => {
     const rawKey = normalizeTagComparisonKey(tag);
     const strippedKey = normalizeTagComparisonKey(
-      tag.normalize("NFKC").replace(TRAILING_COUNT_MARKER_RE, "").trim()
+      stripTrailingCountMarker(tag)
     );
     if (!rawKey && !strippedKey) return false;
     if (rawTitleKey && (rawKey === rawTitleKey || strippedKey === rawTitleKey)) {

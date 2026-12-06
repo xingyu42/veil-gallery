@@ -6,27 +6,19 @@ import {
   extractSessionHashes,
   resolveAdminUserActionTarget,
 } from "@/lib/admin-users";
-import { authUnavailableResponse, guardSameOrigin } from "@/lib/auth-http";
+import { authUnavailableResponse } from "@/lib/auth-http";
 import { evictSessionCaches } from "@/lib/auth-session";
 import { sanitizeDbErrorMessage } from "@/lib/db-error";
 import { rollbackGalleryLikeScores } from "@/lib/gallery-views";
 
 export const runtime = "nodejs";
 
-/**
- * Permanently delete a Member account in one atomic CTE, rolling back
- * Composite Popularity Scores, clearing cached like counts, and evicting Redis sessions.
- * Blocks deleting self or any Administrator account (`400`).
- */
 export async function DELETE(
   req: NextRequest,
   context: { params: Promise<{ id: string }> }
 ) {
-  const ctx = await requireAdminContext(req);
+  const ctx = await requireAdminContext(req, { mutation: "same-origin" });
   if (!ctx.ok) return ctx.response;
-
-  const guardError = guardSameOrigin(req);
-  if (guardError) return ctx.withRefreshedCookie(guardError);
 
   const { id } = await context.params;
 

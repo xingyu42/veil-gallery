@@ -78,7 +78,6 @@ describe("auth-http requireMemberContext & requireAccountDb", () => {
       refreshedCookieValue: "renewed-tok-val",
     });
 
-    // requireDb=true + null DB -> 503
     mocks.getDb.mockReturnValueOnce(null);
     const noDb = await requireMemberContext(req);
     expect(noDb.ok).toBe(false);
@@ -86,7 +85,6 @@ describe("auth-http requireMemberContext & requireAccountDb", () => {
       expect(noDb.response.status).toBe(503);
     }
 
-    // requireDb=false -> does not call getDb() upfront
     mocks.getDb.mockClear();
     const sessionOnly = await requireMemberContext(req, { requireDb: false });
     expect(mocks.getDb).not.toHaveBeenCalled();
@@ -96,7 +94,6 @@ describe("auth-http requireMemberContext & requireAccountDb", () => {
       expect(res.headers.get("set-cookie")).toContain("vg_session=renewed-tok-val");
     }
 
-    // requireDb=true + valid DB -> returns db & withRefreshedCookie
     const db: DbClient = { query: vi.fn() };
     mocks.getDb.mockReturnValueOnce(db);
     const fullCtx = await requireMemberContext(req);

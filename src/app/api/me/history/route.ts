@@ -4,7 +4,7 @@ import {
   mapJoinedGalleryRow,
   scheduleMissingGalleriesEnrichment,
 } from "@/lib/account-galleries";
-import { validateMePaging } from "@/lib/account-types";
+import { toOptionalIso, validateMePaging } from "@/lib/account-types";
 import {
   authJson,
   authUnavailableResponse,
@@ -15,23 +15,6 @@ import { sanitizeDbErrorMessage } from "@/lib/db-error";
 
 export const runtime = "nodejs";
 
-function formatViewedAt(value: unknown): string {
-  if (value instanceof Date) {
-    return value.toISOString();
-  }
-  if (typeof value === "string") {
-    const parsed = Date.parse(value);
-    if (Number.isFinite(parsed)) {
-      return new Date(parsed).toISOString();
-    }
-    return value;
-  }
-  return "";
-}
-
-/**
- * Return paginated gallery-level View History for the authenticated Member.
- */
 export async function GET(req: NextRequest) {
   const ctx = await requireMemberContext(req);
   if (!ctx.ok) return ctx.response;
@@ -71,7 +54,7 @@ export async function GET(req: NextRequest) {
 
     const items = rows.map((row) => ({
       ...mapJoinedGalleryRow(row),
-      viewed_at: formatViewedAt(row.last_viewed_at),
+      viewed_at: toOptionalIso(row.last_viewed_at) ?? "",
     }));
     if (rows.some((row) => row.id == null)) {
       scheduleMissingGalleriesEnrichment(db, rows);
@@ -98,9 +81,6 @@ export async function GET(req: NextRequest) {
   }
 }
 
-/**
- * Clear all View History entries for the authenticated Member.
- */
 export async function DELETE(req: NextRequest) {
   const originError = guardSameOrigin(req);
   if (originError) return originError;

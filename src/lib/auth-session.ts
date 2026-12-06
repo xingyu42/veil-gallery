@@ -15,9 +15,9 @@ import { sanitizeDbErrorMessage } from "./db-error";
 import { getRedis } from "./redis";
 
 export const SESSION_COOKIE_NAME = "vg_session";
-export const SESSION_TTL_SECONDS = 30 * 24 * 60 * 60; // 30 days
-export const SESSION_RENEW_THRESHOLD_SECONDS = 15 * 24 * 60 * 60; // 15 days
-export const SESSION_CACHE_TTL_SECONDS = 600; // 10 minutes
+export const SESSION_TTL_SECONDS = 30 * 24 * 60 * 60;
+export const SESSION_RENEW_THRESHOLD_SECONDS = 15 * 24 * 60 * 60;
+export const SESSION_CACHE_TTL_SECONDS = 600;
 export const SESSION_REVOKED_MARKER = "__REVOKED__";
 export const USER_SESSION_VERSION_PREFIX = "auth:user-ver:";
 export const USER_DISABLED_MARKER = "__DISABLED__";
@@ -109,7 +109,7 @@ function userSessionVersionKey(userId: number): string {
   return `${USER_SESSION_VERSION_PREFIX}${userId}`;
 }
 
-function parseStrictPositiveInt(raw: unknown): number | null {
+export function parseStrictPositiveInt(raw: unknown): number | null {
   if (typeof raw === "number") {
     return Number.isSafeInteger(raw) && raw >= 1 ? raw : null;
   }
@@ -126,13 +126,20 @@ function parsePositiveSessionVersion(raw: unknown): number {
   return parseStrictPositiveInt(raw) ?? 1;
 }
 
-function parseTokenHashesValue(raw: unknown): string[] {
+/**
+ * Extract unique non-empty session `token_hash` values from a CTE `json_agg(token_hash)`
+ * array/JSON string plus optional extra hashes.
+ */
+export function extractSessionHashes(
+  rawHashes: unknown,
+  extraHashes?: readonly (string | null | undefined)[]
+): string[] {
   let list: unknown[] = [];
-  if (Array.isArray(raw)) {
-    list = raw;
-  } else if (typeof raw === "string") {
+  if (Array.isArray(rawHashes)) {
+    list = rawHashes;
+  } else if (typeof rawHashes === "string") {
     try {
-      const parsed = JSON.parse(raw);
+      const parsed = JSON.parse(rawHashes);
       if (Array.isArray(parsed)) {
         list = parsed;
       }
@@ -140,7 +147,20 @@ function parseTokenHashesValue(raw: unknown): string[] {
       list = [];
     }
   }
-  return list.filter((item): item is string => typeof item === "string" && item.length > 0);
+  const hashes = new Set<string>();
+  for (const item of list) {
+    if (typeof item === "string" && item.length > 0) {
+      hashes.add(item);
+    }
+  }
+  if (extraHashes) {
+    for (const extra of extraHashes) {
+      if (typeof extra === "string" && extra.length > 0) {
+        hashes.add(extra);
+      }
+    }
+  }
+  return Array.from(hashes);
 }
 
 /**
@@ -484,7 +504,6 @@ function scheduleExpiredSessionCleanup(db: DbClient): void {
       }
     });
   } catch {
-    // Ignore when called outside Next.js request scope.
   }
 }
 
@@ -534,7 +553,6 @@ export async function resolveSessionByToken(
               ex: SESSION_CACHE_TTL_SECONDS,
             });
           } catch {
-            // Best-effort tombstone backfill for disabled account.
           }
           return { user: null, tokenHash: null, refreshedCookieValue: null };
         }
@@ -573,7 +591,6 @@ export async function resolveSessionByToken(
                 }
               }
             } catch {
-              // Sliding renewal on cache hit is best-effort and fails open.
             }
           }
 
@@ -627,7 +644,6 @@ export async function resolveSessionByToken(
           ex: SESSION_CACHE_TTL_SECONDS,
         });
       } catch {
-        // Best-effort tombstone backfill for confirmed revoked session.
       }
     }
     return { user: null, tokenHash: null, refreshedCookieValue: null };
@@ -777,7 +793,7 @@ function extractRevocationResult(rows: readonly DbRow[]): {
 
   for (const row of rows) {
     if (row.token_hashes !== undefined) {
-      for (const h of parseTokenHashesValue(row.token_hashes)) {
+      for (const h of extractSessionHashes(row.token_hashes)) {
         hashes.add(h);
       }
     }
@@ -936,6 +952,19 @@ export function applySessionCookie(
   token: string
 ): NextResponse {
   res.cookies.set(SESSION_COOKIE_NAME, token, buildSessionCookieOptions());
+  return res;
+}
+
+/**
+ * Conditionally attach a sliding-renewed `vg_session` cookie when `token` is present.
+ */
+export function applyRefreshedSessionCookie<T extends NextResponse>(
+  res: T,
+  token: string | null | undefined
+): T {
+  if (token) {
+    applySessionCookie(res, token);
+  }
   return res;
 }
 

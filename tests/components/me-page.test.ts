@@ -337,7 +337,6 @@ describe("MePage (/me) & MeClient", () => {
     );
     expect(unlikeHtml).toContain('aria-label="取消喜欢 [XingYan星颜社] Model"');
     expect(unlikeHtml).toContain("z-20");
-    // Must never nest <button> inside <a href="/gallery/447">
     const linkMatch = unlikeHtml.match(/<a\s+href="\/gallery\/447"[^>]*>[\s\S]*?<\/a>/);
     expect(linkMatch).not.toBeNull();
     expect(linkMatch![0]).not.toContain("<button");
@@ -626,7 +625,6 @@ describe("MePage (/me) & MeClient", () => {
     expect(current.total).toBe(3);
     expect(current.hasMore).toBe(true);
 
-    // Removing the first of 2 items must return true, decrement total to 2, and adjust offset from 2 -> 1
     hookHarness.fetchMeCollectionPage.mockClear();
     const removedFirst = current.removeItem(447);
     expect(removedFirst).toBe(true);
@@ -635,7 +633,6 @@ describe("MePage (/me) & MeClient", () => {
     expect(current.total).toBe(2);
     expect(hookHarness.fetchMeCollectionPage).not.toHaveBeenCalled();
 
-    // Next loadMore should request offset=1 (not stale 2)
     hookHarness.fetchMeCollectionPage.mockResolvedValueOnce({
       ok: true,
       data: {
@@ -656,7 +653,6 @@ describe("MePage (/me) & MeClient", () => {
     expect(current.items.map((i) => i.id)).toEqual([448, 449]);
     expect(current.hasMore).toBe(false);
 
-    // Now test removing the ONLY remaining item on screen when hasMore is true triggers reload(offset=0)
     hookHarness.fetchMeCollectionPage.mockResolvedValueOnce({
       ok: true,
       data: {
@@ -723,12 +719,10 @@ describe("MePage (/me) & MeClient", () => {
         endLabel: (count: number) => `已加载全部 ${count} 套收藏图集`,
       })
     );
-    // Compact density MasonryGrid classes
     expect(endHtml).toContain("min-[1360px]:grid-cols-6");
     expect(endHtml).toContain("lg:grid-cols-5");
     expect(endHtml).toContain("md:grid-cols-4");
     expect(endHtml).toContain("pb-3 sm:pb-4");
-    // No dead bottom sentinel spacer when hasMore === false && loadingMore === false
     expect(endHtml).not.toContain("min-h-24");
     expect(endHtml).not.toContain("min-h-16");
     expect(endHtml).toContain("py-5 text-center text-xs tabular-nums text-subtle");

@@ -23,9 +23,6 @@ import { VERIFICATION_CODE_MAX_ATTEMPTS } from "@/lib/email-resend";
 
 export const runtime = "nodejs";
 
-/**
- * Verify a 6-digit `bind_email` code and atomically bind or rebind the Member's email.
- */
 export async function POST(req: NextRequest) {
   const guardError = guardJsonMutation(req);
   if (guardError) return guardError;

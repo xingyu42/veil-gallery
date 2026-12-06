@@ -107,11 +107,9 @@ describe("account-schema", () => {
     expect(dedupeCodesIdx).toBeGreaterThan(-1);
     expect(activeCodeUidxCreateIdx).toBeGreaterThan(dedupeCodesIdx);
 
-    // Never modifies galleries table or adds FK to galleries
     expect(joined).not.toMatch(/ALTER\s+TABLE\s+galleries/i);
     expect(joined).not.toMatch(/REFERENCES\s+galleries\b/i);
 
-    // Email columns remain nullable until verified
     expect(joined).toMatch(/\bemail_lower\s+TEXT\s+UNIQUE\b/i);
     expect(joined).not.toMatch(/\bemail_lower\s+TEXT\s+NOT\s+NULL/i);
   });

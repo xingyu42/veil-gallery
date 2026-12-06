@@ -220,7 +220,6 @@ describe("GET /api/admin/users", () => {
     expect(queries[0]!.sql).toMatch(/email_lower\s+IS\s+NOT\s+NULL/i);
     expect(queries[0]!.sql).toMatch(/email_verified_at\s+IS\s+NOT\s+NULL/i);
 
-    // Invalid/oversized paging params return 400 before querying Neon
     const dbSpy: DbClient = { query: vi.fn() };
     mocks.getDb.mockReturnValueOnce(dbSpy);
     const badPaging = await GET(makeReq("?offset=100001"));

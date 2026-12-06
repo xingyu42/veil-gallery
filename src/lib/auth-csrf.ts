@@ -9,7 +9,6 @@ function normalizeIpCandidate(raw: string | null | undefined): string | null {
     return null;
   }
 
-  // Handle bracketed IPv6 with optional :port, e.g. [2001:db8::1]:443 or [::1]
   if (trimmed.startsWith("[")) {
     const closeIdx = trimmed.indexOf("]");
     if (closeIdx <= 1) return null;
@@ -21,12 +20,10 @@ function normalizeIpCandidate(raw: string | null | undefined): string | null {
     return isIP(host) === 6 ? host : null;
   }
 
-  // Bare IPv4 or IPv6
   if (isIP(trimmed) !== 0) {
     return trimmed;
   }
 
-  // IPv4 with :port, e.g. 203.0.113.5:54321
   const v4WithPort = /^(\d{1,3}(?:\.\d{1,3}){3}):(\d{1,5})$/.exec(trimmed);
   if (v4WithPort) {
     const host = v4WithPort[1]!;
@@ -95,7 +92,6 @@ function resolveExpectedOrigin(req: Request): string | null {
     urlHost = reqUrl.host;
     urlProto = reqUrl.protocol.replace(":", "").toLowerCase();
   } catch {
-    // Ignore unparseable request URLs when Host/X-Forwarded-Host headers are provided.
   }
 
   const host =

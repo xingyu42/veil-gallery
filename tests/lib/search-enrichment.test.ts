@@ -87,7 +87,6 @@ describe("search-enrichment", () => {
     ]);
     expect(params).toContain("丝袜 cosplay 白丝");
 
-    // Non-authoritative counts/cover fall back to GREATEST / preserving galleries.cover_image_id
     queries.length = 0;
     await upsertGalleryEnrichmentFromDetail(
       makeDetail({
@@ -122,7 +121,6 @@ describe("search-enrichment", () => {
       /COALESCE\(\s*galleries\.cover_image_id,\s*EXCLUDED\.cover_image_id\s*\)/i
     );
 
-    // Detail without updated_at does not stamp fake updated_at or advance display state
     queries.length = 0;
     await upsertGalleryEnrichmentFromDetail(
       makeDetail({ id: 93, updated_at: undefined }),
@@ -172,7 +170,6 @@ describe("search-enrichment", () => {
     expect(sql).toMatch(
       /WHERE\s+galleries\.uploaded_images\s*>\s*0\s+AND\s+galleries\.cover_image_id\s+IS\s+NOT\s+NULL\s+AND\s+galleries\.enriched_at\s+IS\s+NULL/i
     );
-    // Single clean SQL path without inline regexp_split_to_table tag merging
     expect(sql).not.toMatch(/regexp_split_to_table/i);
 
     expect(params[6]).toBe(80); // image_count
@@ -270,7 +267,6 @@ describe("search-enrichment", () => {
     expect(sql).toMatch(/\$11::timestamptz\s+IS\s+NULL\s+AND\s+enriched_at\s+IS\s+NULL/i);
     expect(sql).toMatch(/RETURNING\s+id/i);
 
-    // Blank title and omitted timestamp pass nulls cleanly
     queries.length = 0;
     await updateExistingEnrichmentFromDetail(
       makeDetail({ id: 920, title: "", updated_at: undefined }),

@@ -1,8 +1,8 @@
 import Link from "next/link";
 import type { Metadata } from "next";
+import { normalizePopularWindow } from "@/lib/account-types";
 import {
   getPopularGalleries,
-  POPULAR_WINDOWS,
   type PopularWindow,
 } from "@/lib/gallery-views";
 import InfinitePopular from "@/components/InfinitePopular";
@@ -34,12 +34,7 @@ interface Props {
 }
 
 export default async function PopularPage({ searchParams }: Props) {
-  const raw = (await searchParams).window ?? "day";
-  const window: PopularWindow = POPULAR_WINDOWS.includes(
-    raw as PopularWindow
-  )
-    ? (raw as PopularWindow)
-    : "day";
+  const window = normalizePopularWindow((await searchParams).window, "day");
 
   const initial = await getPopularGalleries({
     window,

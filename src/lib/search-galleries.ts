@@ -70,7 +70,7 @@ interface ResolvedModelAlias {
   remainingTokens: string[];
 }
 
-function mapRowToGalleryListItem(row: DbRow): GalleryListItem {
+export function mapRowToGalleryListItem(row: DbRow): GalleryListItem {
   const coverId = row.cover_image_id != null ? Number(row.cover_image_id) : null;
   const updatedAt =
     row.updated_at instanceof Date
@@ -621,7 +621,6 @@ async function searchWithTrgm(
     };
   }
 
-  // Relevance sort: Tier 1 (direct match)
   const primaryParams: unknown[] = [];
   const primaryDirect = buildTrgmDirectWhere(tokens, primaryParams);
   const categoryClause = appendCategoryFilter(category, primaryParams);
@@ -648,7 +647,6 @@ async function searchWithTrgm(
   let combined = [...primary.items];
   let nonFuzzyTotal = primary.total;
 
-  // Tier 2 (relevance): alias-only supplemental recall strictly after Tier 1
   if (aliases.length > 0) {
     const aliasParams: unknown[] = [];
     const aliasDirect = buildTrgmDirectWhere(tokens, aliasParams);
@@ -708,7 +706,6 @@ async function searchWithTrgm(
     };
   }
 
-  // Tier 3 (relevance): pg_trgm similarity fuzzy fallback
   const fuzzyQuery = textTokens.join(" ");
   const fallbackParams: unknown[] = [fuzzyQuery];
   const fallbackDirect = buildTrgmDirectWhere(tokens, fallbackParams);
@@ -983,14 +980,14 @@ export async function searchGalleries(
   }
 
   const includeMatchedCategories = params.includeMatchedCategories !== false;
-  const [caps, matchedCategories] = await Promise.all([
+  const [caps, matchedCategories, aliases] = await Promise.all([
     getSearchCapabilities(db),
     includeMatchedCategories
       ? matchSearchCategories(db, rawQuery, MAX_MATCHED_CATEGORIES)
       : Promise.resolve([]),
+    resolveModelAliases(db, rawQuery, normalizedQuery),
   ]);
 
-  const aliases = await resolveModelAliases(db, rawQuery, normalizedQuery);
   const result = await searchWithTrgm(
     db,
     normalizedQuery,

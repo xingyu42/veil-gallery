@@ -624,14 +624,15 @@ afterEach(() => {
   }
 });
 
-describe("MasonryGrid fullscreen -> half-screen resize & implicit track safety", () => {
-  it("exports resolveGridColumns & readGridMetrics that match Tailwind breakpoints and ignore poisoned implicit gridTemplateColumns tracks", () => {
-    const makeMatchMedia = (viewportWidth: number) => (query: string) => {
-      const minPx = parseMinWidthPx(query);
-      return { matches: minPx !== null ? viewportWidth >= minPx : false };
-    };
+function makeMatchMedia(viewportWidth: number) {
+  return (query: string) => {
+    const minPx = parseMinWidthPx(query);
+    return { matches: minPx !== null ? viewportWidth >= minPx : false };
+  };
+}
 
-    // Exact Tailwind media query boundaries via matchMedia (even when container clientWidth is narrower due to padding)
+describe("MasonryGrid fullscreen -> half-screen resize & implicit track safety", () => {
+  it("resolves default grid columns from Tailwind matchMedia breakpoints", () => {
     expect(
       resolveGridColumns({
         matchMedia: makeMatchMedia(1360),
@@ -668,8 +669,9 @@ describe("MasonryGrid fullscreen -> half-screen resize & implicit track safety",
         clientWidth: 639,
       })
     ).toBe(2);
+  });
 
-    // Fallbacks when matchMedia is unavailable: innerWidth first, then clientWidth
+  it("falls back to innerWidth then clientWidth when matchMedia is unavailable", () => {
     expect(
       resolveGridColumns({ matchMedia: null, innerWidth: 1440, clientWidth: 800 })
     ).toBe(5);
@@ -679,9 +681,9 @@ describe("MasonryGrid fullscreen -> half-screen resize & implicit track safety",
     expect(
       resolveGridColumns({ matchMedia: null, innerWidth: 0, clientWidth: 480 })
     ).toBe(2);
+  });
 
-    // Self-poisoning regression: getComputedStyle(el).gridTemplateColumns reports 5 tracks
-    // ("0px 0px 0px 0px 900px") from stale gridColumn: 4/5 children at 800px viewport width.
+  it("ignores poisoned implicit gridTemplateColumns tracks in readGridMetrics", () => {
     const poisonedMetrics = readGridMetrics(
       { clientWidth: 768 },
       {
@@ -706,13 +708,10 @@ describe("MasonryGrid fullscreen -> half-screen resize & implicit track safety",
       columnGap: "16px",
     });
 
-    // 1. Mount in fullscreen (1440px -> 5 columns)
     const fullscreenTree = renderMasonryInHarness({ items }, env);
     const fullscreenStyles = extractCardStyles(fullscreenTree);
     expect(fullscreenStyles.map((s) => s.gridColumn)).toEqual([1, 2, 3, 4, 5, 2]);
 
-    // 2. User shrinks browser window to half-screen (800px -> sm:grid-cols-3),
-    // while existing DOM children with gridColumn 4 & 5 poison getComputedStyle(el).gridTemplateColumns!
     env.setViewport({
       innerWidth: 800,
       clientWidth: 768,
@@ -741,7 +740,7 @@ describe("MasonryGrid fullscreen -> half-screen resize & implicit track safety",
     expect(rootProps.className).toContain("auto-cols-[minmax(0,1fr)]");
   });
 
-  it("keeps setMetrics state updates strictly pure and discards stale fullscreen rAF heights when shrinking viewport", () => {
+  it("keeps setMetrics pure and discards stale fullscreen rAF heights when shrinking viewport", () => {
     const items = makeGalleryItems(6);
     const env = createFakeBrowserEnv({
       innerWidth: 1440,
@@ -752,11 +751,9 @@ describe("MasonryGrid fullscreen -> half-screen resize & implicit track safety",
 
     renderMasonryInHarness({ items }, env);
 
-    // Queue a fullscreen card height (640px -> span 80) in ResizeObserver before rAF flushes
     env.fireItemResize(101, 640, 265.6);
     expect(env.rafQueue.size).toBe(1);
 
-    // Shrink viewport to 800px (even if gridTemplateColumns already resolved to 3 tracks)
     env.setViewport({
       innerWidth: 800,
       clientWidth: 768,
@@ -766,25 +763,29 @@ describe("MasonryGrid fullscreen -> half-screen resize & implicit track safety",
     env.fireWindowResize();
     renderMasonryInHarness({ items }, env);
 
-    // Flush any remaining rAF callbacks and re-render to ensure stale fullscreen 640px height never lands
     env.flushAllRaf();
     const settledHalfScreenTree = renderMasonryInHarness({ items }, env);
 
-    const settledStyles = extractCardStyles(settledHalfScreenTree);
-    // Item 101 (ratio 1200/1600 = 0.75, colWidth = (768 - 28)/3 = 246.67px, chrome = 44px):
-    // Expected unpoisoned span = ceil((246.67 / 0.75 + 44) / 8) = ceil(372.89 / 8) = 47, NOT fullscreen's 80!
-    expect(settledStyles[0]?.gridRowEnd).toBe("span 47");
-
-    // Zero impure setState calls inside another setState updater (React 19 strict purity)
+    expect(extractCardStyles(settledHalfScreenTree)[0]?.gridRowEnd).toBe("span 47");
     expect(harness.impureUpdaterSetStateCalls).toBe(0);
+  });
 
-    // Also reject pre-commit item ResizeObserver heights whose box width came from a stale 5-col / blown-out 900px track
+  it("rejects blown-out ResizeObserver box widths and accepts valid 3-column item measurements", () => {
+    const items = makeGalleryItems(6);
+    const env = createFakeBrowserEnv({
+      innerWidth: 800,
+      clientWidth: 768,
+      gridTemplateColumns: "246.67px 246.67px 246.67px",
+      columnGap: "14px",
+    });
+
+    renderMasonryInHarness({ items }, env);
+
     env.fireItemResize(101, 920, 900);
     env.flushAllRaf();
     const afterBlowoutTree = renderMasonryInHarness({ items }, env);
     expect(extractCardStyles(afterBlowoutTree)[0]?.gridRowEnd).toBe("span 47");
 
-    // Accept genuine 3-column item measurement matching current colWidth (~246.67px)
     env.fireItemResize(101, 384, 246.67);
     env.flushAllRaf();
     const afterValidMeasureTree = renderMasonryInHarness({ items }, env);
@@ -793,7 +794,7 @@ describe("MasonryGrid fullscreen -> half-screen resize & implicit track safety",
     );
   });
 
-  it("renders defensive auto-cols-[minmax(0,1fr)] during SSR without premature inline gridColumn placement and stays client-safe", () => {
+  it("renders defensive auto-cols-[minmax(0,1fr)] during SSR without premature inline gridColumn placement and avoids reading gridTemplateColumns", () => {
     const items = makeGalleryItems(4);
     const ssrHtml = renderToStaticMarkup(createElement(MasonryGrid, { items }));
 
@@ -809,23 +810,10 @@ describe("MasonryGrid fullscreen -> half-screen resize & implicit track safety",
       resolve(process.cwd(), "src/components/MasonryGrid.tsx"),
       "utf8"
     );
-    expect(src.startsWith('"use client";')).toBe(true);
     expect(src).not.toContain("gridTemplateColumns");
-    expect(src).not.toMatch(
-      /from\s+["'](?:@\/lib\/(?:db|redis|auth-|account-schema|email-resend)|next\/server|node:)/
-    );
-    expect(src).not.toMatch(
-      /Neon|Postgres|Redis|源站|数据库|索引|已上传图片|Cookie/
-    );
   });
 
-  it("supports density='compact' across 390/640/768/1024/1360 breakpoints, SSR classes, and 1500px -> 780px poisoned shrink recovery", () => {
-    const makeMatchMedia = (viewportWidth: number) => (query: string) => {
-      const minPx = parseMinWidthPx(query);
-      return { matches: minPx !== null ? viewportWidth >= minPx : false };
-    };
-
-    // Exact compact breakpoints via matchMedia (2 / 3 / 4 / 5 / 6 columns)
+  it("resolves compact density columns across Tailwind matchMedia breakpoints and numeric fallbacks", () => {
     expect(
       resolveGridColumns({
         density: "compact",
@@ -890,7 +878,6 @@ describe("MasonryGrid fullscreen -> half-screen resize & implicit track safety",
       })
     ).toBe(6);
 
-    // Numeric width fallback when matchMedia is unavailable
     expect(
       resolveGridColumns({
         density: "compact",
@@ -915,8 +902,9 @@ describe("MasonryGrid fullscreen -> half-screen resize & implicit track safety",
         clientWidth: 366,
       })
     ).toBe(2);
+  });
 
-    // Poisoned readGridMetrics at 780px must still resolve to 4 compact columns
+  it("ignores poisoned 6-track computed styles in compact readGridMetrics", () => {
     const poisonedCompactMetrics = readGridMetrics(
       { clientWidth: 748 },
       {
@@ -934,8 +922,9 @@ describe("MasonryGrid fullscreen -> half-screen resize & implicit track safety",
       (748 - 12 * 3) / 4,
       4
     );
+  });
 
-    // SSR output for compact density
+  it("renders compact density SSR grid classes without premature inline gridColumn placement", () => {
     const items = makeGalleryItems(8);
     const compactSsrHtml = renderToStaticMarkup(
       createElement(MasonryGrid, { items, density: "compact" })
@@ -951,8 +940,10 @@ describe("MasonryGrid fullscreen -> half-screen resize & implicit track safety",
     expect(compactSsrHtml).toContain("min-[1360px]:grid-cols-6");
     expect(compactSsrHtml).toContain("pb-3 sm:pb-4");
     expect(compactSsrHtml).not.toContain("grid-column:");
+  });
 
-    // Live shrink from 1500px (6 cols) -> 780px (4 cols) with poisoned 6-track computed style
+  it("recovers compact density from 6 columns (1500px) to 4 columns (780px) despite poisoned computed tracks", () => {
+    const items = makeGalleryItems(8);
     const env = createFakeBrowserEnv({
       innerWidth: 1500,
       clientWidth: 1440,

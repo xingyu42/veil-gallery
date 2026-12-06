@@ -375,7 +375,6 @@ export default function SearchClient({
     ]
   );
 
-  // Sync props when user navigates from another route to /search with new searchParams
   useEffect(() => {
     searchSeqRef.current += 1;
     abortRef.current?.abort();
@@ -419,7 +418,6 @@ export default function SearchClient({
     initialTags,
   ]);
 
-  // Handle Header form submits & browser history navigation while already on /search
   useEffect(() => {
     const onHeaderNavigate = (event: Event) => {
       const detail = (event as CustomEvent<{ q?: string }>).detail;
@@ -458,7 +456,6 @@ export default function SearchClient({
     };
   }, [runSearch]);
 
-  // 300ms debounced search on query changes
   useEffect(() => {
     const key = buildSearchKey(query, category, tags, sort);
     if (key === lastFetchedKeyRef.current) return;

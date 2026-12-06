@@ -2,7 +2,12 @@ import type { NextResponse } from "next/server";
 import { PASSWORD_MAX_LENGTH } from "./account-types";
 import { verifyPassword } from "./auth-crypto";
 import { getClientIp } from "./auth-csrf";
-import { authJson, authRateLimitResponse } from "./auth-http";
+import {
+  authJson,
+  authRateLimitResponse,
+  requireAccountDb,
+} from "./auth-http";
+import { clearSessionCookie } from "./auth-session";
 import type { DbClient } from "./db";
 import { isPgUniqueViolation, sanitizeDbErrorMessage } from "./db-error";
 import {
@@ -59,6 +64,89 @@ export async function checkCurrentPasswordMatch(
     return authJson({ error: "当前密码不正确" }, 403);
   }
   return null;
+}
+
+export type VerifyCurrentPasswordResult =
+  | {
+      ok: true;
+      db: DbClient;
+      passwordHash: string;
+      role: string;
+      mustChangePassword: boolean;
+    }
+  | { ok: false; response: NextResponse };
+
+/**
+ * Validate `currentPassword`, enforce per-account sensitive-password rate limits,
+ * load the authoritative user row, reject missing/disabled (and optionally admin)
+ * accounts, and verify the password against the stored scrypt hash.
+ */
+export async function verifyAuthenticatedCurrentPassword(
+  userId: number,
+  rawCurrentPassword: unknown,
+  options?: {
+    includeMustChangePassword?: boolean;
+    rejectAdminResponse?: () => NextResponse;
+  }
+): Promise<VerifyCurrentPasswordResult> {
+  if (typeof rawCurrentPassword !== "string" || rawCurrentPassword.length === 0) {
+    return { ok: false, response: authJson({ error: "请输入当前密码" }, 400) };
+  }
+
+  const rateLimitErr = await guardSensitivePasswordRateLimit(userId);
+  if (rateLimitErr) {
+    return { ok: false, response: rateLimitErr };
+  }
+
+  const dbResult = requireAccountDb();
+  if (!dbResult.ok) {
+    return { ok: false, response: dbResult.response };
+  }
+  const { db } = dbResult;
+
+  const selectColumns = options?.includeMustChangePassword
+    ? "password_hash, must_change_password, disabled_at"
+    : options?.rejectAdminResponse
+      ? "password_hash, role, disabled_at"
+      : "id, password_hash, disabled_at";
+
+  const rows = await db.query(
+    `SELECT ${selectColumns}
+     FROM users
+     WHERE id = $1
+     LIMIT 1`,
+    [userId]
+  );
+  const currentUser = rows[0];
+  if (!currentUser || currentUser.disabled_at != null) {
+    return {
+      ok: false,
+      response: clearSessionCookie(authJson({ error: "请先登录" }, 401)),
+    };
+  }
+  if (options?.rejectAdminResponse && currentUser.role === "admin") {
+    return { ok: false, response: options.rejectAdminResponse() };
+  }
+
+  const passwordHash =
+    typeof currentUser.password_hash === "string"
+      ? currentUser.password_hash
+      : null;
+  const passwordErr = await checkCurrentPasswordMatch(
+    rawCurrentPassword,
+    passwordHash
+  );
+  if (passwordErr) {
+    return { ok: false, response: passwordErr };
+  }
+
+  return {
+    ok: true,
+    db,
+    passwordHash: passwordHash!,
+    role: String(currentUser.role ?? "member"),
+    mustChangePassword: Boolean(currentUser.must_change_password),
+  };
 }
 
 /**

@@ -232,7 +232,6 @@ describe("PATCH /api/me/settings", () => {
     expect(redis.store.has(`auth:sess:${hash1}`)).toBe(false);
     expect(redis.store.has(`auth:sess:${hash2}`)).toBe(false);
 
-    // Device 2's next session lookup immediately sees fresh historyPaused: true
     const device2Session = await getSession(
       new NextRequest("http://localhost:3000/api/auth/me", {
         headers: { cookie: `${SESSION_COOKIE_NAME}=${tokenDevice2}` },
@@ -240,7 +239,6 @@ describe("PATCH /api/me/settings", () => {
     );
     expect(device2Session.user?.historyPaused).toBe(true);
 
-    // Toggle back to false
     const resumeRes = await PATCH(
       makePatchRequest({ historyPaused: false }, { sessionToken: tokenDevice2 })
     );

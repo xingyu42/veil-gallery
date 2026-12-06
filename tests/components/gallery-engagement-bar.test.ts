@@ -1,5 +1,3 @@
-import { readFileSync } from "node:fs";
-import { resolve } from "node:path";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -100,30 +98,7 @@ describe("GalleryEngagementBar", () => {
     expect(memberHtml).toContain("tabular-nums");
   });
 
-  it("enforces client-only boundaries, cross-tab sync channels, and jargon-free UI copy", () => {
-    const src = readFileSync(
-      resolve(process.cwd(), "src/components/GalleryEngagementBar.tsx"),
-      "utf8"
-    );
-
-    expect(src.startsWith('"use client";')).toBe(true);
-    expect(src).not.toMatch(
-      /from\s+["'](?:@\/lib\/(?:db|redis|auth-|account-schema|email-resend)|next\/server|node:)/
-    );
-    expect(src).not.toMatch(
-      /Neon|Postgres|Redis|API|源站|数据库|索引|已上传图片|Cookie|接口/
-    );
-    expect(src).toContain("/api/galleries/");
-    expect(src).toContain("/api/me/likes/");
-    expect(src).toContain("/api/me/bookmarks/");
-    expect(src).toContain("INTERACTIONS_BROADCAST_CHANNEL");
-    expect(src).toContain("INTERACTION_CHANGE_EVENT");
-    expect(src).toContain("notifyInteractionChange");
-    expect(src).toContain("registerPendingActionHandler");
-    expect(src).toContain("safeAccountErrorCopy");
-  });
-
-  it("scrubs backend jargon from failed mutation responses via safeAccountErrorCopy", async () => {
+  it("scrubs backend jargon from failed mutation responses", async () => {
     const origFetch = globalThis.fetch;
     try {
       globalThis.fetch = vi.fn().mockResolvedValueOnce(

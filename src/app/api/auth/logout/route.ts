@@ -15,9 +15,6 @@ import { sanitizeDbErrorMessage } from "@/lib/db-error";
 
 export const runtime = "nodejs";
 
-/**
- * Revoke the current session (if present) in Neon + Redis and clear `vg_session`.
- */
 export async function POST(req: NextRequest) {
   const originError = guardSameOrigin(req);
   if (originError) return originError;

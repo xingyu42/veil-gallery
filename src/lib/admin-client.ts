@@ -1,8 +1,3 @@
-/**
- * Pure client-side helpers for `/admin` console requests and deterministic UTC+8 display formatting.
- * Must NEVER import Node builtins or server-only modules.
- */
-
 import { ACCOUNT_UNAVAILABLE_MESSAGE } from "./account-types";
 
 export type AdminJsonResult<T> =

@@ -256,7 +256,6 @@ export function AdminActivityTrendChart({
         </div>
       </div>
 
-      {/* Flush active-day readout hairline strip */}
       <div className="mt-3.5 flex flex-wrap items-center justify-between gap-2 border-y border-border py-2 text-xs">
         <span className="font-mono text-[11px] tabular-nums text-muted">
           {activePoint ? activePoint.date : "近 14 天"}
@@ -305,7 +304,6 @@ export function AdminActivityTrendChart({
         </div>
       </div>
 
-      {/* Responsive SVG plot */}
       <div className="relative mt-3 flex-1">
         <svg
           viewBox={`0 0 ${CHART_WIDTH} ${CHART_HEIGHT}`}
@@ -333,7 +331,6 @@ export function AdminActivityTrendChart({
             </linearGradient>
           </defs>
 
-          {/* Horizontal dashed gridlines & Y ticks */}
           {yTicks.map((tick) => (
             <g key={tick.y}>
               <line
@@ -358,10 +355,8 @@ export function AdminActivityTrendChart({
             </g>
           ))}
 
-          {/* Series geometry */}
           {count > 0 && hasAnyData && mode === "all" && (
             <>
-              {/* Views soft background bars */}
               {series.map((pt, idx) => {
                 const x = xForIndex(idx, count) - barWidth / 2;
                 const y = yForValue(pt.views, axisMax);
@@ -380,7 +375,6 @@ export function AdminActivityTrendChart({
                 );
               })}
 
-              {/* Likes crimson area + line */}
               <path
                 d={buildAreaPath(likesValues, axisMax)}
                 fill={`url(#${likesGradId})`}
@@ -394,7 +388,6 @@ export function AdminActivityTrendChart({
                 points={buildPolylinePoints(likesValues, axisMax)}
               />
 
-              {/* Bookmarks monochrome line */}
               <polyline
                 fill="none"
                 stroke="var(--foreground)"
@@ -405,7 +398,6 @@ export function AdminActivityTrendChart({
                 points={buildPolylinePoints(bookmarksValues, axisMax)}
               />
 
-              {/* New registrations dashed line */}
               <polyline
                 fill="none"
                 stroke="var(--foreground)"
@@ -444,7 +436,6 @@ export function AdminActivityTrendChart({
             </>
           )}
 
-          {/* Active crosshair & focus markers */}
           {activeIdx !== null && activePoint && hasAnyData && (
             <g>
               <line
@@ -479,7 +470,6 @@ export function AdminActivityTrendChart({
             </g>
           )}
 
-          {/* X-axis date ticks */}
           {xTickIndices.map((idx) => (
             <text
               key={`x-${series[idx]!.date}`}
@@ -496,7 +486,6 @@ export function AdminActivityTrendChart({
             </text>
           ))}
 
-          {/* Interactive hover / focus hit columns */}
           {count > 0 &&
             series.map((pt, idx) => {
               const step = count > 1 ? PLOT_W / (count - 1) : PLOT_W;
@@ -604,7 +593,6 @@ export function AdminCatalogCoverageCard({
           <span className="text-xs text-muted">可展示图集已完成富化</span>
         </div>
 
-        {/* Precision segmented bar */}
         <div
           className="mt-4 flex h-2 w-full gap-0.5 overflow-hidden rounded-sm bg-surface"
           role="img"
@@ -621,7 +609,6 @@ export function AdminCatalogCoverageCard({
           )}
         </div>
 
-        {/* Breakdown rows */}
         <div className="mt-4 divide-y divide-border/60">
           {segments.map((seg) => (
             <div
@@ -793,7 +780,6 @@ export function AdminMemberHealthCard({
           成员质量与互动构成
         </h3>
 
-        {/* Member health meters */}
         <div className="mt-4 space-y-3.5">
           <div className="space-y-1.5">
             <div className="flex items-center justify-between gap-2 text-xs">
@@ -840,7 +826,6 @@ export function AdminMemberHealthCard({
         </div>
       </div>
 
-      {/* Interaction mix */}
       <div className="mt-5 border-t border-border pt-4">
         <div className="flex items-center justify-between gap-2 text-xs">
           <span className="font-medium text-foreground">互动构成</span>

@@ -8,6 +8,7 @@ import {
   type AdminSyncStateItem,
   toIsoString,
 } from "@/lib/account-types";
+import { parseJsonObjectValue } from "@/lib/admin-audit";
 import { createAdminMethodGuard, requireAdminContext } from "@/lib/admin-auth";
 import { authUnavailableResponse, isEmailEnabled } from "@/lib/auth-http";
 import type { DbClient, DbRow } from "@/lib/db";
@@ -18,23 +19,8 @@ import { isRegistrationPaused } from "@/lib/site-controls";
 
 export const runtime = "nodejs";
 
-function parseSyncValueObject(raw: unknown): Record<string, unknown> {
-  let obj: unknown = raw;
-  if (typeof raw === "string") {
-    try {
-      obj = JSON.parse(raw);
-    } catch {
-      return {};
-    }
-  }
-  if (!obj || typeof obj !== "object" || Array.isArray(obj)) {
-    return {};
-  }
-  return obj as Record<string, unknown>;
-}
-
 function summarizeSyncValue(raw: unknown): Record<string, unknown> {
-  const obj = parseSyncValueObject(raw);
+  const obj = parseJsonObjectValue(raw);
   const summary: Record<string, unknown> = {};
 
   for (const [k, v] of Object.entries(obj)) {
@@ -208,10 +194,6 @@ function mapMetricsRow(
   };
 }
 
-/**
- * Return Administrator service health probes, aggregate counts, and `sync_state` cursors.
- * Stealth-404 protected for Visitors and non-admin Members.
- */
 export async function GET(req: NextRequest) {
   const ctx = await requireAdminContext(req);
   if (!ctx.ok) return ctx.response;

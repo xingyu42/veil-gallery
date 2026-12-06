@@ -1,10 +1,5 @@
 @import "tailwindcss";
 
-/*
- * Neutral photo-first semantic color tokens.
- * Default surface is deep charcoal (#0f0f10) with crisp pure-white (#ffffff)
- * available via html.light. Zero decorative tint so photos own the color field.
- */
 :root {
   --background: #0f0f10;
   --surface: #18181b;
@@ -46,11 +41,6 @@ html.light {
   --scrollbar-thumb-hover: rgba(0, 0, 0, 0.32);
 }
 
-/**
- * Locked dark surface (lightbox meta, future modals).
- * Redefines the same tokens so nested semantic classes stay correct
- * even when the page is in light mode.
- */
 .theme-dark {
   --background: #0f0f10;
   --surface: #18181b;
@@ -167,13 +157,11 @@ html.light .theme-icon-light {
   display: block;
 }
 
-/* Text on photos / media overlays — always white regardless of page theme */
 .keep-white,
 .keep-white * {
   color: #fff !important;
 }
 
-/* Stealth full-viewport admin shell: hide public Header & Footer only when [data-admin-shell] is mounted */
 body:has([data-admin-shell]) > header,
 body:has([data-admin-shell]) > footer {
   display: none;

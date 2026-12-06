@@ -192,7 +192,6 @@ export async function setRegistrationPaused(
       try {
         await redis.del(SITE_CONTROLS_CACHE_KEY);
       } catch {
-        // Ignore fallback delete errors after DB write succeeded.
       }
     }
   }

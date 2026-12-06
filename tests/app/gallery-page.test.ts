@@ -118,18 +118,15 @@ describe("GalleryPage (/gallery/[id])", () => {
     const element = await GalleryPage({ params: Promise.resolve({ id: "447" }) });
     const html = renderToStaticMarkup(element);
 
-    // Clickable category -> /?category=...
     expect(html).toContain(
       `href="/?category=${encodeURIComponent("XingYan星颜社")}"`
     );
-    // Clickable model links -> /search?q=...
     expect(html).toContain(
       `href="/search?q=${encodeURIComponent("星之迟迟")}"`
     );
     expect(html).toContain(
       `href="/search?q=${encodeURIComponent("Hoshilily")}"`
     );
-    // Deduplicated tag pills -> /search?tag=... (with redundant title tag omitted and "丝袜" rendered once)
     expect(html).toContain(
       `href="/search?tag=${encodeURIComponent("丝袜")}"`
     );
@@ -142,7 +139,6 @@ describe("GalleryPage (/gallery/[id])", () => {
       encodeURIComponent("[XingYan星颜社] Vol.447 Coser@星之迟迟Hoshilily (70P – 1V)")
     );
 
-    // after() scheduled for Gallery Enrichment
     expect(m.after).toHaveBeenCalledTimes(1);
     expect(queries).toHaveLength(0);
     await (m.after.mock.calls[0]![0] as () => Promise<void>)();

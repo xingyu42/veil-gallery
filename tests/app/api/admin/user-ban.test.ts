@@ -24,9 +24,13 @@ vi.mock("@/lib/db", () => ({
   getDb: mocks.getDb,
 }));
 
-vi.mock("@/lib/gallery-views", () => ({
-  rollbackGalleryLikeScores: mocks.rollbackGalleryLikeScores,
-}));
+vi.mock("@/lib/gallery-views", async (importOriginal) => {
+  const original = await importOriginal<typeof import("@/lib/gallery-views")>();
+  return {
+    ...original,
+    rollbackGalleryLikeScores: mocks.rollbackGalleryLikeScores,
+  };
+});
 
 import { OPTIONS, POST, PUT, runtime } from "@/app/api/admin/users/[id]/ban/route";
 

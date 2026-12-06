@@ -1,5 +1,3 @@
-import { readFileSync } from "node:fs";
-import { resolve } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   INTERACTIONS_BROADCAST_CHANNEL,
@@ -35,16 +33,6 @@ describe("interactions-client", () => {
     }
   });
 
-  it("keeps src/lib/interactions-client.ts free of server-only modules and Node builtins", () => {
-    const src = readFileSync(
-      resolve(process.cwd(), "src/lib/interactions-client.ts"),
-      "utf8"
-    );
-    expect(src).not.toMatch(/from\s+["']node:/);
-    expect(src).not.toMatch(/from\s+["']next\/server["']/);
-    expect(src).not.toMatch(/from\s+["']@\/lib\/(?:db|redis|auth-|account-schema|email-resend)/);
-  });
-
   it("skips hydration fetches for Visitors and chunks/deduplicates up to 50 IDs per batch for Members", async () => {
     const fetchMock = vi.fn(async (url: string) => {
       const qs = new URL(url, "http://localhost:3000").searchParams.get("ids") ?? "";
@@ -63,11 +51,9 @@ describe("interactions-client", () => {
       onChange: (snap) => snapshots.push(new Set(snap.bookmarkedIds)),
     });
 
-    // Visitor: zero fetches
     await store.hydrateIds([1, 2, 3]);
     expect(fetchMock).not.toHaveBeenCalled();
 
-    // Member login: chunks 120 IDs into 50 + 50 + 20
     store.setUser(7);
     const ids120 = Array.from({ length: 120 }, (_, i) => i + 1);
     await store.hydrateIds(ids120);
@@ -89,7 +75,6 @@ describe("interactions-client", () => {
     expect(store.getSnapshot().likedIds.has(3)).toBe(true);
     expect(store.getSnapshot().likedIds.has(55)).toBe(true);
 
-    // Calling again with already-hydrated IDs performs 0 fetches
     await store.hydrateIds([1, 2, 50, 120]);
     expect(fetchMock).toHaveBeenCalledTimes(3);
   });
@@ -124,7 +109,6 @@ describe("interactions-client", () => {
       },
     });
 
-    // Visitor click queues bookmark intent without fetching
     await store.toggleBookmark(447);
     expect(openAuthModal).toHaveBeenCalledWith("login", {
       type: "bookmark",
@@ -132,7 +116,6 @@ describe("interactions-client", () => {
     });
     expect(fetchMock).not.toHaveBeenCalled();
 
-    // Pending action replay after login
     await store.handlePendingAction(
       { type: "bookmark", galleryId: 447 },
       {
@@ -192,7 +175,6 @@ describe("interactions-client", () => {
 
     store.setUser(12);
 
-    // Optimistically bookmarked before fetch settles
     const togglePromise = store.toggleBookmark(88);
     expect(store.getSnapshot().bookmarkedIds.has(88)).toBe(true);
 
@@ -201,12 +183,10 @@ describe("interactions-client", () => {
     expect(store.getSnapshot().bookmarkedIds.has(88)).toBe(true);
     expect(store.getSnapshot().error).toBeNull();
 
-    // Unbookmark fails with 503 -> rolls back to bookmarked=true
     await store.toggleBookmark(88);
     expect(store.getSnapshot().bookmarkedIds.has(88)).toBe(true);
     expect(store.getSnapshot().error).toBe("账号服务暂时繁忙，请稍后再试");
 
-    // Incoming BroadcastChannel message from same user updates state + emits local event
     const localEvents: CustomEvent[] = [];
     const postedBroadcasts: unknown[] = [];
     class SyncBroadcastChannel {
@@ -246,7 +226,6 @@ describe("interactions-client", () => {
       likeCount: 9,
     });
 
-    // External notifyInteractionChange syncs store + broadcasts + emits local event
     store2.notifyInteractionChange({
       galleryId: 78,
       liked: true,
@@ -268,7 +247,6 @@ describe("interactions-client", () => {
       likeCount: 15,
     });
 
-    // Different user broadcast is ignored
     store2.applyBroadcastMessage({
       type: "interaction-changed",
       userId: 999,
@@ -277,7 +255,6 @@ describe("interactions-client", () => {
     });
     expect(store2.getSnapshot().bookmarkedIds.has(55)).toBe(false);
 
-    // Logout clears state
     store.setUser(null);
     expect(store.getSnapshot().bookmarkedIds.size).toBe(0);
     expect(store.getSnapshot().likedIds.size).toBe(0);

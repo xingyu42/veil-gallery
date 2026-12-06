@@ -23,7 +23,6 @@ import Link from "next/link";
 import {
   type ComponentType,
   type FormEvent,
-  type ReactNode,
   useCallback,
   useEffect,
   useId,
@@ -57,9 +56,6 @@ import { useTheme } from "./ThemeProvider";
 export interface AdminConsoleProps {
   initialUser: AuthUser;
   initialTab?: AdminTab;
-  membersSlot?: ReactNode;
-  catalogSlot?: ReactNode;
-  defaultPasswordDialogOpen?: boolean;
 }
 
 const AUDIT_PAGE_SIZE = 24;
@@ -291,7 +287,6 @@ export function AdminOverviewSection({
         </div>
       ) : overview ? (
         <div>
-          {/* Band 1a: Compact 4-Cell Service Telemetry Row */}
           <section
             aria-label="服务健康与运行状态"
             className="border-b border-border bg-surface/25"
@@ -433,7 +428,6 @@ export function AdminOverviewSection({
             </div>
           </section>
 
-          {/* Band 1b: 4-Cell Hero KPI Strip */}
           <section
             aria-label="核心站点指标"
             className="grid grid-cols-2 border-b border-border lg:grid-cols-4 lg:divide-x lg:divide-border"
@@ -530,7 +524,6 @@ export function AdminOverviewSection({
             </div>
           </section>
 
-          {/* Band 2: Activity Trend (8 cols) + Catalog Coverage (4 cols) */}
           <div className="grid grid-cols-1 divide-y divide-border border-b border-border lg:grid-cols-12 lg:divide-x lg:divide-y-0">
             <div className="lg:col-span-8">
               <AdminActivityTrendChart
@@ -545,7 +538,6 @@ export function AdminOverviewSection({
             </div>
           </div>
 
-          {/* Band 3: Top Categories (7 cols) + Member Health (5 cols) */}
           <div className="grid grid-cols-1 divide-y divide-border border-b border-border lg:grid-cols-12 lg:divide-x lg:divide-y-0">
             <div className="lg:col-span-7">
               <AdminCategoryBreakdownChart
@@ -558,7 +550,6 @@ export function AdminOverviewSection({
             </div>
           </div>
 
-          {/* Band 4: Flush Full-Width sync_state Table */}
           <section className="border-b border-border">
             <div className="flex items-center justify-between gap-2 border-b border-border bg-surface/30 px-4 py-2.5 sm:px-6">
               <h2 className="text-xs font-medium text-foreground sm:text-sm">
@@ -795,9 +786,6 @@ export function AdminAuditSection({
 export default function AdminConsole({
   initialUser,
   initialTab = "overview",
-  membersSlot,
-  catalogSlot,
-  defaultPasswordDialogOpen = false,
 }: AdminConsoleProps) {
   const { user: authUser, refreshSession } = useAuth();
   const { toggle: toggleTheme } = useTheme();
@@ -805,21 +793,18 @@ export default function AdminConsole({
 
   const [activeTab, setActiveTab] = useState<AdminTab>(initialTab);
 
-  // Initial password change dialog & form state
-  const [pwDialogOpen, setPwDialogOpen] = useState(defaultPasswordDialogOpen);
+  const [pwDialogOpen, setPwDialogOpen] = useState(false);
   const [currentPassword, setCurrentPassword] = useState("");
   const [newPassword, setNewPassword] = useState("");
   const [pwSubmitting, setPwSubmitting] = useState(false);
   const [pwError, setPwError] = useState<string | null>(null);
   const [pwNotice, setPwNotice] = useState<string | null>(null);
 
-  // Overview state (manual refresh only; zero polling)
   const [overview, setOverview] = useState<AdminOverviewResponse | null>(null);
   const [overviewLoading, setOverviewLoading] = useState(false);
   const [overviewError, setOverviewError] = useState<string | null>(null);
   const overviewAbortRef = useRef<AbortController | null>(null);
 
-  // Audit logs state
   const [auditLogs, setAuditLogs] = useState<AdminAuditLogsResponse | null>(
     null
   );
@@ -976,13 +961,11 @@ export default function AdminConsole({
       onValueChange={handleTabChange}
       className="min-h-screen bg-background lg:grid lg:grid-cols-[220px_minmax(0,1fr)]"
     >
-      {/* Left Sidebar Workbench Rail */}
       <aside
         aria-label="管理后台侧栏"
         className="flex flex-col justify-between border-b border-border bg-surface/40 lg:sticky lg:top-0 lg:h-screen lg:border-b-0 lg:border-r"
       >
         <div>
-          {/* Top Brand Bar */}
           <div className="flex h-[52px] items-center justify-between border-b border-border px-4">
             <div className="flex items-center gap-2">
               <span className="text-sm font-semibold tracking-tight text-foreground">
@@ -1021,7 +1004,6 @@ export default function AdminConsole({
             </div>
           </div>
 
-          {/* Primary Navigation */}
           <Tabs.List
             aria-label="管理后台栏目"
             className="grid grid-cols-4 gap-1 px-3 py-1.5 lg:flex lg:flex-col lg:items-stretch lg:gap-0 lg:space-y-1 lg:p-2.5"
@@ -1046,7 +1028,6 @@ export default function AdminConsole({
           </Tabs.List>
         </div>
 
-        {/* Bottom Sidebar Dock */}
         <div className="hidden space-y-2.5 border-t border-border p-3 lg:block">
           {overview && (
             <div
@@ -1169,9 +1150,7 @@ export default function AdminConsole({
         </div>
       </aside>
 
-      {/* Right Workspace Canvas */}
       <div className="flex min-w-0 flex-col">
-        {/* Sticky 52px Workspace Top Bar */}
         <header className="sticky top-0 z-20 flex h-[52px] items-center justify-between gap-3 border-b border-border bg-background/90 px-4 backdrop-blur-md sm:px-6">
           <div className="flex min-w-0 items-center gap-3">
             <h1 className="truncate text-sm font-semibold tracking-tight text-foreground">
@@ -1202,7 +1181,6 @@ export default function AdminConsole({
           </button>
         </header>
 
-        {/* Compact Single-Line Initial Password Warning Banner */}
         {activeUser.mustChangePassword && (
           <div
             role="region"
@@ -1236,7 +1214,6 @@ export default function AdminConsole({
           </div>
         )}
 
-        {/* Password Update Confirmation Strip */}
         {pwNotice && !activeUser.mustChangePassword && (
           <div
             role="status"
@@ -1261,7 +1238,6 @@ export default function AdminConsole({
           </div>
         )}
 
-        {/* Tab 1: Overview */}
         <Tabs.Content value="overview" className="outline-none">
           {activeTab === "overview" && (
             <AdminOverviewSection
@@ -1273,26 +1249,21 @@ export default function AdminConsole({
           )}
         </Tabs.Content>
 
-        {/* Tab 2: Members & Risk Control */}
         <Tabs.Content value="members" className="outline-none">
-          {activeTab === "members" &&
-            (membersSlot ?? (
-              <AdminMembersTab
-                currentAdminId={activeUser.id}
-                refreshSignal={membersRefreshKey}
-              />
-            ))}
+          {activeTab === "members" && (
+            <AdminMembersTab
+              currentAdminId={activeUser.id}
+              refreshSignal={membersRefreshKey}
+            />
+          )}
         </Tabs.Content>
 
-        {/* Tab 3: Catalog & Popular */}
         <Tabs.Content value="catalog" className="outline-none">
-          {activeTab === "catalog" &&
-            (catalogSlot ?? (
-              <AdminCatalogTab refreshSignal={catalogRefreshKey} />
-            ))}
+          {activeTab === "catalog" && (
+            <AdminCatalogTab refreshSignal={catalogRefreshKey} />
+          )}
         </Tabs.Content>
 
-        {/* Tab 4: Audit Logs */}
         <Tabs.Content value="audit" className="outline-none">
           {activeTab === "audit" && (
             <AdminAuditSection

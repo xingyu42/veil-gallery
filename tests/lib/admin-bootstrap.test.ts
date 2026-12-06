@@ -73,21 +73,18 @@ describe("admin-bootstrap", () => {
       true
     );
 
-    // Atomic conditional INSERT with WHERE NOT EXISTS ... RETURNING id
     const insertCall = queries.find((q) => /INSERT\s+INTO\s+users/i.test(q.sql));
     expect(insertCall).toBeDefined();
     expect(insertCall!.sql).toMatch(/WHERE\s+NOT\s+EXISTS/i);
     expect(insertCall!.sql).toMatch(/RETURNING\s+id/i);
     expect(insertCall!.sql).toMatch(/must_change_password/i);
 
-    // Banner printed once with username + initial password + change reminder
     expect(logSpy).toHaveBeenCalledTimes(1);
     const banner = String(logSpy.mock.calls[0]?.[0] ?? "");
     expect(banner).toContain("admin");
     expect(banner).toContain(first.temporaryPassword!);
     expect(banner).toMatch(/修改|password/i);
 
-    // Second run: zero writes, zero banner output
     logSpy.mockClear();
     queries.length = 0;
     const second = await ensureInitialAdmin(db);
@@ -100,7 +97,6 @@ describe("admin-bootstrap", () => {
     expect(queries[0]!.sql).toMatch(/SELECT\s+1\s+FROM\s+users/i);
     expect(logSpy).not.toHaveBeenCalled();
 
-    // Concurrent race where initial SELECT saw nothing but INSERT lost WHERE NOT EXISTS race -> no banner
     adminExists = false;
     logSpy.mockClear();
     const raceDb: DbClient = {
@@ -154,7 +150,6 @@ describe("admin-bootstrap", () => {
       clearDisabled: true,
     });
 
-    // Redis outage during cache eviction must NOT prevent returning the new temporary password
     const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
     mocks.evictSessionCaches.mockRejectedValueOnce(new Error("redis down"));
     const resilient = await resetAdminPassword(db);
@@ -176,13 +171,11 @@ describe("admin-bootstrap", () => {
     await expect(bootstrapInitialAdminSafely()).resolves.toBeUndefined();
     await expect(bootstrapInitialAdminSafely()).resolves.toBeUndefined();
 
-    // Process-level memoization: ran only once even across two invocations
     expect(mocks.getDb).toHaveBeenCalledTimes(1);
     expect(warnSpy).toHaveBeenCalledTimes(1);
     expect(String(warnSpy.mock.calls[0]?.[1] ?? "")).not.toContain("secret");
     warnSpy.mockRestore();
 
-    // Fresh module import when DB is unconfigured -> resolves cleanly with zero errors
     vi.resetModules();
     mocks.getDb.mockReturnValueOnce(null);
     const mod = await import("@/lib/admin-bootstrap");

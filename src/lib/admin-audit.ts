@@ -18,7 +18,7 @@ export interface RecordAdminAuditLogInput {
   metadata?: Record<string, unknown>;
 }
 
-function parseMetadataObject(raw: unknown): Record<string, unknown> {
+export function parseJsonObjectValue(raw: unknown): Record<string, unknown> {
   if (raw && typeof raw === "object" && !Array.isArray(raw)) {
     return raw as Record<string, unknown>;
   }
@@ -55,7 +55,7 @@ function mapAuditLogRow(row: DbRow): AdminAuditLogItem {
         ? null
         : String(row.target_id),
     summary: String(row.summary ?? ""),
-    metadata: parseMetadataObject(row.metadata),
+    metadata: parseJsonObjectValue(row.metadata),
     createdAt: toIsoString(row.created_at),
   };
 }
@@ -90,7 +90,6 @@ export function buildAdminAuditCteFragment(
       ? null
       : String(entry.targetId);
   const metadataJson = JSON.stringify(entry.metadata ?? {});
-  // Keep newest (MAX - 1) pre-existing rows + 1 newly inserted row = MAX total rows.
   const keepPreExisting = Math.max(0, ADMIN_AUDIT_MAX_ROWS - 1);
 
   const p = options.paramStart;

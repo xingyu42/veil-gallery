@@ -1,6 +1,9 @@
 import {
   type AdminPopularItem,
+  type AdminPopularRemoveWindow,
   type AdminPopularResponse,
+  type AdminPopularWindow,
+  POPULAR_WINDOWS,
   parsePositiveIntId,
 } from "./account-types";
 import { AccountDbUnavailableError } from "./auth-session";
@@ -62,15 +65,9 @@ return 1
 `;
 
 /** Popular boards: all-time cumulative + calendar windows. */
-export type PopularWindow = "day" | "week" | "month" | "all";
+export type PopularWindow = AdminPopularWindow;
 
-/** Valid window values — single source of truth for route/page validation. */
-export const POPULAR_WINDOWS: readonly PopularWindow[] = [
-  "day",
-  "week",
-  "month",
-  "all",
-];
+export { POPULAR_WINDOWS };
 
 /** GC horizon for window keys; only the current window is ever read. */
 const WINDOW_TTL_S: Record<Exclude<PopularWindow, "all">, number> = {
@@ -201,7 +198,6 @@ function mapInfoToListItem(id: number, hash: InfoHash | null): GalleryListItem |
 
   const title = (hash.title ?? "").trim();
   const coverId = Math.max(0, parseInt(String(hash.cover_id || "0"), 10) || 0);
-  // Skip incomplete snapshots (no title and no cover).
   if (!title && coverId <= 0) return null;
 
   return {
@@ -410,6 +406,41 @@ export interface LikeRollbackEntry {
   createdAt: string | Date;
 }
 
+/**
+ * Extract `LikeRollbackEntry[]` from CTE `json_agg(json_build_object('gallery_id', ..., 'created_at', ...))`.
+ */
+export function extractRollbackLikes(
+  userId: number,
+  rawLikes: unknown
+): LikeRollbackEntry[] {
+  let list: unknown[] = [];
+  if (Array.isArray(rawLikes)) {
+    list = rawLikes;
+  } else if (typeof rawLikes === "string") {
+    try {
+      const parsed = JSON.parse(rawLikes);
+      if (Array.isArray(parsed)) {
+        list = parsed;
+      }
+    } catch {
+      list = [];
+    }
+  }
+  const entries: LikeRollbackEntry[] = [];
+  for (const item of list) {
+    if (!item || typeof item !== "object") continue;
+    const rec = item as Record<string, unknown>;
+    const galleryId = Number(rec.gallery_id);
+    if (!Number.isSafeInteger(galleryId) || galleryId <= 0) continue;
+    const createdAt = rec.created_at;
+    if (typeof createdAt !== "string" && !(createdAt instanceof Date)) {
+      continue;
+    }
+    entries.push({ userId, galleryId, createdAt });
+  }
+  return entries;
+}
+
 export interface ApplyGalleryLikeScoreOptions {
   createdAt?: Date | string;
 }
@@ -450,23 +481,26 @@ export function popularClearedKey(
   return `${POPULAR_CLEARED_PREFIX}${scope}:${galleryId}`;
 }
 
-async function readPopularClearedTimestamps(
+async function readManyKeys(
   redis: NonNullable<ReturnType<typeof getRedis>>,
-  galleryId: number
-): Promise<Record<PopularWindow, number | null>> {
-  const keys = POPULAR_WINDOWS.map((w) => popularClearedKey(w, galleryId));
-  let values: unknown[];
+  keys: readonly string[]
+): Promise<unknown[]> {
   if (typeof (redis as { mget?: unknown }).mget === "function") {
     const res = await redis.mget<unknown[]>(...keys);
-    values = Array.isArray(res) ? res : [];
-  } else {
-    values = await Promise.all(keys.map((k) => redis.get(k)));
+    return Array.isArray(res) ? res : [];
   }
+  return Promise.all(keys.map((k) => redis.get(k)));
+}
+
+function parseClearedTimestamps(
+  values: readonly unknown[],
+  offset = 0
+): Record<PopularWindow, number | null> {
   return {
-    day: parseTimestampMs(values[0]),
-    week: parseTimestampMs(values[1]),
-    month: parseTimestampMs(values[2]),
-    all: parseTimestampMs(values[3]),
+    day: parseTimestampMs(values[offset]),
+    week: parseTimestampMs(values[offset + 1]),
+    month: parseTimestampMs(values[offset + 2]),
+    all: parseTimestampMs(values[offset + 3]),
   };
 }
 
@@ -513,25 +547,28 @@ function parseAppliedLikeReceipt(raw: unknown): AppliedLikeReceipt | null {
   };
 }
 
+function parseWindowLocks(raw: unknown): Set<string> {
+  if (!raw) return new Set();
+  let parsed: unknown = raw;
+  if (typeof raw === "string") {
+    try {
+      parsed = JSON.parse(raw);
+    } catch {
+      parsed = raw.split(",").map((s) => s.trim()).filter(Boolean);
+    }
+  }
+  if (!Array.isArray(parsed)) return new Set();
+  return new Set(
+    parsed.filter((item): item is string => typeof item === "string" && item.length > 0)
+  );
+}
+
 async function readWindowLocks(
   redis: NonNullable<ReturnType<typeof getRedis>>,
   lockKey: string
 ): Promise<Set<string>> {
   try {
-    const raw = await redis.get(lockKey);
-    if (!raw) return new Set();
-    let parsed: unknown = raw;
-    if (typeof raw === "string") {
-      try {
-        parsed = JSON.parse(raw);
-      } catch {
-        parsed = raw.split(",").map((s) => s.trim()).filter(Boolean);
-      }
-    }
-    if (!Array.isArray(parsed)) return new Set();
-    return new Set(
-      parsed.filter((item): item is string => typeof item === "string" && item.length > 0)
-    );
+    return parseWindowLocks(await redis.get(lockKey));
   } catch {
     return new Set();
   }
@@ -721,8 +758,160 @@ export async function applyGalleryLikeScore(
         ex: LIKE_FAILED_TTL_S,
       });
     } catch {
-      // Best-effort failure marker.
     }
+  }
+}
+
+const ROLLBACK_CONCURRENCY = 10;
+
+async function rollbackSingleGalleryLike(
+  redis: NonNullable<ReturnType<typeof getRedis>>,
+  entry: LikeRollbackEntry,
+  now: Date,
+  currentKeys: Record<(typeof TIME_WINDOWS)[number], string>,
+  validCurrentKeys: ReadonlySet<string>,
+  recordWindowLock: boolean
+): Promise<void> {
+  if (
+    !Number.isSafeInteger(entry.userId) ||
+    entry.userId <= 0 ||
+    !Number.isSafeInteger(entry.galleryId) ||
+    entry.galleryId <= 0
+  ) {
+    return;
+  }
+
+  try {
+    const member = String(entry.galleryId);
+    const lockKey = likeWindowLockKey(entry.userId, entry.galleryId);
+    const appliedKey = likeAppliedKey(entry.userId, entry.galleryId);
+    const revokedKey = likeRevokedKey(entry.userId, entry.galleryId);
+    const createdDate =
+      entry.createdAt instanceof Date
+        ? entry.createdAt
+        : new Date(entry.createdAt);
+    const hasValidCreated = Number.isFinite(createdDate.getTime());
+    const createdAtMs = hasValidCreated ? createdDate.getTime() : now.getTime();
+
+    const readValues = await readManyKeys(redis, [
+      revokedKey,
+      appliedKey,
+      lockKey,
+      ...POPULAR_WINDOWS.map((w) => popularClearedKey(w, entry.galleryId)),
+    ]);
+    const [rawRevoked, rawApplied, rawLocks] = readValues;
+
+    const existingRevokedMs = parseTimestampMs(rawRevoked);
+    const nextRevokedMs =
+      existingRevokedMs !== null && existingRevokedMs > createdAtMs
+        ? existingRevokedMs
+        : createdAtMs;
+
+    const p = redis.pipeline();
+    p.set(revokedKey, String(nextRevokedMs), { ex: LIKE_REVOKED_TTL_S });
+
+    if (rawApplied === LIKE_APPLIED_FAILED_MARKER) {
+      p.del(appliedKey);
+      p.del(likesCacheKey(entry.galleryId));
+      if (!recordWindowLock) {
+        p.del(lockKey);
+      }
+      await p.exec();
+      return;
+    }
+
+    const receipt = parseAppliedLikeReceipt(rawApplied);
+    if (
+      receipt &&
+      hasValidCreated &&
+      receipt.createdAtMs > 0 &&
+      receipt.createdAtMs !== createdAtMs
+    ) {
+      // Receipt belongs to a different like (e.g. a rapid subsequent re-like);
+      // keep that receipt intact and do not subtract its score.
+      p.del(likesCacheKey(entry.galleryId));
+      await p.exec();
+      return;
+    }
+
+    if (
+      (rawApplied === null || rawApplied === undefined) &&
+      hasValidCreated &&
+      Date.now() - createdAtMs < LIKE_REVOKED_TTL_S * 1000
+    ) {
+      // Recent like without an applied receipt means applyGalleryLikeScore has not
+      // committed yet (or is racing in-flight); keep the revoked watermark to block
+      // any delayed apply and skip ZSET -5 so existing PV scores are never eroded.
+      if (!recordWindowLock) {
+        p.del(lockKey);
+      }
+      p.del(likesCacheKey(entry.galleryId));
+      await p.exec();
+      return;
+    }
+
+    const lockedKeys = parseWindowLocks(rawLocks);
+    const clearedAt = parseClearedTimestamps(readValues, 3);
+    const isClearedAtOrAfterLike = (scope: PopularWindow): boolean => {
+      if (!hasValidCreated) return false;
+      const clearedMs = clearedAt[scope];
+      return clearedMs !== null && clearedMs >= createdAtMs;
+    };
+
+    if (rawApplied !== null && rawApplied !== undefined) {
+      p.del(appliedKey);
+    }
+
+    const shouldDecrementAll = receipt ? receipt.all : true;
+    if (shouldDecrementAll && !isClearedAtOrAfterLike("all")) {
+      p.eval(
+        SAFE_ZINCRBY_FLOOR_SCRIPT,
+        [PV_ZSET],
+        [member, String(-LIKE_WEIGHT)]
+      );
+    }
+
+    let addedLock = false;
+    const appliedWindowSet = receipt ? new Set(receipt.windows) : null;
+    for (const w of TIME_WINDOWS) {
+      const currKey = currentKeys[w];
+      const isLocked = lockedKeys.has(currKey);
+      const appliedInCurrentWindow = appliedWindowSet
+        ? appliedWindowSet.has(currKey)
+        : hasValidCreated && windowKey(w, createdDate) === currKey && !isLocked;
+
+      if (appliedInCurrentWindow) {
+        if (!isClearedAtOrAfterLike(w)) {
+          p.eval(
+            SAFE_ZINCRBY_FLOOR_SCRIPT,
+            [currKey],
+            [member, String(-LIKE_WEIGHT)]
+          );
+        }
+      } else if (recordWindowLock && !isLocked) {
+        lockedKeys.add(currKey);
+        addedLock = true;
+      }
+    }
+
+    if (!recordWindowLock) {
+      p.del(lockKey);
+    } else if (addedLock) {
+      const boundedLocks = Array.from(lockedKeys).filter((k) =>
+        validCurrentKeys.has(k)
+      );
+      p.set(lockKey, JSON.stringify(boundedLocks), {
+        ex: WINDOW_TTL_S.month,
+      });
+    }
+
+    p.del(likesCacheKey(entry.galleryId));
+    await p.exec();
+  } catch (error) {
+    console.error(
+      "[gallery-views] rollback like score failed:",
+      sanitizeDbErrorMessage(error)
+    );
   }
 }
 
@@ -751,174 +940,25 @@ export async function rollbackGalleryLikeScores(
   };
   const validCurrentKeys = new Set(Object.values(currentKeys));
 
-  for (const entry of entries) {
-    if (
-      !Number.isSafeInteger(entry.userId) ||
-      entry.userId <= 0 ||
-      !Number.isSafeInteger(entry.galleryId) ||
-      entry.galleryId <= 0
-    ) {
-      continue;
-    }
-
-    try {
-      const member = String(entry.galleryId);
-      const lockKey = likeWindowLockKey(entry.userId, entry.galleryId);
-      const appliedKey = likeAppliedKey(entry.userId, entry.galleryId);
-      const revokedKey = likeRevokedKey(entry.userId, entry.galleryId);
-      const createdDate =
-        entry.createdAt instanceof Date
-          ? entry.createdAt
-          : new Date(entry.createdAt);
-      const hasValidCreated = Number.isFinite(createdDate.getTime());
-      const createdAtMs = hasValidCreated ? createdDate.getTime() : now.getTime();
-
-      const existingRevokedMs = parseTimestampMs(await redis.get(revokedKey));
-      const nextRevokedMs =
-        existingRevokedMs !== null && existingRevokedMs > createdAtMs
-          ? existingRevokedMs
-          : createdAtMs;
-      await redis.set(revokedKey, String(nextRevokedMs), {
-        ex: LIKE_REVOKED_TTL_S,
-      });
-
-      const rawApplied = await redis.get(appliedKey);
-      if (rawApplied === LIKE_APPLIED_FAILED_MARKER) {
-        const p = redis.pipeline();
-        p.del(appliedKey);
-        p.del(likesCacheKey(entry.galleryId));
-        if (!recordWindowLock) {
-          p.del(lockKey);
-        }
-        await p.exec();
-        continue;
-      }
-
-      const receipt = parseAppliedLikeReceipt(rawApplied);
-      if (
-        receipt &&
-        hasValidCreated &&
-        receipt.createdAtMs > 0 &&
-        receipt.createdAtMs !== createdAtMs
-      ) {
-        // Receipt belongs to a different like (e.g. a rapid subsequent re-like);
-        // keep that receipt intact and do not subtract its score.
-        const p = redis.pipeline();
-        p.del(likesCacheKey(entry.galleryId));
-        await p.exec();
-        continue;
-      }
-
-      if (rawApplied === null || rawApplied === undefined) {
-        const isRecentLike =
-          hasValidCreated && Date.now() - createdAtMs < LIKE_REVOKED_TTL_S * 1000;
-        if (isRecentLike) {
-          // Recent like without an applied receipt means applyGalleryLikeScore has not
-          // committed yet (or is racing in-flight); keep the revoked watermark to block
-          // any delayed apply and skip ZSET -5 so existing PV scores are never eroded.
-          const p = redis.pipeline();
-          if (!recordWindowLock) {
-            p.del(lockKey);
-          }
-          p.del(likesCacheKey(entry.galleryId));
-          await p.exec();
-          continue;
-        }
-      }
-
-      const lockedKeys = await readWindowLocks(redis, lockKey);
-      const clearedAt = await readPopularClearedTimestamps(
-        redis,
-        entry.galleryId
-      );
-      const isClearedAtOrAfterLike = (scope: PopularWindow): boolean => {
-        if (!hasValidCreated) return false;
-        const clearedMs = clearedAt[scope];
-        return clearedMs !== null && clearedMs >= createdAtMs;
-      };
-      let addedLock = false;
-      const p = redis.pipeline();
-
-      if (rawApplied !== null && rawApplied !== undefined) {
-        p.del(appliedKey);
-      }
-
-      if (receipt) {
-        if (receipt.all && !isClearedAtOrAfterLike("all")) {
-          p.eval(
-            SAFE_ZINCRBY_FLOOR_SCRIPT,
-            [PV_ZSET],
-            [member, String(-LIKE_WEIGHT)]
-          );
-        }
-        const appliedWindowSet = new Set(receipt.windows);
-        for (const w of TIME_WINDOWS) {
-          const currKey = currentKeys[w];
-          if (appliedWindowSet.has(currKey)) {
-            if (!isClearedAtOrAfterLike(w)) {
-              p.eval(
-                SAFE_ZINCRBY_FLOOR_SCRIPT,
-                [currKey],
-                [member, String(-LIKE_WEIGHT)]
-              );
-            }
-          } else if (recordWindowLock && !lockedKeys.has(currKey)) {
-            lockedKeys.add(currKey);
-            addedLock = true;
-          }
-        }
-      } else {
-        if (!isClearedAtOrAfterLike("all")) {
-          p.eval(
-            SAFE_ZINCRBY_FLOOR_SCRIPT,
-            [PV_ZSET],
-            [member, String(-LIKE_WEIGHT)]
-          );
-        }
-        for (const w of TIME_WINDOWS) {
-          const currKey = currentKeys[w];
-          const isLocked = lockedKeys.has(currKey);
-          const sameWindow =
-            hasValidCreated && windowKey(w, createdDate) === currKey;
-
-          if (sameWindow && !isLocked) {
-            if (!isClearedAtOrAfterLike(w)) {
-              p.eval(
-                SAFE_ZINCRBY_FLOOR_SCRIPT,
-                [currKey],
-                [member, String(-LIKE_WEIGHT)]
-              );
-            }
-          } else if (recordWindowLock && !sameWindow && !isLocked) {
-            lockedKeys.add(currKey);
-            addedLock = true;
-          }
-        }
-      }
-
-      if (!recordWindowLock) {
-        p.del(lockKey);
-      } else if (addedLock) {
-        const boundedLocks = Array.from(lockedKeys).filter((k) =>
-          validCurrentKeys.has(k)
-        );
-        p.set(lockKey, JSON.stringify(boundedLocks), {
-          ex: WINDOW_TTL_S.month,
-        });
-      }
-
-      p.del(likesCacheKey(entry.galleryId));
-      await p.exec();
-    } catch (error) {
-      console.error(
-        "[gallery-views] rollback like score failed:",
-        sanitizeDbErrorMessage(error)
-      );
-    }
+  for (let i = 0; i < entries.length; i += ROLLBACK_CONCURRENCY) {
+    await Promise.all(
+      entries
+        .slice(i, i + ROLLBACK_CONCURRENCY)
+        .map((entry) =>
+          rollbackSingleGalleryLike(
+            redis,
+            entry,
+            now,
+            currentKeys,
+            validCurrentKeys,
+            recordWindowLock
+          )
+        )
+    );
   }
 }
 
-export type PopularRemovalTarget = PopularWindow | "all_windows";
+export type PopularRemovalTarget = AdminPopularRemoveWindow;
 
 /**
  * Remove a gallery from one `/popular` ZSET window or all four windows (`day`, `week`, `month`, `all`).

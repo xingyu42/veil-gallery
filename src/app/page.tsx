@@ -140,7 +140,6 @@ export default async function HomePage({ searchParams }: Props) {
       featuredTags = tagsRes.items;
     }
   } catch {
-    // Non-critical strip: silently omit featured tags if upstream fails.
   }
 
   return (

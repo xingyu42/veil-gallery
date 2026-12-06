@@ -25,9 +25,6 @@ import {
 
 export const runtime = "nodejs";
 
-/**
- * Register a new Member account with username and password (no email required).
- */
 export async function POST(req: NextRequest) {
   const guardError = guardJsonMutation(req);
   if (guardError) return guardError;

@@ -2,7 +2,7 @@ import { NextRequest } from "next/server";
 import { parsePositiveIntId } from "@/lib/account-types";
 import { recordAdminAuditLog } from "@/lib/admin-audit";
 import { createAdminMethodGuard, requireAdminContext } from "@/lib/admin-auth";
-import { authUnavailableResponse, guardSameOrigin } from "@/lib/auth-http";
+import { authUnavailableResponse } from "@/lib/auth-http";
 import { sanitizeDbErrorMessage } from "@/lib/db-error";
 import { invalidateGalleryLikeCount } from "@/lib/gallery-views";
 
@@ -12,16 +12,9 @@ interface RouteContext {
   params: Promise<{ galleryId: string }>;
 }
 
-/**
- * Evict cached `gallery:likes:{id}`, recompute authoritative `user_likes` count,
- * and record an Audit Log entry.
- */
 export async function POST(req: NextRequest, context: RouteContext) {
-  const ctx = await requireAdminContext(req);
+  const ctx = await requireAdminContext(req, { mutation: "same-origin" });
   if (!ctx.ok) return ctx.response;
-
-  const originError = guardSameOrigin(req);
-  if (originError) return ctx.withRefreshedCookie(originError);
 
   const { galleryId: rawId } = await context.params;
   const galleryId = parsePositiveIntId(rawId);

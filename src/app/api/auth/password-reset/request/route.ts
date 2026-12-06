@@ -25,12 +25,6 @@ export const runtime = "nodejs";
 const RESET_REQUEST_UNIFORM_MESSAGE =
   "如果该邮箱已绑定账号，验证码已发送，请查收";
 
-/**
- * Request a password-reset 6-digit verification code.
- * Runs IP and email Redis rate limits BEFORE querying `users` and executes DB lookup,
- * code issuance, and email delivery asynchronously in `after()` while immediately
- * returning a uniform 200 response to eliminate status, body, and timing enumeration side-channels.
- */
 export async function POST(req: NextRequest) {
   const guardError = guardJsonMutation(req);
   if (guardError) return guardError;
@@ -49,7 +43,6 @@ export async function POST(req: NextRequest) {
     return authJson({ error: emailCheck.error }, 400);
   }
 
-  // Enforce cooldown & hourly limits BEFORE touching Neon to eliminate enumeration side-channels.
   const rateLimitError = await guardEmailSendRateLimits(
     req,
     "reset_password",

@@ -444,8 +444,6 @@ export default function AppLightbox({
     setZoomLevel(1);
   }, [current?.id]);
 
-  // Load thumbnails covering the floating strip viewport and active slide buffer
-  // so 88P galleries stay crisp without firing full-gallery image bursts on open.
   const syncVisibleThumbnails = useCallback(() => {
     if (!open || !stripOpen || images.length === 0) return;
     const el = stripRef.current;
@@ -755,9 +753,7 @@ export default function AppLightbox({
         if (el.hasPointerCapture(pointerId)) {
           el.releasePointerCapture(pointerId);
         }
-      } catch {
-        // Ignore if pointer capture already ended.
-      }
+      } catch {}
     }
 
     if (!wasDragging) return;
@@ -865,9 +861,7 @@ export default function AppLightbox({
         setIsStripDragging(true);
         try {
           el.setPointerCapture(event.pointerId);
-        } catch {
-          // Ignore if pointer cannot be captured.
-        }
+        } catch {}
       }
 
       event.preventDefault();
@@ -930,9 +924,7 @@ export default function AppLightbox({
       };
       try {
         event.currentTarget.setPointerCapture(event.pointerId);
-      } catch {
-        // Ignore if pointer cannot be captured.
-      }
+      } catch {}
     },
     [isDesktop, metaOpen]
   );
@@ -955,9 +947,7 @@ export default function AppLightbox({
         if (event.currentTarget.hasPointerCapture(event.pointerId)) {
           event.currentTarget.releasePointerCapture(event.pointerId);
         }
-      } catch {
-        // Ignore if pointer capture already ended.
-      }
+      } catch {}
       setSheetDragY(0);
       if (dy >= SHEET_DISMISS_THRESHOLD_PX) {
         setMetaOpen(false);
@@ -974,9 +964,7 @@ export default function AppLightbox({
         if (event.currentTarget.hasPointerCapture(event.pointerId)) {
           event.currentTarget.releasePointerCapture(event.pointerId);
         }
-      } catch {
-        // Ignore if pointer capture already ended.
-      }
+      } catch {}
       setSheetDragY(0);
     },
     []
@@ -1467,7 +1455,6 @@ export default function AppLightbox({
                               {metaGalleryParsed.primaryTitle}
                             </p>
                           ) : (
-                            /* Keep Link inside YARL portal; avoid closing before Next navigation runs */
                             <Link
                               href={`/gallery/${meta.gallery.id}`}
                               className="block font-medium text-foreground underline-offset-4 transition-colors duration-150 hover:text-muted hover:underline"

@@ -478,7 +478,6 @@ export function MeSettingsPanel() {
     refreshSession,
   } = useAuth();
 
-  // Optional Email state
   const [rebindOpen, setRebindOpen] = useState(false);
   const [unbindOpen, setUnbindOpen] = useState(false);
   const [emailInput, setEmailInput] = useState("");
@@ -490,18 +489,15 @@ export function MeSettingsPanel() {
   const [emailError, setEmailError] = useState<string | null>(null);
   const [emailNotice, setEmailNotice] = useState<string | null>(null);
 
-  // Change Password state
   const [currentPassword, setCurrentPassword] = useState("");
   const [newPassword, setNewPassword] = useState("");
   const [passwordSubmitting, setPasswordSubmitting] = useState(false);
   const [passwordError, setPasswordError] = useState<string | null>(null);
   const [passwordNotice, setPasswordNotice] = useState<string | null>(null);
 
-  // Logout all devices state
   const [logoutAllPending, setLogoutAllPending] = useState(false);
   const [logoutAllError, setLogoutAllError] = useState<string | null>(null);
 
-  // Delete account dialog
   const [deleteDialogOpen, setDeleteDialogOpen] = useState(false);
 
   const pwCurrentId = useId();
@@ -666,7 +662,6 @@ export function MeSettingsPanel() {
 
   return (
     <div className="mx-auto max-w-2xl divide-y divide-border border-y border-border">
-      {/* Account Info */}
       <section className="py-5 first:pt-4 last:pb-6">
         <h2 className="text-sm font-semibold text-foreground">基本信息</h2>
         <dl className="mt-3.5 grid grid-cols-1 gap-3 text-xs sm:grid-cols-2">
@@ -683,7 +678,6 @@ export function MeSettingsPanel() {
         </dl>
       </section>
 
-      {/* Optional Email */}
       <section className="py-5 first:pt-4 last:pb-6">
         <h2 className="text-sm font-semibold text-foreground">绑定邮箱</h2>
 
@@ -796,7 +790,6 @@ export function MeSettingsPanel() {
         )}
       </section>
 
-      {/* Change Password */}
       <section className="py-5 first:pt-4 last:pb-6">
         <h2 className="text-sm font-semibold text-foreground">修改密码</h2>
         <p className="mt-1 text-xs text-muted">
@@ -879,7 +872,6 @@ export function MeSettingsPanel() {
         </form>
       </section>
 
-      {/* Session Security */}
       <section className="py-5 first:pt-4 last:pb-6">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
@@ -912,7 +904,6 @@ export function MeSettingsPanel() {
         )}
       </section>
 
-      {/* Danger Zone */}
       <section className="py-5 first:pt-4 last:pb-6">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>

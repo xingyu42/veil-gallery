@@ -41,9 +41,7 @@ export default function GalleryViewTracker({
     try {
       if (sessionStorage.getItem(storageKey(id))) return;
       sessionStorage.setItem(storageKey(id), "1");
-    } catch {
-      // Private mode / blocked storage — still attempt one POST; server dedupes.
-    }
+    } catch {}
 
     const body = JSON.stringify({
       id,
@@ -82,9 +80,7 @@ export default function GalleryViewTracker({
         }
         sessionStorage.setItem(key, "1");
       }
-    } catch {
-      // Private mode / blocked storage — still attempt one POST; ref dedupes in-memory.
-    }
+    } catch {}
 
     recordedHistoryKeysRef.current.add(key);
 

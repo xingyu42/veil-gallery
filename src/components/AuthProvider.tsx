@@ -75,9 +75,7 @@ function notifyAuthTabsChanged() {
     const channel = new BroadcastChannel(AUTH_SYNC_CHANNEL);
     channel.postMessage({ type: "auth-changed" });
     channel.close();
-  } catch {
-    // Ignore environments where BroadcastChannel is restricted.
-  }
+  } catch {}
 }
 
 export function AuthProvider({ children }: { children: ReactNode }) {
@@ -134,9 +132,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     return () => {
       try {
         channel?.close();
-      } catch {
-        // Ignore close failures.
-      }
+      } catch {}
     };
   }, [refreshSession]);
 
@@ -200,9 +196,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       for (const handler of pendingHandlersRef.current) {
         try {
           await handler(queued, nextUser);
-        } catch {
-          // Handlers manage their own rollback / error messaging.
-        }
+        } catch {}
       }
     }
   }, []);

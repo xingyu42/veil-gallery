@@ -14,9 +14,6 @@ import { sanitizeDbErrorMessage } from "@/lib/db-error";
 
 export const runtime = "nodejs";
 
-/**
- * Return paginated galleries liked by the signed-in Member, ordered newest-first.
- */
 export async function GET(req: NextRequest) {
   const ctx = await requireMemberContext(req);
   if (!ctx.ok) return ctx.response;

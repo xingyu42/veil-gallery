@@ -146,7 +146,6 @@ describe("account-galleries", () => {
     expect(mocks.getGallery).toHaveBeenCalledWith("555");
     expect(mocks.upsertGalleryEnrichmentFromDetail).toHaveBeenCalledWith(detail, db);
 
-    // Fail-open when DB check rejects
     const failingDb: DbClient = {
       query: vi.fn().mockRejectedValue(new Error("db down")),
     };
@@ -154,7 +153,6 @@ describe("account-galleries", () => {
       scheduleMissingGalleryEnrichment(failingDb, 556)
     ).resolves.toBeUndefined();
 
-    // Fail-open when getGallery rejects inside after()
     const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
     mocks.getGallery.mockRejectedValueOnce(new Error("upstream 404"));
     await scheduleMissingGalleryEnrichment(db, 557);
@@ -168,7 +166,6 @@ describe("account-galleries", () => {
       query: vi.fn(),
     };
 
-    // All rows present -> zero after() tasks
     scheduleMissingGalleriesEnrichment(db, [
       { gallery_id: 447, id: 447 },
       { gallery_id: 448, id: 448 },
@@ -197,7 +194,6 @@ describe("account-galleries", () => {
     mocks.getGallery.mockResolvedValue(detail);
     mocks.upsertGalleryEnrichmentFromDetail.mockResolvedValue(true);
 
-    // Duplicate missing IDs, invalid IDs, existing ID, and 6 distinct missing IDs -> capped at 5
     scheduleMissingGalleriesEnrichment(db, [
       { gallery_id: 100, id: 100 },
       { gallery_id: 0, id: null },

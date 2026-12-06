@@ -7,7 +7,6 @@ import {
   SESSION_COOKIE_NAME,
   SESSION_REVOKED_MARKER,
   USER_SESSION_VERSION_PREFIX,
-  resetSessionCacheBypassForTests,
 } from "@/lib/auth-session";
 import type { DbClient, DbRow } from "@/lib/db";
 
@@ -82,7 +81,6 @@ function makeReq(
 
 beforeEach(() => {
   vi.clearAllMocks();
-  resetSessionCacheBypassForTests();
   mocks.checkMeSensitivePasswordRateLimit.mockResolvedValue({
     allowed: true,
     limit: 10,
@@ -244,7 +242,6 @@ describe("POST /api/me/password", () => {
         if (/SELECT\s+password_hash,\s*must_change_password,\s*disabled_at/i.test(sql)) {
           return [{ password_hash: tempHash, must_change_password: mustChange, disabled_at: null }];
         }
-        // Concurrent credential/session change -> locked_user empty
         return [{ user_updated: false, session_version: null, token_hashes: null }];
       }),
     };

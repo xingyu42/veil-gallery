@@ -7,10 +7,6 @@ import { sanitizeDbErrorMessage } from "@/lib/db-error";
 
 export const runtime = "nodejs";
 
-/**
- * Return paginated `admin_audit_logs` entries in reverse chronological order.
- * Stealth-404 protected for Visitors and non-admin Members.
- */
 export async function GET(req: NextRequest) {
   const ctx = await requireAdminContext(req);
   if (!ctx.ok) return ctx.response;

@@ -10,12 +10,6 @@ import { USER_AGENT } from "@/lib/upstream";
 
 export const runtime = "edge";
 
-/**
- * Budget for upstream *headers* only. Once headers arrive we clear the timer
- * so large bodies can stream past this window (AbortSignal.timeout would kill
- * the body mid-transfer and surface as mass 504s).
- */
-/** Browser + Vercel/CDN cache headers (dual CDN keys for platform quirks). */
 function cacheHeaders(browser: string, cdn: string): Record<string, string> {
   return {
     "Cache-Control": browser,
@@ -24,7 +18,6 @@ function cacheHeaders(browser: string, cdn: string): Record<string, string> {
   };
 }
 
-/** Successful image: immutable forever (id never changes content). Canonical only. */
 const HIT_CACHE = cacheHeaders(
   "public, max-age=31536000, immutable",
   "public, s-maxage=31536000, immutable"
@@ -57,46 +50,18 @@ const UPSTREAM_LIMIT_CACHE = cacheHeaders(
   "public, s-maxage=10"
 );
 
-/**
- * Proxies upstream images through Vercel Edge + CDN with per-region rate limiting.
- *
- * Rate limit layer (`rl:image-upstream`):
- * - Defaults to 3000 attempts / 5 min for Resin pool and 100 / 5 min / region
- *   for direct mode; both can be overridden via `IMAGE_PROXY_RATE_LIMIT`
- * - Resin uses one pool-wide key; direct mode keeps one key per Vercel region
- * - On limit exceed: returns 429 with Retry-After header
- * - On Redis failure: fails open (allows request) to prevent outage
- *
- * CDN layer (status-split negative cache):
- * - 200: immutable on Canonical Image URL; warm path is HIT with no function run
- * - 404: short-medium CDN negative cache (steady miss)
- * - 502/504 and other transient upstream errors: no-store (Same-URL Retry)
- * - Upstream 429/403: short CDN s-maxage
- * - Resin 502/504 responses, fetch failures, and header timeouts: rotate up to
- *   the same three-attempt cap
- * - Regional 429: never cached
- *
- * Timeout: abort only if upstream headers do not arrive in time. Body streaming
- * is uncapped by this timer (platform still enforces Edge wall limits).
- *
- * Always GETs upstream (CF origins often disagree on HEAD vs GET) and strips the
- * body for client HEAD so curl -I / preflight still populate the same cache key.
- *
- * Client retry must not cache-bust with ?r= — success must land on canonical
- * (RemoteImage Same-URL Retry + Reload Generation).
- */
 export async function GET(
   request: Request,
   { params }: { params: Promise<{ id: string }> }
 ) {
-  return proxyImage(request, params, /* includeBody */ true);
+  return proxyImage(request, params, true);
 }
 
 export async function HEAD(
   request: Request,
   { params }: { params: Promise<{ id: string }> }
 ) {
-  return proxyImage(request, params, /* includeBody */ false);
+  return proxyImage(request, params, false);
 }
 
 async function proxyImage(

@@ -14,6 +14,7 @@ import {
   applySessionCookie,
   createSession,
   mapUserRowToAuthUser,
+  parseStrictPositiveInt,
 } from "@/lib/auth-session";
 import { getDb } from "@/lib/db";
 import { sanitizeDbErrorMessage } from "@/lib/db-error";
@@ -24,9 +25,6 @@ import {
 
 export const runtime = "nodejs";
 
-/**
- * Authenticate a Member with username + password and issue a `vg_session` cookie.
- */
 export async function POST(req: NextRequest) {
   const guardError = guardJsonMutation(req);
   if (guardError) return guardError;
@@ -97,14 +95,8 @@ export async function POST(req: NextRequest) {
     }
 
     const user = mapUserRowToAuthUser(row);
-    const parsedSessionVersion =
-      row.session_version != null ? Number(row.session_version) : undefined;
     const expectedSessionVersion =
-      parsedSessionVersion != null &&
-      Number.isSafeInteger(parsedSessionVersion) &&
-      parsedSessionVersion >= 1
-        ? parsedSessionVersion
-        : undefined;
+      parseStrictPositiveInt(row.session_version) ?? undefined;
 
     let session;
     try {

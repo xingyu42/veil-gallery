@@ -5,6 +5,7 @@ import {
   scheduleGalleryEnrichment,
   upsertGalleryEnrichmentFromDetail,
 } from "./search-enrichment";
+import { mapRowToGalleryListItem } from "./search-galleries";
 import type { GalleryListItem } from "./types";
 
 const MAX_MISSING_ENRICHMENT_PER_PAGE = 5;
@@ -21,37 +22,7 @@ export const JOINED_GALLERY_SELECT_COLUMNS = `
  */
 export function mapJoinedGalleryRow(row: DbRow): GalleryListItem {
   if (row.id != null) {
-    const coverId = row.cover_image_id != null ? Number(row.cover_image_id) : null;
-    const updatedAt =
-      row.updated_at instanceof Date
-        ? row.updated_at.toISOString()
-        : String(row.updated_at ?? "");
-
-    return {
-      id: Number(row.id),
-      title: String(row.title ?? ""),
-      series_number: row.series_number != null ? String(row.series_number) : null,
-      category: row.category != null ? String(row.category) : null,
-      image_count: Number(row.image_count ?? 0),
-      uploaded_images: Number(row.uploaded_images ?? 0),
-      status: String(row.status ?? "ready"),
-      updated_at: updatedAt,
-      cover:
-        coverId !== null
-          ? {
-              image_id: coverId,
-              width: row.cover_width != null ? Number(row.cover_width) : null,
-              height: row.cover_height != null ? Number(row.cover_height) : null,
-              orientation:
-                row.cover_orientation != null
-                  ? String(row.cover_orientation)
-                  : null,
-              ...(row.cover_file_name
-                ? { file_name: String(row.cover_file_name) }
-                : {}),
-            }
-          : null,
-    };
+    return mapRowToGalleryListItem(row);
   }
 
   const galleryId = Number(row.gallery_id ?? 0);
@@ -68,7 +39,14 @@ export function mapJoinedGalleryRow(row: DbRow): GalleryListItem {
   };
 }
 
-function enqueueGalleryEnrichment(db: DbClient, galleryId: number): void {
+/**
+ * Schedule a fail-open `after()` fetch and enrichment write for a gallery known
+ * to be absent from `galleries`.
+ */
+export function enqueueGalleryEnrichment(db: DbClient, galleryId: number): void {
+  if (!Number.isSafeInteger(galleryId) || galleryId <= 0) {
+    return;
+  }
   scheduleGalleryEnrichment(async () => {
     const detail = await getGallery(String(galleryId));
     await upsertGalleryEnrichmentFromDetail(detail, db);

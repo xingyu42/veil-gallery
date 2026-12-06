@@ -18,11 +18,6 @@ export const runtime = "nodejs";
 
 const HISTORY_MAX_ENTRIES = 500;
 
-/**
- * Record a gallery-level View History entry for the authenticated Member.
- * Skips quietly with 204 when `historyPaused` is enabled, caps entries at 500,
- * and triggers server-side missing gallery enrichment without trusting client metadata.
- */
 export async function POST(
   req: NextRequest,
   { params }: { params: Promise<{ galleryId: string }> }
@@ -86,32 +81,34 @@ export async function POST(
     );
   }
 
-  try {
-    await db.query(
-      `DELETE FROM user_view_history
-       WHERE user_id = $1
-         AND gallery_id IN (
-           SELECT gallery_id
-           FROM user_view_history
-           WHERE user_id = $1
-           ORDER BY last_viewed_at DESC, gallery_id DESC
-           OFFSET ${HISTORY_MAX_ENTRIES}
-         )`,
-      [ctx.user.id]
-    );
-  } catch (error) {
-    console.warn("[me/history] Trim beyond cap failed:", sanitizeDbErrorMessage(error));
-  }
+  await Promise.all([
+    db
+      .query(
+        `DELETE FROM user_view_history
+         WHERE user_id = $1
+           AND gallery_id IN (
+             SELECT gallery_id
+             FROM user_view_history
+             WHERE user_id = $1
+             ORDER BY last_viewed_at DESC, gallery_id DESC
+             OFFSET ${HISTORY_MAX_ENTRIES}
+           )`,
+        [ctx.user.id]
+      )
+      .catch((error) => {
+        console.warn(
+          "[me/history] Trim beyond cap failed:",
+          sanitizeDbErrorMessage(error)
+        );
+      }),
+    scheduleMissingGalleryEnrichment(db, galleryId),
+  ]);
 
-  await scheduleMissingGalleryEnrichment(db, galleryId);
   return ctx.withRefreshedCookie(
     new NextResponse(null, { status: 204, headers: PRIVATE_NO_STORE_HEADERS })
   );
 }
 
-/**
- * Remove a single gallery from the authenticated Member's View History.
- */
 export async function DELETE(
   req: NextRequest,
   { params }: { params: Promise<{ galleryId: string }> }

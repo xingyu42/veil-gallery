@@ -51,7 +51,7 @@ async function parseJsonPayload(
   }
 }
 
-async function sendMeRequest<T>(
+export async function sendMeRequest<T>(
   url: string,
   init: RequestInit,
   options: MeClientCallOptions = {}
@@ -95,9 +95,6 @@ async function sendMeRequest<T>(
   }
 }
 
-/**
- * Fetch a paginated `/api/me/*` collection page (`bookmarks`, `likes`, or `history`).
- */
 export function fetchMeCollectionPage<K extends MeCollectionKind>(
   kind: K,
   limit: number,
@@ -115,9 +112,6 @@ export function fetchMeCollectionPage<K extends MeCollectionKind>(
   );
 }
 
-/**
- * Remove a Member Like on `/me?tab=likes` and return the updated authoritative like count.
- */
 export function unlikeMeGallery(
   galleryId: number,
   options?: MeClientCallOptions
@@ -129,9 +123,6 @@ export function unlikeMeGallery(
   );
 }
 
-/**
- * Toggle `historyPaused` via `PATCH /api/me/settings` and return the refreshed Member profile.
- */
 export function updateHistoryPaused(
   historyPaused: boolean,
   options?: MeClientCallOptions
@@ -147,9 +138,6 @@ export function updateHistoryPaused(
   );
 }
 
-/**
- * Remove a single gallery entry from the Member's View History.
- */
 export function removeMeHistoryItem(
   galleryId: number,
   options?: MeClientCallOptions
@@ -161,9 +149,6 @@ export function removeMeHistoryItem(
   );
 }
 
-/**
- * Clear all View History entries for the signed-in Member.
- */
 export function clearMeHistory(
   options?: MeClientCallOptions
 ): Promise<MeActionResult<{ ok: boolean }>> {
@@ -174,9 +159,6 @@ export function clearMeHistory(
   );
 }
 
-/**
- * Request a 6-digit email verification code for initial bind or password-verified rebind.
- */
 export function requestBindEmailCode(
   email: string,
   currentPassword?: string,
@@ -197,9 +179,6 @@ export function requestBindEmailCode(
   );
 }
 
-/**
- * Verify a 6-digit bind/rebind code and update the Member's verified email.
- */
 export function verifyBindEmailCode(
   email: string,
   code: string,
@@ -216,9 +195,6 @@ export function verifyBindEmailCode(
   );
 }
 
-/**
- * Unbind the Member's verified email after confirming `currentPassword`.
- */
 export function unbindMeEmail(
   currentPassword: string,
   options?: MeClientCallOptions
@@ -234,9 +210,6 @@ export function unbindMeEmail(
   );
 }
 
-/**
- * Change the signed-in Member's password while revoking other device sessions.
- */
 export function changeMePassword(
   currentPassword: string,
   newPassword: string,
@@ -253,9 +226,6 @@ export function changeMePassword(
   );
 }
 
-/**
- * Sign out every active device session for the signed-in Member.
- */
 export function logoutAllMeSessions(
   options?: MeClientCallOptions
 ): Promise<MeActionResult<{ ok: boolean }>> {
@@ -266,9 +236,6 @@ export function logoutAllMeSessions(
   );
 }
 
-/**
- * Permanently delete the signed-in Member's account after verifying `currentPassword`.
- */
 export function deleteMeAccount(
   currentPassword: string,
   options?: MeClientCallOptions

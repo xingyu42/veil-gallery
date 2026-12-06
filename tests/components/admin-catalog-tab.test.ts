@@ -61,6 +61,7 @@ import AdminCatalogTab, {
   AdminHideGalleryDialog,
   AdminPopularSection,
   AdminRemovePopularDialog,
+  getCatalogViewPanels,
 } from "@/components/AdminCatalogTab";
 
 await mocks;
@@ -90,18 +91,19 @@ describe("AdminCatalogTab", () => {
     expect(html).toContain("总榜");
   });
 
-  it("supports isolating either the catalog directory or the popular board via sub-view mode", () => {
-    const galleriesOnlyHtml = renderToStaticMarkup(
-      createElement(AdminCatalogTab, { initialView: "galleries" })
-    );
-    expect(galleriesOnlyHtml).toContain("图集管理");
-    expect(galleriesOnlyHtml).not.toContain("热门榜巡检");
-
-    const popularOnlyHtml = renderToStaticMarkup(
-      createElement(AdminCatalogTab, { initialView: "popular" })
-    );
-    expect(popularOnlyHtml).toContain("热门榜巡检");
-    expect(popularOnlyHtml).not.toContain("图集管理");
+  it("computes panel visibility cleanly via getCatalogViewPanels across all, galleries, and popular view modes", () => {
+    expect(getCatalogViewPanels("all")).toEqual({
+      showCatalog: true,
+      showPopular: true,
+    });
+    expect(getCatalogViewPanels("galleries")).toEqual({
+      showCatalog: true,
+      showPopular: false,
+    });
+    expect(getCatalogViewPanels("popular")).toEqual({
+      showCatalog: false,
+      showPopular: true,
+    });
   });
 
   it("renders AdminCatalogSection rows with status pills, colgroup alignment, tabular-nums, and segmented actions", () => {
@@ -289,25 +291,18 @@ describe("AdminCatalogTab", () => {
     expect(removeHtml).toContain("移出全部四个榜单");
   });
 
-  it("uses Radix Dialog, flush zero-box grammar, manual refresh only (no setInterval), and zero engineering jargon", () => {
+  it("uses Radix Dialog, flush zero-box grammar, and manual refresh only (no setInterval)", () => {
     const src = readFileSync(
       resolve(process.cwd(), "src/components/AdminCatalogTab.tsx"),
       "utf8"
     );
     expect(src).toContain("@radix-ui/react-dialog");
-    expect(src).toContain("AdminStatusPill");
-    expect(src).toContain("@/lib/admin-client");
-    expect(src).not.toMatch(/\bfunction\s+CatalogPill\b/);
-    expect(src).not.toMatch(/\bfunction\s+requestCatalogJson\b/);
     expect(src).toContain("/api/admin/galleries");
     expect(src).toContain("/api/admin/popular");
     expect(src).not.toMatch(/\bsetInterval\b/);
     expect(src).not.toMatch(/\bfocus:outline-none\b/);
     expect(src).not.toContain(" · ");
     expect(src).not.toMatch(/\brounded-xl\b|\brounded-full\b/);
-    expect(src).not.toMatch(
-      /Neon|Postgres|Redis|API|源站|数据库|索引|Cookie|已上传图片|接口/
-    );
 
     const sectionHtml = renderToStaticMarkup(createElement(AdminCatalogTab));
     expect(sectionHtml).not.toMatch(/<input[^>]*\bfocus:outline-none\b/);

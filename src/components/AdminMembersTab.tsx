@@ -448,7 +448,6 @@ export function AdminMembersList({
                     key={member.id}
                     className="transition-colors duration-150 ease-[var(--ease-out)] hover:bg-surface/50"
                   >
-                    {/* Col 1: Identity (Avatar + Username/Role + Email) */}
                     <td className="py-2.5 pl-4 pr-3 align-middle sm:pl-6">
                       <div className="flex min-w-0 items-center gap-3">
                         <div
@@ -498,7 +497,6 @@ export function AdminMembersList({
                       </div>
                     </td>
 
-                    {/* Col 2: Account Status */}
                     <td className="px-3 py-2.5 align-middle">
                       <div className="flex flex-col items-start gap-1">
                         <AdminStatusPill
@@ -516,7 +514,6 @@ export function AdminMembersList({
                       </div>
                     </td>
 
-                    {/* Col 3: Bookmarks */}
                     <td
                       className={`whitespace-nowrap px-3 py-2.5 text-right font-mono text-xs tabular-nums ${
                         member.bookmarkCount > 0
@@ -527,7 +524,6 @@ export function AdminMembersList({
                       {member.bookmarkCount.toLocaleString()}
                     </td>
 
-                    {/* Col 4: Likes */}
                     <td
                       className={`whitespace-nowrap px-3 py-2.5 text-right font-mono text-xs tabular-nums ${
                         member.likeCount > 0
@@ -538,7 +534,6 @@ export function AdminMembersList({
                       {member.likeCount.toLocaleString()}
                     </td>
 
-                    {/* Col 5: Active Sessions */}
                     <td
                       className={`whitespace-nowrap px-3 py-2.5 text-right font-mono text-xs tabular-nums ${
                         member.activeSessionCount > 0
@@ -549,12 +544,10 @@ export function AdminMembersList({
                       {member.activeSessionCount.toLocaleString()}
                     </td>
 
-                    {/* Col 6: Registration Time */}
                     <td className="whitespace-nowrap py-2.5 pl-5 pr-3 font-mono text-xs tabular-nums text-muted">
                       {formatUtc8DateTime(member.createdAt)}
                     </td>
 
-                    {/* Col 7: Restrained Inline Actions (uniform 136px × 28px slot) */}
                     <td className="whitespace-nowrap py-2.5 pl-3 pr-4 align-middle sm:pr-6">
                       {isSelf ? (
                         <span className="inline-flex h-7 w-[136px] select-none items-center justify-center rounded-md border border-border/60 bg-surface/40 text-xs text-subtle">
@@ -926,7 +919,6 @@ export default function AdminMembersTab({
   return (
     <section aria-label="成员与注册风控">
       <div className="divide-y divide-border border-b border-border">
-        {/* Row 1: Compact Registration Policy Strip */}
         <div className="flex flex-wrap items-center justify-between gap-3 bg-surface/25 px-4 py-2.5 sm:px-6">
           <div className="flex flex-wrap items-center gap-3">
             <div className="flex items-center gap-2.5">
@@ -974,7 +966,6 @@ export default function AdminMembersTab({
           </p>
         </div>
 
-        {/* Row 2: Unified Flush Filter, Search & Paging Toolbar */}
         <div className="flex flex-wrap items-center justify-between gap-3 bg-surface/40 px-4 py-2.5 sm:px-6">
           <div className="flex flex-wrap items-center gap-2.5">
             <div
@@ -1076,7 +1067,6 @@ export default function AdminMembersTab({
           </div>
         </div>
 
-        {/* Flush inline dismissible status / error hairline strips */}
         {actionNotice && (
           <div
             role="status"
@@ -1118,7 +1108,6 @@ export default function AdminMembersTab({
           </div>
         )}
 
-        {/* Flush High-Density 7-Column Data Table */}
         <AdminMembersList
           data={usersData}
           offset={offset}

@@ -35,7 +35,6 @@ describe("search-schema", () => {
     expect(alterIndex).toBeGreaterThan(-1);
     expect(hiddenIdxIndex).toBeGreaterThan(alterIndex);
 
-    // Ticket 03 owns DISPLAYABLE_GALLERY_SQL hidden_at enforcement.
     expect(DISPLAYABLE_GALLERY_SQL).toBe(
       "uploaded_images > 0 AND cover_image_id IS NOT NULL AND hidden_at IS NULL"
     );

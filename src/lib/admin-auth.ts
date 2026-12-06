@@ -5,11 +5,13 @@ import {
   PRIVATE_NO_STORE_HEADERS,
   authJson,
   authUnavailableResponse,
+  guardJsonMutation,
+  guardSameOrigin,
   requireAccountDb,
 } from "./auth-http";
 import {
   SESSION_COOKIE_NAME,
-  applySessionCookie,
+  applyRefreshedSessionCookie,
   getSession,
   resolveSessionByToken,
 } from "./auth-session";
@@ -53,7 +55,8 @@ export function adminNotFoundResponse(req?: Request): NextResponse {
  * - Attaches `json(body, status)` applying sliding session renewal cookies.
  */
 export async function requireAdminContext(
-  req: Request
+  req: Request,
+  options?: { mutation?: "same-origin" | "json" }
 ): Promise<AdminContextResult> {
   let session;
   try {
@@ -71,12 +74,20 @@ export async function requireAdminContext(
     return dbResult;
   }
 
-  const withRefreshedCookie = <T extends NextResponse>(res: T): T => {
-    if (session.refreshedCookieValue) {
-      applySessionCookie(res, session.refreshedCookieValue);
+  const withRefreshedCookie = <T extends NextResponse>(res: T): T =>
+    applyRefreshedSessionCookie(res, session.refreshedCookieValue);
+
+  if (options?.mutation === "same-origin") {
+    const guardError = guardSameOrigin(req);
+    if (guardError) {
+      return { ok: false, response: withRefreshedCookie(guardError) };
     }
-    return res;
-  };
+  } else if (options?.mutation === "json") {
+    const guardError = guardJsonMutation(req);
+    if (guardError) {
+      return { ok: false, response: withRefreshedCookie(guardError) };
+    }
+  }
 
   const json = (
     body: unknown,

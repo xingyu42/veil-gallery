@@ -79,12 +79,9 @@ export default function RemoteImage({
 }: Props) {
   const [loaded, setLoaded] = useState(false);
   const [failed, setFailed] = useState(false);
-  /** Remount token only — never appended to the image URL. */
   const [reloadGeneration, setReloadGeneration] = useState(0);
   const imgRef = useRef<HTMLImageElement | null>(null);
-  /** True after onLoad / onError / complete-check for the current src mount. */
   const settledRef = useRef(false);
-  /** Track prop id without an extra render (not UI state). */
   const prevIdRef = useRef(id);
 
   if (prevIdRef.current !== id) {
@@ -130,8 +127,6 @@ export default function RemoteImage({
   };
 
   if (failed) {
-    // fill: absolute inset so we sit above card chrome (gradient/title) and
-    // keep label + retry as one mid-card stack — not a footer-looking control.
     return (
       <div
         className={

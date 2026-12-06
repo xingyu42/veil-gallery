@@ -1,8 +1,3 @@
-/**
- * Pure client-safe account types, validation rules, and user-facing copy.
- * Must NEVER import Node builtins or server-only modules.
- */
-
 import type { GalleryListItem } from "./types";
 
 export type UserRole = "member" | "admin";
@@ -279,6 +274,26 @@ export interface AdminGalleriesResponse {
 export type AdminPopularWindow = "day" | "week" | "month" | "all";
 export type AdminPopularRemoveWindow = AdminPopularWindow | "all_windows";
 
+export const POPULAR_WINDOWS: readonly AdminPopularWindow[] = [
+  "day",
+  "week",
+  "month",
+  "all",
+] as const;
+
+const POPULAR_WINDOW_SET = new Set<string>(POPULAR_WINDOWS);
+
+/**
+ * Normalize an arbitrary `?window=` query value to one of the four popular windows,
+ * defaulting safely to `fallback` (default `"day"`).
+ */
+export function normalizePopularWindow(
+  raw: string | string[] | null | undefined,
+  fallback: AdminPopularWindow = "day"
+): AdminPopularWindow {
+  return normalizeEnumParam(raw, POPULAR_WINDOW_SET, fallback);
+}
+
 export interface AdminPopularItem {
   rank: number;
   galleryId: number;
@@ -526,46 +541,6 @@ export const ME_PAGING_MAX_OFFSET = 100_000;
 export type MePagingValidationResult =
   | { ok: true; limit: number; offset: number }
   | { ok: false; error: string };
-
-/**
- * Parse and clamp `limit` (`1..maxLimit`, default `defaultLimit`) and `offset` (`0..maxOffset`)
- * query parameters safely, rejecting non-strict integers and capping out-of-range values so
- * unsafe or >bigint numbers never reach PostgreSQL.
- */
-export function parseMePaging(
-  searchParams: URLSearchParams,
-  defaultLimit = 24,
-  maxLimit = 48,
-  maxOffset = ME_PAGING_MAX_OFFSET
-): { limit: number; offset: number } {
-  const safeMaxLimit = Math.max(1, Math.floor(maxLimit));
-  const safeDefaultLimit = Math.min(safeMaxLimit, Math.max(1, Math.floor(defaultLimit)));
-  const safeMaxOffset = Math.max(0, Math.floor(maxOffset));
-
-  const rawLimit = searchParams.get("limit")?.trim() ?? "";
-  let limit = safeDefaultLimit;
-  if (rawLimit !== "" && /^-?\d+$/.test(rawLimit)) {
-    const parsedLimit = Number(rawLimit);
-    if (!Number.isSafeInteger(parsedLimit)) {
-      limit = rawLimit.startsWith("-") ? 1 : safeMaxLimit;
-    } else {
-      limit = Math.min(safeMaxLimit, Math.max(1, parsedLimit));
-    }
-  }
-
-  const rawOffset = searchParams.get("offset")?.trim() ?? "";
-  let offset = 0;
-  if (rawOffset !== "" && /^-?\d+$/.test(rawOffset)) {
-    const parsedOffset = Number(rawOffset);
-    if (!Number.isSafeInteger(parsedOffset)) {
-      offset = rawOffset.startsWith("-") ? 0 : safeMaxOffset;
-    } else {
-      offset = Math.min(safeMaxOffset, Math.max(0, parsedOffset));
-    }
-  }
-
-  return { limit, offset };
-}
 
 /**
  * Strictly validate `limit` (`>= 1`, clamped to `maxLimit`) and `offset` (`0..maxOffset`)

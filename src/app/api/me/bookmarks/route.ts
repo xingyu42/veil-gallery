@@ -21,9 +21,6 @@ export const runtime = "nodejs";
 const DEFAULT_BOOKMARKS_LIMIT = 24;
 const MAX_BOOKMARKS_LIMIT = 48;
 
-/**
- * Return paginated private Bookmarks for the authenticated Member (`created_at DESC`).
- */
 export async function GET(req: NextRequest) {
   const ctx = await requireMemberContext(req, { requireDb: false });
   if (!ctx.ok) return ctx.response;

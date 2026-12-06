@@ -77,6 +77,30 @@ function makeRedis(overrides: Record<string, unknown> = {}) {
   };
 }
 
+function makeStatefulRedis(initial: Array<[string, unknown]> = []) {
+  const store = new Map<string, unknown>(initial);
+  const redis = {
+    get: vi.fn(async (key: string) => store.get(key) ?? null),
+    set: vi.fn(
+      async (key: string, val: unknown, opts?: { ex?: number; nx?: boolean }) => {
+        if (opts?.nx && store.has(key)) {
+          return null;
+        }
+        store.set(key, val);
+        return "OK";
+      }
+    ),
+    del: vi.fn(async (...keys: string[]) => {
+      let count = 0;
+      for (const k of keys) {
+        if (store.delete(k)) count += 1;
+      }
+      return count;
+    }),
+  };
+  return { redis, store };
+}
+
 beforeEach(() => {
   vi.clearAllMocks();
   resetSessionCacheBypassForTests();
@@ -103,7 +127,7 @@ describe("auth-session", () => {
     expect(db.query).not.toHaveBeenCalled();
   });
 
-  it("reads valid sessions from Redis cache without querying Neon", async () => {
+  it("reads valid member sessions from Redis cache without querying Neon", async () => {
     const token = "raw-session-token-abc";
     const tokenHash = hashSessionToken(token);
     const future = new Date(Date.now() + 25 * 86_400_000).toISOString();
@@ -138,30 +162,38 @@ describe("auth-session", () => {
       tokenHash,
       refreshedCookieValue: null,
     });
+  });
 
-    // Cached admin session preserves role & mustChangePassword
+  it("preserves admin role and mustChangePassword from Redis cache and returns null for empty tokens", async () => {
+    const future = new Date(Date.now() + 25 * 86_400_000).toISOString();
     const adminToken = "admin-cached-token";
     const adminHash = hashSessionToken(adminToken);
-    redis.get.mockImplementation(async (key: string) => {
-      if (key === `auth:sess:${adminHash}`) {
-        return {
-          userId: 1,
-          username: "admin",
-          role: "admin",
-          mustChangePassword: true,
-          hasEmail: false,
-          emailMasked: null,
-          historyPaused: false,
-          createdAt: "2026-10-01T00:00:00.000Z",
-          expiresAt: future,
-          sessionVersion: 2,
-        };
-      }
-      if (key === `${USER_SESSION_VERSION_PREFIX}1`) {
-        return "2";
-      }
-      return null;
+    const redis = makeRedis({
+      get: vi.fn(async (key: string) => {
+        if (key === `auth:sess:${adminHash}`) {
+          return {
+            userId: 1,
+            username: "admin",
+            role: "admin",
+            mustChangePassword: true,
+            hasEmail: false,
+            emailMasked: null,
+            historyPaused: false,
+            createdAt: "2026-10-01T00:00:00.000Z",
+            expiresAt: future,
+            sessionVersion: 2,
+          };
+        }
+        if (key === `${USER_SESSION_VERSION_PREFIX}1`) {
+          return "2";
+        }
+        return null;
+      }),
     });
+    const db: DbClient = { query: vi.fn() };
+    mocks.getRedis.mockReturnValue(redis);
+    mocks.getDb.mockReturnValue(db);
+
     const adminRes = await resolveSessionByToken(adminToken);
     expect(adminRes.user).toEqual(
       makeUser({
@@ -174,6 +206,7 @@ describe("auth-session", () => {
       })
     );
     expect(adminRes.tokenHash).toBe(adminHash);
+    expect(db.query).not.toHaveBeenCalled();
 
     expect(await resolveSessionByToken(null)).toEqual({
       user: null,
@@ -187,7 +220,7 @@ describe("auth-session", () => {
     });
   });
 
-  it("falls back to Neon on Redis miss, fills cache capped at 600s, and throws 503 marker on Neon outage", async () => {
+  it("falls back to Neon on Redis error/miss, maps user rows, and backfills cache capped at 600s", async () => {
     const token = "raw-session-token-miss";
     const tokenHash = hashSessionToken(token);
     const futureSoon = new Date(Date.now() + 20 * 86_400_000).toISOString();
@@ -253,22 +286,26 @@ describe("auth-session", () => {
       expect.any(String),
       { ex: 600, nx: true }
     );
+    warnSpy.mockRestore();
+  });
 
-    // Redis miss + DB unavailable -> throws AccountDbUnavailableError
-    redis.get.mockResolvedValueOnce(null);
+  it("throws AccountDbUnavailableError on Redis miss when Neon DB is unavailable or rejects", async () => {
+    const token = "raw-session-token-miss";
+    const redis = makeRedis();
+    mocks.getRedis.mockReturnValue(redis);
+
     mocks.getDb.mockReturnValueOnce(null);
     await expect(getSession(makeReq(token))).rejects.toThrow(
       AccountDbUnavailableError
     );
 
-    redis.get.mockResolvedValueOnce(null);
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
     mocks.getDb.mockReturnValueOnce({
       query: vi.fn().mockRejectedValue(new Error("neon unavailable")),
     });
     await expect(getSession(makeReq(token))).rejects.toThrow(
       AccountDbUnavailableError
     );
-
     warnSpy.mockRestore();
   });
 
@@ -312,14 +349,12 @@ describe("auth-session", () => {
     expect(cachedJson.expiresAt).toBe(renewedExpiry);
   });
 
-  it("skips sliding renewal and renew locks when allowRenew is false (read-only server page checks)", async () => {
+  it("skips sliding renewal UPDATE on authoritative DB reads when allowRenew is false", async () => {
     const token = "raw-session-token-readonly";
-    const tokenHash = hashSessionToken(token);
     const tenDaysLeft = new Date(Date.now() + 10 * 86_400_000).toISOString();
     const redis = makeRedis();
     mocks.getRedis.mockReturnValue(redis);
 
-    // 1. Authoritative DB read path (used by resolveServerAdmin): must NOT UPDATE user_sessions
     const dbQueries: string[] = [];
     const db: DbClient = {
       query: vi.fn(async (sql: string): Promise<DbRow[]> => {
@@ -349,19 +384,38 @@ describe("auth-session", () => {
     expect(dbRes.user?.role).toBe("admin");
     expect(dbRes.refreshedCookieValue).toBeNull();
     expect(dbQueries.some((sql) => /UPDATE\s+user_sessions/i.test(sql))).toBe(false);
+  });
 
-    // 2. Redis cache hit path with allowRenew: false: must NOT acquire auth:renew:* lock or hit DB
-    const cachedPayload = String(redis.set.mock.calls[0]?.[1]);
-    redis.set.mockClear();
-    redis.get.mockImplementation(async (key: string) =>
-      key === `auth:sess:${tokenHash}` ? cachedPayload : null
-    );
-    dbQueries.length = 0;
+  it("skips renew lock and DB queries on Redis cache hits when allowRenew is false", async () => {
+    const token = "raw-session-token-readonly";
+    const tokenHash = hashSessionToken(token);
+    const tenDaysLeft = new Date(Date.now() + 10 * 86_400_000).toISOString();
+    const cachedPayload = JSON.stringify({
+      userId: 1,
+      username: "admin",
+      role: "admin",
+      mustChangePassword: false,
+      hasEmail: false,
+      emailMasked: null,
+      historyPaused: false,
+      createdAt: "2026-10-01T00:00:00.000Z",
+      expiresAt: tenDaysLeft,
+      sessionVersion: 2,
+    });
+    const redis = makeRedis({
+      get: vi.fn(async (key: string) =>
+        key === `auth:sess:${tokenHash}` ? cachedPayload : null
+      ),
+    });
+    const db: DbClient = { query: vi.fn() };
+    mocks.getRedis.mockReturnValue(redis);
+    mocks.getDb.mockReturnValue(db);
+
     const cacheRes = await resolveSessionByToken(token, { allowRenew: false });
     expect(cacheRes.user?.role).toBe("admin");
     expect(cacheRes.tokenHash).toBe(tokenHash);
     expect(cacheRes.refreshedCookieValue).toBeNull();
-    expect(dbQueries).toHaveLength(0);
+    expect(db.query).not.toHaveBeenCalled();
     expect(
       redis.set.mock.calls.some(([key]) => String(key).startsWith("auth:renew:"))
     ).toBe(false);
@@ -487,24 +541,7 @@ describe("auth-session", () => {
   it("blocks revoked tombstones with zero DB hits and prevents concurrent stale DB reads from overwriting tombstones via NX", async () => {
     const token = "revoked-race-token";
     const tokenHash = hashSessionToken(token);
-    const store = new Map<string, unknown>();
-    const redis = {
-      get: vi.fn(async (key: string) => store.get(key) ?? null),
-      set: vi.fn(async (key: string, val: unknown, opts?: { ex?: number; nx?: boolean }) => {
-        if (opts?.nx && store.has(key)) {
-          return null;
-        }
-        store.set(key, val);
-        return "OK";
-      }),
-      del: vi.fn(async (...keys: string[]) => {
-        let count = 0;
-        for (const k of keys) {
-          if (store.delete(k)) count += 1;
-        }
-        return count;
-      }),
-    };
+    const { redis, store } = makeStatefulRedis();
     mocks.getRedis.mockReturnValue(redis);
 
     let resolveDbRead!: (rows: DbRow[]) => void;
@@ -518,15 +555,12 @@ describe("auth-session", () => {
     };
     mocks.getDb.mockReturnValue(db);
 
-    // Request A starts DB fallback read before revocation
     const pendingRead = resolveSessionByToken(token);
     await Promise.resolve();
 
-    // Concurrent revocation writes tombstone
     await markSessionsRevoked([tokenHash]);
     expect(store.get(`auth:sess:${tokenHash}`)).toBe(SESSION_REVOKED_MARKER);
 
-    // Stale DB read resolves and attempts NX backfill -> must NOT overwrite tombstone
     resolveDbRead([
       {
         user_id: 7,
@@ -544,7 +578,6 @@ describe("auth-session", () => {
     await pendingRead;
     expect(store.get(`auth:sess:${tokenHash}`)).toBe(SESSION_REVOKED_MARKER);
 
-    // Subsequent read sees tombstone and returns null with ZERO DB calls
     (db.query as ReturnType<typeof vi.fn>).mockClear();
     const afterRevoke = await resolveSessionByToken(token);
     expect(afterRevoke).toEqual({
@@ -555,11 +588,11 @@ describe("auth-session", () => {
     expect(db.query).not.toHaveBeenCalled();
   });
 
-  it("verifies stale cached sessionVersion against DB (refreshing kept sessions without tombstone, tombstoning revoked ones), immediately rejects disabled users, and treats missing sessionVersion as cache miss", async () => {
+  it("refreshes a stale-version cached session confirmed active in DB without tombstoning and serves subsequent reads from cache", async () => {
     const token = "stale-version-token";
     const tokenHash = hashSessionToken(token);
     const future = new Date(Date.now() + 25 * 86_400_000).toISOString();
-    const store = new Map<string, unknown>([
+    const { redis, store } = makeStatefulRedis([
       [
         `auth:sess:${tokenHash}`,
         JSON.stringify({
@@ -577,25 +610,6 @@ describe("auth-session", () => {
       ],
       [`${USER_SESSION_VERSION_PREFIX}7`, "3"],
     ]);
-    const redis = {
-      get: vi.fn(async (key: string) => store.get(key) ?? null),
-      set: vi.fn(
-        async (key: string, val: unknown, opts?: { ex?: number; nx?: boolean }) => {
-          if (opts?.nx && store.has(key)) {
-            return null;
-          }
-          store.set(key, val);
-          return "OK";
-        }
-      ),
-      del: vi.fn(async (...keys: string[]) => {
-        let count = 0;
-        for (const k of keys) {
-          if (store.delete(k)) count += 1;
-        }
-        return count;
-      }),
-    };
     const db: DbClient = {
       query: vi.fn().mockResolvedValue([
         {
@@ -615,8 +629,6 @@ describe("auth-session", () => {
     mocks.getRedis.mockReturnValue(redis);
     mocks.getDb.mockReturnValue(db);
 
-    // 1. Kept session after password change (cached v2 < user-ver v3, DB confirms active at v3):
-    //    must allow request, overwrite cache WITHOUT NX to v3, and NEVER write __REVOKED__ tombstone!
     const keptRes = await resolveSessionByToken(token);
     expect(keptRes.user?.id).toBe(7);
     expect(keptRes.tokenHash).toBe(tokenHash);
@@ -632,75 +644,131 @@ describe("auth-session", () => {
       { ex: 600 }
     );
 
-    // Subsequent call hits refreshed v3 Redis cache with zero DB queries
     (db.query as ReturnType<typeof vi.fn>).mockClear();
     const cachedAfterRefresh = await resolveSessionByToken(token);
     expect(cachedAfterRefresh.user?.id).toBe(7);
     expect(db.query).not.toHaveBeenCalled();
+  });
 
-    // 2. Revoked session (cached v2 < user-ver v3, DB returns empty):
-    //    must confirm via DB, write __REVOKED__ tombstone, and return null
-    store.set(
-      `auth:sess:${tokenHash}`,
-      JSON.stringify({
-        userId: 7,
-        username: "Alice_01",
-        role: "member",
-        mustChangePassword: false,
-        hasEmail: false,
-        emailMasked: null,
-        historyPaused: false,
-        createdAt: "2026-10-01T00:00:00.000Z",
-        expiresAt: future,
-        sessionVersion: 2,
-      })
-    );
-    (db.query as ReturnType<typeof vi.fn>).mockResolvedValueOnce([]);
+  it("tombstones a stale-version cached session when DB confirms it was revoked", async () => {
+    const token = "stale-version-token";
+    const tokenHash = hashSessionToken(token);
+    const future = new Date(Date.now() + 25 * 86_400_000).toISOString();
+    const { redis, store } = makeStatefulRedis([
+      [
+        `auth:sess:${tokenHash}`,
+        JSON.stringify({
+          userId: 7,
+          username: "Alice_01",
+          role: "member",
+          mustChangePassword: false,
+          hasEmail: false,
+          emailMasked: null,
+          historyPaused: false,
+          createdAt: "2026-10-01T00:00:00.000Z",
+          expiresAt: future,
+          sessionVersion: 2,
+        }),
+      ],
+      [`${USER_SESSION_VERSION_PREFIX}7`, "3"],
+    ]);
+    const db: DbClient = { query: vi.fn().mockResolvedValue([]) };
+    mocks.getRedis.mockReturnValue(redis);
+    mocks.getDb.mockReturnValue(db);
+
     const staleRes = await resolveSessionByToken(token);
     expect(staleRes.user).toBeNull();
     expect(db.query).toHaveBeenCalledTimes(1);
     expect(store.get(`auth:sess:${tokenHash}`)).toBe(SESSION_REVOKED_MARKER);
+  });
 
-    // 3. Disabled user marker rejects cached session immediately with zero DB queries
-    (db.query as ReturnType<typeof vi.fn>).mockClear();
-    store.set(
-      `auth:sess:${tokenHash}`,
-      JSON.stringify({
-        userId: 7,
-        username: "Alice_01",
-        role: "member",
-        mustChangePassword: false,
-        hasEmail: false,
-        emailMasked: null,
-        historyPaused: false,
-        createdAt: "2026-10-01T00:00:00.000Z",
-        expiresAt: future,
-        sessionVersion: 99,
-      })
-    );
-    store.set(`${USER_SESSION_VERSION_PREFIX}7`, USER_DISABLED_MARKER);
+  it("immediately rejects cached sessions for disabled users with zero DB queries and clears disabled cache on unban", async () => {
+    const token = "stale-version-token";
+    const tokenHash = hashSessionToken(token);
+    const future = new Date(Date.now() + 25 * 86_400_000).toISOString();
+    const { redis, store } = makeStatefulRedis([
+      [
+        `auth:sess:${tokenHash}`,
+        JSON.stringify({
+          userId: 7,
+          username: "Alice_01",
+          role: "member",
+          mustChangePassword: false,
+          hasEmail: false,
+          emailMasked: null,
+          historyPaused: false,
+          createdAt: "2026-10-01T00:00:00.000Z",
+          expiresAt: future,
+          sessionVersion: 99,
+        }),
+      ],
+      [`${USER_SESSION_VERSION_PREFIX}7`, USER_DISABLED_MARKER],
+    ]);
+    const db: DbClient = { query: vi.fn() };
+    mocks.getRedis.mockReturnValue(redis);
+    mocks.getDb.mockReturnValue(db);
+
     const disabledRes = await resolveSessionByToken(token);
     expect(disabledRes.user).toBeNull();
     expect(db.query).not.toHaveBeenCalled();
     expect(store.get(`auth:sess:${tokenHash}`)).toBe(SESSION_REVOKED_MARKER);
 
-    // clearUserDisabledCache updates marker to current version on unban
     await clearUserDisabledCache(7, 4);
     expect(store.get(`${USER_SESSION_VERSION_PREFIX}7`)).toBe("4");
+  });
 
-    // Legacy cached payload without sessionVersion -> treated as miss -> falls back to DB
-    store.set(`auth:sess:${tokenHash}`, {
-      userId: 7,
-      username: "Alice_01",
-      expiresAt: future,
-    });
-    (db.query as ReturnType<typeof vi.fn>).mockResolvedValueOnce([]);
+  it("treats legacy cached session payloads without sessionVersion as a cache miss", async () => {
+    const token = "stale-version-token";
+    const tokenHash = hashSessionToken(token);
+    const future = new Date(Date.now() + 25 * 86_400_000).toISOString();
+    const { redis } = makeStatefulRedis([
+      [
+        `auth:sess:${tokenHash}`,
+        {
+          userId: 7,
+          username: "Alice_01",
+          expiresAt: future,
+        },
+      ],
+      [`${USER_SESSION_VERSION_PREFIX}7`, "4"],
+    ]);
+    const db: DbClient = { query: vi.fn().mockResolvedValue([]) };
+    mocks.getRedis.mockReturnValue(redis);
+    mocks.getDb.mockReturnValue(db);
+
     const missRes = await resolveSessionByToken(token);
     expect(missRes.user).toBeNull();
     expect(db.query).toHaveBeenCalledTimes(1);
   });
 
-  it("activates process-local read-cache bypass when revocation Redis writes fail and supports authoritative DB lookups", async () => {
+  it("bypasses Redis cache on authoritative DB lookups", async () => {
+    const token = "bypass-token";
+    const future = new Date(Date.now() + 25 * 86_400_000).toISOString();
+    const redis = makeRedis({
+      get: vi.fn().mockResolvedValue({
+        userId: 7,
+        username: "Alice_01",
+        role: "member",
+        mustChangePassword: false,
+        hasEmail: false,
+        emailMasked: null,
+        historyPaused: false,
+        createdAt: "2026-10-01T00:00:00.000Z",
+        expiresAt: future,
+        sessionVersion: 1,
+      }),
+    });
+    const db: DbClient = { query: vi.fn().mockResolvedValue([]) };
+    mocks.getRedis.mockReturnValue(redis);
+    mocks.getDb.mockReturnValue(db);
+
+    const authRes = await resolveSessionByToken(token, { authoritative: true });
+    expect(authRes.user).toBeNull();
+    expect(redis.get).not.toHaveBeenCalled();
+    expect(db.query).toHaveBeenCalledTimes(1);
+  });
+
+  it("retries failed revocation writes once and activates process-local read-cache bypass", async () => {
     const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
     const token = "bypass-token";
     const tokenHash = hashSessionToken(token);
@@ -726,20 +794,10 @@ describe("auth-session", () => {
     mocks.getRedis.mockReturnValue(redis);
     mocks.getDb.mockReturnValue(db);
 
-    // Authoritative lookup bypasses Redis even before any failure
-    const authRes = await resolveSessionByToken(token, { authoritative: true });
-    expect(authRes.user).toBeNull();
-    expect(redis.get).not.toHaveBeenCalled();
-    expect(db.query).toHaveBeenCalledTimes(1);
-
-    // Revocation failure retries once (2 attempts) then activates local read-cache bypass
     await markSessionsRevoked([tokenHash]);
     expect(redis.set).toHaveBeenCalledTimes(2);
     expect(warnSpy).toHaveBeenCalled();
 
-    // Subsequent non-authoritative lookup skips Redis and queries DB directly
-    redis.get.mockClear();
-    (db.query as ReturnType<typeof vi.fn>).mockClear();
     const afterFailure = await resolveSessionByToken(token);
     expect(afterFailure.user).toBeNull();
     expect(redis.get).not.toHaveBeenCalled();

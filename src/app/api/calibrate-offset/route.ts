@@ -15,7 +15,6 @@ export const maxDuration = 180;
 
 const NO_STORE = { "Cache-Control": "no-store" } as const;
 
-/** Manually force the same binary recovery used by automatic initialization. */
 export async function GET(req: NextRequest) {
   const key = req.nextUrl.searchParams.get("key");
   const secret = process.env.CRON_SECRET;

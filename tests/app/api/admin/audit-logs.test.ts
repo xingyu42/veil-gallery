@@ -135,11 +135,9 @@ describe("GET /api/admin/audit-logs", () => {
       next_offset: 1,
     });
 
-    // limit=100 is clamped to 48 by validateMePaging
     const listQuery = queries.find((q) => /LIMIT\s+\$1\s+OFFSET\s+\$2/i.test(q.sql));
     expect(listQuery?.params).toEqual([48, 0]);
 
-    // Invalid or oversized paging params return 400 before querying Neon
     queries.length = 0;
     const badOffset = await GET(makeReq("?offset=999999999999999999999"));
     expect(badOffset.status).toBe(400);

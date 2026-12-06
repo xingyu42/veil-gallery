@@ -149,7 +149,6 @@ export async function getSearchCapabilities(
       };
     }
   } catch {
-    // Fall through to catalog probe
   }
 
   try {

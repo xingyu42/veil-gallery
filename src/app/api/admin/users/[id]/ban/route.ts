@@ -8,29 +8,23 @@ import {
 } from "@/lib/admin-users";
 import {
   authUnavailableResponse,
-  guardJsonMutation,
   parseJsonObject,
 } from "@/lib/auth-http";
-import { evictSessionCaches } from "@/lib/auth-session";
+import {
+  evictSessionCaches,
+  parseStrictPositiveInt,
+} from "@/lib/auth-session";
 import { sanitizeDbErrorMessage } from "@/lib/db-error";
 import { rollbackGalleryLikeScores } from "@/lib/gallery-views";
 
 export const runtime = "nodejs";
 
-/**
- * Ban (disable) a Member account, revoke all active sessions, and optionally
- * delete public Likes + roll back Composite Popularity Scores in one atomic CTE.
- * Blocks banning self or any Administrator account (`400`).
- */
 export async function POST(
   req: NextRequest,
   context: { params: Promise<{ id: string }> }
 ) {
-  const ctx = await requireAdminContext(req);
+  const ctx = await requireAdminContext(req, { mutation: "json" });
   if (!ctx.ok) return ctx.response;
-
-  const guardError = guardJsonMutation(req);
-  if (guardError) return ctx.withRefreshedCookie(guardError);
 
   const body = await parseJsonObject(req);
   if (!body) {
@@ -124,11 +118,8 @@ export async function POST(
     }
 
     const tokenHashes = extractSessionHashes(row?.token_hashes);
-    const parsedVersion = Number(row?.session_version);
     const minSessionVersion =
-      Number.isSafeInteger(parsedVersion) && parsedVersion >= 1
-        ? parsedVersion
-        : undefined;
+      parseStrictPositiveInt(row?.session_version) ?? undefined;
     const likeEntries = rollbackLikes
       ? extractRollbackLikes(target.id, row?.likes)
       : [];

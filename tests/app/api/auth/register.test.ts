@@ -203,7 +203,6 @@ describe("POST /api/auth/register", () => {
   });
 
   it("returns 403 when registration is atomically paused during CTE insert, 409 on duplicate username, and 503 on DB failure", async () => {
-    // Concurrent pause committed after fast-path check -> CTE sees registration_paused: true and returns 403 without creating session
     mocks.getDb.mockReturnValue({
       query: vi.fn().mockResolvedValue([{ registration_paused: true, id: null }]),
     });
@@ -272,7 +271,6 @@ describe("POST /api/auth/register", () => {
     expect(mocks.hashPassword).not.toHaveBeenCalled();
     expect(db.query).not.toHaveBeenCalled();
 
-    // Paused check runs after rate-limit, BEFORE body validation (400) and BEFORE getDb() 503
     mocks.isRegistrationPaused.mockResolvedValueOnce(true);
     const badJsonWhilePaused = await POST(makeRegisterRequest("{invalid-json"));
     expect(badJsonWhilePaused.status).toBe(403);
@@ -294,7 +292,6 @@ describe("POST /api/auth/register", () => {
     expect(nullDbCachedPaused.status).toBe(403);
     expect(mocks.isRegistrationPaused).toHaveBeenLastCalledWith(undefined);
 
-    // IP rate-limit still executes before isRegistrationPaused
     mocks.isRegistrationPaused.mockClear();
     mocks.checkAuthRegisterRateLimit.mockResolvedValueOnce({
       allowed: false,

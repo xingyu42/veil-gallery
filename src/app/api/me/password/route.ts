@@ -6,47 +6,20 @@ import {
   authUnavailableResponse,
   guardJsonMutation,
   parseJsonObject,
-  requireAccountDb,
   requireMemberContext,
 } from "@/lib/auth-http";
 import {
   clearSessionCookie,
   deleteSessionCacheKeys,
   evictSessionCaches,
+  extractSessionHashes,
+  parseStrictPositiveInt,
 } from "@/lib/auth-session";
-import {
-  checkCurrentPasswordMatch,
-  guardSensitivePasswordRateLimit,
-} from "@/lib/auth-verification";
+import { verifyAuthenticatedCurrentPassword } from "@/lib/auth-verification";
 import { sanitizeDbErrorMessage } from "@/lib/db-error";
 
 export const runtime = "nodejs";
 
-function extractTokenHashes(raw: unknown): string[] {
-  let list: unknown[] = [];
-  if (Array.isArray(raw)) {
-    list = raw;
-  } else if (typeof raw === "string") {
-    try {
-      const parsed = JSON.parse(raw);
-      if (Array.isArray(parsed)) {
-        list = parsed;
-      }
-    } catch {
-      list = [];
-    }
-  }
-  return list.filter(
-    (item): item is string => typeof item === "string" && item.length > 0
-  );
-}
-
-/**
- * Change the signed-in Member's password after verifying `currentPassword`,
- * atomically re-verifying the password hash & active session under `FOR UPDATE`,
- * bumping `session_version`, and revoking all other device sessions while keeping
- * the current session logged in.
- */
 export async function POST(req: NextRequest) {
   const guardError = guardJsonMutation(req);
   if (guardError) return guardError;
@@ -71,43 +44,18 @@ export async function POST(req: NextRequest) {
     return authJson({ error: newPasswordCheck.error }, 400);
   }
 
-  const rateLimitErr = await guardSensitivePasswordRateLimit(ctx.user.id);
-  if (rateLimitErr) return rateLimitErr;
-
-  const dbResult = requireAccountDb();
-  if (!dbResult.ok) return dbResult.response;
-  const { db } = dbResult;
-
   try {
-    const rows = await db.query(
-      `SELECT password_hash, must_change_password, disabled_at
-       FROM users
-       WHERE id = $1
-       LIMIT 1`,
-      [ctx.user.id]
-    );
-    const currentUser = rows[0];
-    if (!currentUser || currentUser.disabled_at != null) {
-      return clearSessionCookie(authJson({ error: "请先登录" }, 401));
-    }
-
-    const verifiedPasswordHash =
-      typeof currentUser.password_hash === "string"
-        ? currentUser.password_hash
-        : null;
-    const passwordErr = await checkCurrentPasswordMatch(
+    const verified = await verifyAuthenticatedCurrentPassword(
+      ctx.user.id,
       body.currentPassword,
-      verifiedPasswordHash
+      { includeMustChangePassword: true }
     );
-    if (passwordErr) {
-      return passwordErr;
-    }
-    if (!verifiedPasswordHash) {
-      return clearSessionCookie(authJson({ error: "请先登录" }, 401));
-    }
+    if (!verified.ok) return verified.response;
+
+    const { db, passwordHash: verifiedPasswordHash, mustChangePassword } = verified;
 
     if (
-      Boolean(currentUser.must_change_password) &&
+      mustChangePassword &&
       newPasswordCheck.password === body.currentPassword
     ) {
       return authJson({ error: "新密码不能与当前临时密码相同" }, 400);
@@ -171,12 +119,9 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    const parsedVersion = Number(row.session_version);
     const minSessionVersion =
-      Number.isSafeInteger(parsedVersion) && parsedVersion >= 1
-        ? parsedVersion
-        : undefined;
-    const deletedHashes = extractTokenHashes(row.token_hashes);
+      parseStrictPositiveInt(row.session_version) ?? undefined;
+    const deletedHashes = extractSessionHashes(row.token_hashes);
 
     if (ctx.tokenHash) {
       await deleteSessionCacheKeys([ctx.tokenHash]);

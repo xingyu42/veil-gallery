@@ -244,7 +244,6 @@ describe("GET /api/admin/overview", () => {
       },
     });
 
-    // Compacts staleCandidateIds array into staleCandidateCount rather than sending huge arrays
     const tagsRow = body.syncStates.find(
       (s: { key: string }) => s.key === "tags_cursor"
     );
@@ -252,7 +251,6 @@ describe("GET /api/admin/overview", () => {
     expect(tagsRow.summary.staleCandidateCount).toBe(4);
     expect(tagsRow.summary.staleCandidateIds).toBeUndefined();
 
-    // Ensures Asia/Shanghai UTC+8 daily calculation and hidden_at IS NULL exclusion
     const metricsSql = queries.find((sql) => /users_today/i.test(sql));
     expect(metricsSql).toBeDefined();
     expect(metricsSql).toContain("Asia/Shanghai");
@@ -269,7 +267,6 @@ describe("GET /api/admin/overview", () => {
       refreshedCookieValue: null,
     });
 
-    // Unconfigured Redis + failed DB probe
     mocks.getRedis.mockReturnValue(null);
     mocks.getDb.mockReturnValue({
       query: vi
@@ -301,7 +298,6 @@ describe("GET /api/admin/overview", () => {
       },
     });
 
-    // Configured Redis throwing on ping
     mocks.getRedis.mockReturnValue({
       ping: vi.fn().mockRejectedValue(new Error("redis timeout")),
     });
@@ -323,7 +319,6 @@ describe("GET /api/admin/overview", () => {
     });
     expect(redisErrBody.services.db.ok).toBe(true);
 
-    // Degraded DB still resolves registrationPaused accurately from Redis site:controls cache
     mocks.getRedis.mockReturnValue({
       ping: vi.fn().mockResolvedValue("PONG"),
       get: vi.fn().mockResolvedValue(JSON.stringify({ registrationPaused: true })),

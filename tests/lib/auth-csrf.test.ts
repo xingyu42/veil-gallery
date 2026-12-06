@@ -162,7 +162,6 @@ describe("auth-csrf", () => {
       delete process.env.TRUST_PROXY;
       delete process.env.TRUST_PROXY_HOPS;
 
-      // x-real-ip takes priority over spoofable left-most x-forwarded-for
       expect(
         getClientIp(
           makePost("http://localhost:3000/api/auth/login", {
@@ -172,7 +171,6 @@ describe("auth-csrf", () => {
         )
       ).toBe("198.51.100.2");
 
-      // Without x-real-ip, takes rightmost valid IP from x-forwarded-for (ignores client-prepended spoof)
       expect(
         getClientIp(
           makePost("http://localhost:3000/api/auth/login", {
@@ -181,7 +179,6 @@ describe("auth-csrf", () => {
         )
       ).toBe("203.0.113.5");
 
-      // Supports bracketed IPv6 with port and rejects malformed strings
       expect(
         getClientIp(
           makePost("http://localhost:3000/api/auth/login", {
@@ -278,7 +275,6 @@ describe("auth-csrf", () => {
         )
       ).toBe("203.0.113.10");
 
-      // Invalid strings in XFF are filtered out before indexing
       expect(
         getClientIp(
           makePost("http://localhost:3000/api/auth/login", {

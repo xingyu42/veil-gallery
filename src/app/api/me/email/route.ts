@@ -4,7 +4,6 @@ import {
   authUnavailableResponse,
   guardJsonMutation,
   parseJsonObject,
-  requireAccountDb,
   requireMemberContext,
 } from "@/lib/auth-http";
 import {
@@ -12,18 +11,11 @@ import {
   invalidateUserSessionCaches,
   mapUserRowToAuthUser,
 } from "@/lib/auth-session";
-import {
-  checkCurrentPasswordMatch,
-  guardSensitivePasswordRateLimit,
-} from "@/lib/auth-verification";
+import { verifyAuthenticatedCurrentPassword } from "@/lib/auth-verification";
 import { sanitizeDbErrorMessage } from "@/lib/db-error";
 
 export const runtime = "nodejs";
 
-/**
- * Unbind the Member's verified email after confirming `currentPassword`,
- * expiring any unconsumed verification codes and evicting cached sessions.
- */
 export async function DELETE(req: NextRequest) {
   const guardError = guardJsonMutation(req);
   if (guardError) return guardError;
@@ -39,44 +31,14 @@ export async function DELETE(req: NextRequest) {
     return authJson({ error: "请求格式错误" }, 400);
   }
 
-  if (typeof body.currentPassword !== "string" || body.currentPassword.length === 0) {
-    return authJson({ error: "请输入当前密码" }, 400);
-  }
-
-  const rateLimitErr = await guardSensitivePasswordRateLimit(ctx.user.id);
-  if (rateLimitErr) return rateLimitErr;
-
-  const dbResult = requireAccountDb();
-  if (!dbResult.ok) return dbResult.response;
-  const { db } = dbResult;
-
   try {
-    const authRows = await db.query(
-      `SELECT id, password_hash, disabled_at
-       FROM users
-       WHERE id = $1
-       LIMIT 1`,
-      [ctx.user.id]
+    const verified = await verifyAuthenticatedCurrentPassword(
+      ctx.user.id,
+      body.currentPassword
     );
-    const currentUser = authRows[0];
-    if (!currentUser || currentUser.disabled_at != null) {
-      return clearSessionCookie(authJson({ error: "请先登录" }, 401));
-    }
+    if (!verified.ok) return verified.response;
 
-    const verifiedPasswordHash =
-      typeof currentUser.password_hash === "string"
-        ? currentUser.password_hash
-        : null;
-    const passwordErr = await checkCurrentPasswordMatch(
-      body.currentPassword,
-      verifiedPasswordHash
-    );
-    if (passwordErr) {
-      return passwordErr;
-    }
-    if (!verifiedPasswordHash) {
-      return clearSessionCookie(authJson({ error: "请先登录" }, 401));
-    }
+    const { db, passwordHash: verifiedPasswordHash } = verified;
 
     const updatedRows = await db.query(
       `WITH locked_user AS (

@@ -92,7 +92,7 @@ describe("GET /api/galleries", () => {
       return [
         makeDbRow(1001, { category: "XiuRen秀人网" }),
         makeDbRow(1002, { category: "Cosplay" }),
-        makeDbRow(1003, { category: "Cosplay" }), // limit+1 sentinel proves has_next=true even if cached total drifts
+        makeDbRow(1003, { category: "Cosplay" }),
       ];
     });
     mocks.getDb.mockReturnValue({ query });
@@ -115,11 +115,9 @@ describe("GET /api/galleries", () => {
     );
     expect(listQueries).toHaveLength(1);
     expect(listQueries[0]!.sql).not.toMatch(/COUNT\(\*\)\s+OVER/i);
-    expect(listQueries[0]!.params).toContain(3); // limit + 1
+    expect(listQueries[0]!.params).toContain(3);
     expect(executed.some((q) => /SELECT\s+COUNT\(\*\)::int/i.test(q.sql))).toBe(true);
 
-    // P2: Stale cached total (2) MUST NOT truncate has_next when limit+1 query sees a 3rd row,
-    // and total lower bound includes the extra fetched row (>= 3).
     mocks.getDb.mockReturnValue({
       query: vi.fn(async (sql: string) => {
         if (/FROM\s+sync_state/i.test(sql)) {
@@ -138,7 +136,6 @@ describe("GET /api/galleries", () => {
     expect(staleCountBody.total).toBe(3);
     expect(staleCountBody.has_next).toBe(true);
 
-    // P2: Out-of-bounds empty page (offset=999, count=2) MUST return 2 (not 999) and must not fake category ready=true
     mocks.getDb.mockReturnValue({
       query: vi.fn(async (sql: string) => {
         if (/FROM\s+sync_state/i.test(sql)) {
@@ -352,7 +349,6 @@ describe("GET /api/galleries", () => {
     expect(body.offset).toBe(0);
     expect(body.next_offset).toBe(1);
 
-    // P2: Empty page at high offset with stale cached total ends pagination (has_next: false)
     mocks.getDb.mockReturnValue({
       query: vi.fn(async (sql: string) => {
         if (/FROM\s+sync_state/i.test(sql)) {
@@ -502,13 +498,11 @@ describe("GET /api/galleries", () => {
     ];
     mocks.getGalleries.mockResolvedValue(makeUpstreamPage(upstreamItems));
 
-    // When DB fails and Redis is unconfigured -> fail-closed 503 no-store (never leak unfiltered items)
     mocks.getRedis.mockReturnValue(null);
     const failClosedRes = await GET(makeRequest("limit=12"));
     expect(failClosedRes.status).toBe(503);
     expect(failClosedRes.headers.get("Cache-Control")).toBe("no-store");
 
-    // When DB fails but Redis visibility cache works -> filters out hidden ID 952
     mocks.getRedis.mockReturnValue({
       mget: vi.fn().mockResolvedValue(["visible", "hidden"]),
     });

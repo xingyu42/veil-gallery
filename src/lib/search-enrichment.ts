@@ -442,3 +442,43 @@ export async function updateExistingEnrichmentFromDetail(
 
   return updatedRows.length > 0;
 }
+
+export type DetailEnrichmentSyncStatus =
+  | "upserted"
+  | "delisted"
+  | "updated_existing"
+  | "skipped";
+
+/**
+ * Upsert full Gallery Enrichment from a detail payload, falling back to updating
+ * metadata on an existing displayable row when the detail lacks cover/page-1 uploads
+ * without reporting authoritative `uploaded_images <= 0`.
+ */
+export async function syncGalleryDetailEnrichment(
+  detail: GalleryDetail,
+  dbClient?: DbClient | null,
+  options?: { throwOnDbError?: boolean; expectedUpdatedAt?: string | null }
+): Promise<DetailEnrichmentSyncStatus> {
+  const saved = await upsertGalleryEnrichmentFromDetail(
+    detail,
+    dbClient,
+    options
+  );
+  if (saved) {
+    return "upserted";
+  }
+
+  const hasAuthoritativeZeroUploads =
+    typeof detail.uploaded_images === "number" &&
+    Number.isFinite(detail.uploaded_images) &&
+    detail.uploaded_images <= 0;
+  if (hasAuthoritativeZeroUploads) {
+    return "delisted";
+  }
+
+  const metadataSaved = await updateExistingEnrichmentFromDetail(
+    detail,
+    dbClient
+  );
+  return metadataSaved ? "updated_existing" : "skipped";
+}

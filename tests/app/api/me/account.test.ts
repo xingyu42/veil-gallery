@@ -8,7 +8,6 @@ import {
   SESSION_REVOKED_MARKER,
   USER_DISABLED_MARKER,
   USER_SESSION_VERSION_PREFIX,
-  resetSessionCacheBypassForTests,
 } from "@/lib/auth-session";
 import type { DbClient, DbRow } from "@/lib/db";
 
@@ -92,7 +91,6 @@ function makeReq(
 
 beforeEach(() => {
   vi.clearAllMocks();
-  resetSessionCacheBypassForTests();
   mocks.checkMeSensitivePasswordRateLimit.mockResolvedValue({
     allowed: true,
     limit: 10,
@@ -267,7 +265,6 @@ describe("DELETE /api/me/account", () => {
     });
     expect(store.get(`auth:sess:${currentHash}`)).toBe(SESSION_REVOKED_MARKER);
 
-    // Concurrent password change / session revocation -> user_deleted: false -> 401 and NO rollback
     mocks.rollbackGalleryLikeScores.mockClear();
     mocks.getDb.mockReturnValueOnce({
       query: vi.fn(async (sql: string): Promise<DbRow[]> => {

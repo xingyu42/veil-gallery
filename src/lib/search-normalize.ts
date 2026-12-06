@@ -1,10 +1,7 @@
 import { Converter } from "opencc-js/t2cn";
-import { dedupeTags } from "./search-tag-utils";
+import { dedupeTags, stripTrailingCountMarker } from "./search-tag-utils";
 
-export { dedupeTags };
-
-const TRAILING_COUNT_MARKER_RE =
-  /(\s*[(\[（【]\s*\d+\s*[pPvV](?:\s*[-–—~+/]\s*\d+\s*[pPvV])*\s*[)\]）】])+\s*$/u;
+export { dedupeTags, stripTrailingCountMarker };
 
 const HAN_RE = /\p{Script=Han}/u;
 const CJK_CHAR_CLASS =
@@ -24,14 +21,6 @@ const t2sConverter = Converter({ from: "t", to: "cn" });
 export function toSimplifiedChinese(input: string): string {
   if (!HAN_RE.test(input)) return input;
   return t2sConverter(input);
-}
-
-/**
- * Strip trailing page/video count markers such as `(70P)`, `(70P – 1V)`, or `[12P]`
- * from a title without touching the display title itself.
- */
-export function stripTrailingCountMarker(title: string): string {
-  return title.normalize("NFKC").replace(TRAILING_COUNT_MARKER_RE, "").trim();
 }
 
 /**

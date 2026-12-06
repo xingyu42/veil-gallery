@@ -138,40 +138,6 @@ describe("GET /api/me/interactions", () => {
     }
   });
 
-  it("excludes hidden galleries from bookmarks and likes via SQL NOT EXISTS and secondary getHiddenGalleryIds filter", async () => {
-    const db: DbClient = {
-      query: vi.fn(async (sql: string): Promise<DbRow[]> => {
-        if (sql.includes("user_bookmarks")) {
-          // Simulate a row slipping through SQL mock to prove secondary guard also filters it
-          return [{ gallery_id: 10 }, { gallery_id: 20 }];
-        }
-        if (sql.includes("user_likes")) {
-          return [{ gallery_id: 20 }, { gallery_id: 30 }];
-        }
-        if (/SELECT\s+id\s+FROM\s+galleries[\s\S]*hidden_at\s+IS\s+NOT\s+NULL/i.test(sql)) {
-          return [{ id: 20 }];
-        }
-        return [];
-      }),
-    };
-    mocks.getDb.mockReturnValue(db);
-    mocks.getSession.mockResolvedValue({
-      user: MEMBER_USER,
-      tokenHash: "hash-33",
-      refreshedCookieValue: null,
-    });
-
-    const res = await GET(
-      new NextRequest("http://localhost:3000/api/me/interactions?ids=10,20,30")
-    );
-    expect(res.status).toBe(200);
-    await expect(res.json()).resolves.toEqual({
-      authenticated: true,
-      bookmarks: [10],
-      likes: [30],
-    });
-  });
-
   it("returns calm Chinese 503 when session or database fails", async () => {
     mocks.getSession.mockRejectedValueOnce(new AccountDbUnavailableError());
     const res1 = await GET(

@@ -31,8 +31,6 @@ export default function InfinitePopular({
   const [error, setError] = useState(false);
   const sentinelRef = useRef<HTMLDivElement>(null);
   const loadingRef = useRef(false);
-  // Cursor state lives in refs: it drives fetch URLs/guards, never rendering,
-  // so loadMore (and the observer) stays stable across page loads.
   const offsetRef = useRef(initial.next_offset);
   const hasMoreRef = useRef(initial.has_next);
   const seenRef = useRef(new Set(initial.items.map((g) => g.id)));

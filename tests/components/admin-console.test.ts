@@ -223,7 +223,6 @@ describe("AdminPage (/admin), AdminConsole & Header stealth link", () => {
   });
 
   it("renders AdminConsole safely outside AuthProvider/ThemeProvider and manages slim mustChangePassword bar + Radix Dialog", () => {
-    // Outside AuthProvider & ThemeProvider -> falls back safely, shows slim banner, dialog closed until triggered
     const outsideHtml = renderToStaticMarkup(
       createElement(AdminConsole, {
         initialUser: ADMIN_USER,
@@ -238,12 +237,17 @@ describe("AdminPage (/admin), AdminConsole & Header stealth link", () => {
     expect(outsideHtml).toContain('role="tabpanel"');
     expect(outsideHtml).not.toContain('role="dialog"');
 
-    // Dialog open state renders PasswordInput fields, submit CTA, and error alert
     const openDialogHtml = renderToStaticMarkup(
-      createElement(AdminConsole, {
-        initialUser: ADMIN_USER,
-        initialTab: "overview",
-        defaultPasswordDialogOpen: true,
+      createElement(AdminInitialPasswordDialog, {
+        open: true,
+        currentPassword: "",
+        newPassword: "",
+        submitting: false,
+        error: null,
+        onCurrentPasswordChange: () => {},
+        onNewPasswordChange: () => {},
+        onClose: () => {},
+        onSubmit: () => {},
       })
     );
     expect(openDialogHtml).toContain('role="dialog"');
@@ -268,7 +272,6 @@ describe("AdminPage (/admin), AdminConsole & Header stealth link", () => {
     expect(standaloneDialogErrorHtml).toContain('role="alert"');
     expect(standaloneDialogErrorHtml).toContain("密码长度需在 8 到 128 位之间");
 
-    // Inside AuthProvider after password change -> authUser.mustChangePassword=false hides banner & dialog
     const afterChangeHtml = renderToStaticMarkup(
       createElement(
         AuthContext.Provider,
@@ -282,35 +285,21 @@ describe("AdminPage (/admin), AdminConsole & Header stealth link", () => {
         createElement(AdminConsole, {
           initialUser: ADMIN_USER,
           initialTab: "overview",
-          defaultPasswordDialogOpen: true,
-          membersSlot: createElement("div", null, "CUSTOM_MEMBERS_SLOT"),
-          catalogSlot: createElement("div", null, "CUSTOM_CATALOG_SLOT"),
         })
       )
     );
     expect(afterChangeHtml).not.toContain("请立即修改初始管理员密码");
     expect(afterChangeHtml).not.toContain('role="dialog"');
 
-    // Slot mounting for Ticket 02 & 03
-    const membersHtml = renderToStaticMarkup(
+    const defaultMembersHtml = renderToStaticMarkup(
       createElement(AdminConsole, {
         initialUser: { ...ADMIN_USER, mustChangePassword: false },
         initialTab: "members",
-        membersSlot: createElement("div", null, "CUSTOM_MEMBERS_SLOT"),
       })
     );
-    expect(membersHtml).toContain("CUSTOM_MEMBERS_SLOT");
+    expect(defaultMembersHtml).toContain("暂停新用户注册");
+    expect(defaultMembersHtml).toContain("搜索用户名或邮箱");
 
-    const catalogHtml = renderToStaticMarkup(
-      createElement(AdminConsole, {
-        initialUser: { ...ADMIN_USER, mustChangePassword: false },
-        initialTab: "catalog",
-        catalogSlot: createElement("div", null, "CUSTOM_CATALOG_SLOT"),
-      })
-    );
-    expect(catalogHtml).toContain("CUSTOM_CATALOG_SLOT");
-
-    // Default catalog tab mounts AdminCatalogTab
     const defaultCatalogHtml = renderToStaticMarkup(
       createElement(AdminConsole, {
         initialUser: { ...ADMIN_USER, mustChangePassword: false },
@@ -490,16 +479,8 @@ describe("AdminPage (/admin), AdminConsole & Header stealth link", () => {
     );
     expect(consoleSrc).toContain("@radix-ui/react-tabs");
     expect(consoleSrc).toContain("@radix-ui/react-dialog");
-    expect(consoleSrc).toContain("PasswordInput");
-    expect(consoleSrc).toContain("AdminStatusPill");
-    expect(consoleSrc).toContain("useTheme");
-    expect(consoleSrc).toContain("@/lib/admin-client");
-    expect(consoleSrc).not.toMatch(/\bfunction\s+StatusPill\b/);
-    expect(consoleSrc).not.toMatch(/\bfunction\s+fetchAdminJson\b/);
-    expect(consoleSrc).not.toMatch(/\bfunction\s+formatDateTime\b/);
     expect(consoleSrc).toContain("/api/admin/overview");
     expect(consoleSrc).toContain("/api/admin/audit-logs");
-    expect(consoleSrc).toContain("changeMePassword");
     expect(consoleSrc).not.toMatch(/\bsetInterval\b/);
     expect(consoleSrc).not.toMatch(/\bfocus:outline-none\b/);
     expect(consoleSrc).not.toContain("rounded-xl");

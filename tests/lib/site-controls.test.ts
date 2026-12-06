@@ -94,12 +94,10 @@ describe("site-controls", () => {
     );
     expect(SITE_CONTROLS_CACHE_TTL_S).toBe(60);
 
-    // Second read hits Redis cache without querying DB
     const second = await getSiteControls(dbWithRow);
     expect(second).toEqual({ registrationPaused: true });
     expect(dbWithRow.query).toHaveBeenCalledTimes(1);
 
-    // Absent row defaults to { registrationPaused: false }
     store.clear();
     const dbEmpty: DbClient = {
       query: vi.fn().mockResolvedValue([]),
@@ -128,12 +126,10 @@ describe("site-controls", () => {
     expect(db.query).not.toHaveBeenCalled();
     expect(redis.set).not.toHaveBeenCalled();
 
-    // Cache hit still works in cacheOnly mode
     redis.get.mockResolvedValueOnce(JSON.stringify({ registrationPaused: true }));
     expect(await isRegistrationPaused(db, { cacheOnly: true })).toBe(true);
     expect(db.query).not.toHaveBeenCalled();
 
-    // Redis error returns false without touching DB
     const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
     redis.get.mockRejectedValueOnce(new Error("redis down"));
     expect(await getSiteControls(db, { cacheOnly: true })).toEqual({
@@ -163,7 +159,6 @@ describe("site-controls", () => {
     expect(await getSiteControls(brokenDb)).toEqual({ registrationPaused: false });
     expect(await isRegistrationPaused(brokenDb)).toBe(false);
 
-    // Redis throws on read, DB succeeds -> still returns DB value
     const healthyDb: DbClient = {
       query: vi.fn().mockResolvedValue([{ value: '{"registrationPaused":true}' }]),
     };
@@ -209,7 +204,6 @@ describe("site-controls", () => {
     expect(await getSiteControls(db)).toEqual({ registrationPaused: true });
     expect(db.query).toHaveBeenCalledTimes(1);
 
-    // Transactional audit mode embeds admin_audit_logs insert & trim in the same SQL statement
     queries.length = 0;
     const audited = await setRegistrationPaused(db, false, {
       audit: {
@@ -230,7 +224,6 @@ describe("site-controls", () => {
     expect(queries[0]!.sql).toMatch(/DELETE\s+FROM\s+admin_audit_logs/i);
     expect(queries[0]!.params).toHaveLength(10);
 
-    // If DB throws during transactional write, Redis is NOT updated
     redis.set.mockClear();
     const brokenDb: DbClient = {
       query: vi.fn().mockRejectedValue(new Error("audit insert failed")),
@@ -250,7 +243,6 @@ describe("site-controls", () => {
     ).rejects.toThrow("audit insert failed");
     expect(redis.set).not.toHaveBeenCalled();
 
-    // If Redis set fails, falls back to del without throwing
     const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
     redis.set.mockRejectedValueOnce(new Error("redis readonly"));
     const reopened = await setRegistrationPaused(db, false);

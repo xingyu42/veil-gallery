@@ -205,7 +205,6 @@ describe("admin-auth", () => {
 
     const guard = createAdminMethodGuard(["GET", "PATCH"]);
 
-    // Visitor OPTIONS -> stealth 404 with NO Allow header
     mocks.getSession.mockResolvedValueOnce({
       user: null,
       tokenHash: null,
@@ -221,7 +220,6 @@ describe("admin-auth", () => {
     expect(visitorOptions.headers.get("Cache-Control")).toBe("private, no-store");
     await expect(visitorOptions.json()).resolves.toEqual({ error: "Not Found" });
 
-    // Non-admin Member PUT -> stealth 404 with NO Allow header
     mocks.getSession.mockResolvedValueOnce({
       user: MEMBER_USER,
       tokenHash: "member-hash",
@@ -235,7 +233,6 @@ describe("admin-auth", () => {
     expect(memberPut.status).toBe(404);
     expect(memberPut.headers.get("Allow")).toBeNull();
 
-    // Non-admin HEAD -> stealth 404 with empty body and NO Allow header
     mocks.getSession.mockResolvedValueOnce({
       user: null,
       tokenHash: null,
@@ -251,7 +248,6 @@ describe("admin-auth", () => {
     expect(visitorHead.headers.get("Cache-Control")).toBe("private, no-store");
     expect(await visitorHead.text()).toBe("");
 
-    // Authenticated Admin OPTIONS -> 204 + Allow
     mocks.getSession.mockResolvedValueOnce({
       user: ADMIN_USER,
       tokenHash: "admin-hash",
@@ -270,7 +266,6 @@ describe("admin-auth", () => {
       `${SESSION_COOKIE_NAME}=renewed-admin-token`
     );
 
-    // Authenticated Admin PUT -> 405 + Allow
     mocks.getSession.mockResolvedValueOnce({
       user: ADMIN_USER,
       tokenHash: "admin-hash",
@@ -288,7 +283,6 @@ describe("admin-auth", () => {
       error: "Method Not Allowed",
     });
 
-    // Catch-all /api/admin/[...slug] returns identical stealth 404 for all 7 HTTP methods with zero IO for visitors
     mocks.getSession.mockClear();
     const methods = [
       "GET",
@@ -316,7 +310,6 @@ describe("admin-auth", () => {
     }
     expect(mocks.getSession).not.toHaveBeenCalled();
 
-    // Catch-all with a non-empty vg_session cookie runs requireAdminContext for timing/503 parity
     mocks.getSession.mockResolvedValueOnce({
       user: MEMBER_USER,
       tokenHash: "member-hash",
@@ -334,7 +327,6 @@ describe("admin-auth", () => {
       authoritative: true,
     });
 
-    // Catch-all with cookie returns 503 on DB outage (matching known /api/admin/* routes)
     mocks.getSession.mockRejectedValueOnce(new AccountDbUnavailableError());
     const cookieOutageRes = await adminCatchAllRoute.GET(
       new NextRequest("http://localhost:3000/api/admin/nonexistent/path", {

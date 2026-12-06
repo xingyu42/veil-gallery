@@ -1,31 +1,28 @@
 import { NextResponse } from "next/server";
-import { ACCOUNT_UNAVAILABLE_MESSAGE, type AuthUser } from "./account-types";
-import { requireJsonBody, verifySameOrigin } from "./auth-csrf";
 import {
-  AccountDbUnavailableError,
-  applySessionCookie,
-  getSession,
-} from "./auth-session";
+  ACCOUNT_UNAVAILABLE_MESSAGE,
+  type AuthUser,
+  parsePositiveIntId,
+} from "./account-types";
+import { requireJsonBody, verifySameOrigin } from "./auth-csrf";
+import { applyRefreshedSessionCookie, getSession } from "./auth-session";
 import { getDb, type DbClient } from "./db";
-import type { RateLimitResult } from "./rate-limit";
+import {
+  checkMeInteractRateLimit,
+  type RateLimitResult,
+} from "./rate-limit";
 import { rateLimitResponseHeaders } from "./upstream-error";
 
 export const PRIVATE_NO_STORE_HEADERS = {
   "Cache-Control": "private, no-store",
 } as const;
 
-/**
- * Check whether Resend outbound verification email credentials are configured.
- */
 export function isEmailEnabled(): boolean {
   return Boolean(
     process.env.RESEND_API_KEY?.trim() && process.env.EMAIL_FROM?.trim()
   );
 }
 
-/**
- * Create a JSON response with `Cache-Control: private, no-store`.
- */
 export function authJson(
   body: unknown,
   status = 200,
@@ -40,16 +37,10 @@ export function authJson(
   });
 }
 
-/**
- * Create a calm Chinese 503 response without exposing backend jargon.
- */
 export function authUnavailableResponse(): NextResponse {
   return authJson({ error: ACCOUNT_UNAVAILABLE_MESSAGE }, 503);
 }
 
-/**
- * Create a 429 response with `Retry-After` and `Cache-Control: private, no-store`.
- */
 export function authRateLimitResponse(
   rl: RateLimitResult,
   message: string
@@ -61,9 +52,6 @@ export function authRateLimitResponse(
   );
 }
 
-/**
- * Enforce same-origin CSRF check on mutating requests; returns a 403 `NextResponse` on failure.
- */
 export function guardSameOrigin(req: Request): NextResponse | null {
   if (!verifySameOrigin(req)) {
     return authJson({ error: "请求来源无效" }, 403);
@@ -71,9 +59,6 @@ export function guardSameOrigin(req: Request): NextResponse | null {
   return null;
 }
 
-/**
- * Enforce same-origin CSRF check + `Content-Type: application/json`; returns error `NextResponse` on failure.
- */
 export function guardJsonMutation(req: Request): NextResponse | null {
   const originError = guardSameOrigin(req);
   if (originError) return originError;
@@ -83,9 +68,6 @@ export function guardJsonMutation(req: Request): NextResponse | null {
   return null;
 }
 
-/**
- * Safely parse a JSON object request body, returning `null` if malformed or non-object.
- */
 export async function parseJsonObject(
   req: Request
 ): Promise<Record<string, unknown> | null> {
@@ -111,13 +93,17 @@ export interface MemberDbContext extends MemberSessionContext {
   db: DbClient;
 }
 
+export interface GalleryInteractionContext {
+  user: AuthUser;
+  db: DbClient;
+  galleryId: number;
+  withRefreshedCookie: <T extends NextResponse>(res: T) => T;
+}
+
 export type MemberContextResult<T> =
   | ({ ok: true } & T)
   | { ok: false; response: NextResponse };
 
-/**
- * Resolve the Neon `DbClient` or return a calm Chinese `503` response.
- */
 export function requireAccountDb():
   | { ok: true; db: DbClient }
   | { ok: false; response: NextResponse } {
@@ -150,10 +136,7 @@ export async function requireMemberContext(
     session = options?.authoritative
       ? await getSession(req, { authoritative: true })
       : await getSession(req);
-  } catch (error) {
-    if (error instanceof AccountDbUnavailableError) {
-      return { ok: false, response: authUnavailableResponse() };
-    }
+  } catch {
     return { ok: false, response: authUnavailableResponse() };
   }
 
@@ -161,12 +144,8 @@ export async function requireMemberContext(
     return { ok: false, response: authJson({ error: "请先登录" }, 401) };
   }
 
-  const withRefreshedCookie = <T extends NextResponse>(res: T): T => {
-    if (session.refreshedCookieValue) {
-      applySessionCookie(res, session.refreshedCookieValue);
-    }
-    return res;
-  };
+  const withRefreshedCookie = <T extends NextResponse>(res: T): T =>
+    applyRefreshedSessionCookie(res, session.refreshedCookieValue);
 
   if (options?.requireDb ?? true) {
     const dbResult = requireAccountDb();
@@ -189,5 +168,46 @@ export async function requireMemberContext(
     tokenHash: session.tokenHash,
     refreshedCookieValue: session.refreshedCookieValue,
     withRefreshedCookie,
+  };
+}
+
+/**
+ * Guard a mutating gallery interaction route (`PUT`/`DELETE` bookmarks or likes):
+ * enforces same-origin CSRF, authenticated Member session, per-user interaction
+ * rate limit, positive 32-bit `galleryId` validation, and DB availability.
+ */
+export async function requireGalleryInteractionContext(
+  req: Request,
+  rawId: string,
+  invalidIdError: string
+): Promise<MemberContextResult<GalleryInteractionContext>> {
+  const originError = guardSameOrigin(req);
+  if (originError) return { ok: false, response: originError };
+
+  const ctx = await requireMemberContext(req, { requireDb: false });
+  if (!ctx.ok) return { ok: false, response: ctx.response };
+
+  const rl = await checkMeInteractRateLimit(ctx.user.id);
+  if (!rl.allowed) {
+    return {
+      ok: false,
+      response: authRateLimitResponse(rl, "操作过于频繁，请稍后再试"),
+    };
+  }
+
+  const galleryId = parsePositiveIntId(rawId);
+  if (galleryId === null) {
+    return { ok: false, response: authJson({ error: invalidIdError }, 400) };
+  }
+
+  const dbResult = requireAccountDb();
+  if (!dbResult.ok) return { ok: false, response: dbResult.response };
+
+  return {
+    ok: true,
+    user: ctx.user,
+    db: dbResult.db,
+    galleryId,
+    withRefreshedCookie: ctx.withRefreshedCookie,
   };
 }

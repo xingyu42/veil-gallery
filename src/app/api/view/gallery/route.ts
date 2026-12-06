@@ -23,12 +23,6 @@ function asNonNegInt(v: unknown): number {
   return Math.floor(n);
 }
 
-/**
- * Fire-and-forget gallery detail view beacon.
- * Always 204 on valid shape (including rate-limit skip / Redis fail-open).
- * 400 only for malformed body / invalid id.
- * Rate-limits BEFORE hidden-status DB lookups to shield Neon from beacon spam.
- */
 export async function POST(req: NextRequest) {
   let body: unknown;
   try {

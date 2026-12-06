@@ -9,16 +9,11 @@ import {
   authUnavailableResponse,
   requireAccountDb,
 } from "@/lib/auth-http";
-import { applySessionCookie, getSession } from "@/lib/auth-session";
+import { applyRefreshedSessionCookie, getSession } from "@/lib/auth-session";
 import { sanitizeDbErrorMessage } from "@/lib/db-error";
-import { getHiddenGalleryIds } from "@/lib/gallery-hidden";
 
 export const runtime = "nodejs";
 
-/**
- * Batch-hydrate Bookmark and Like status for up to 50 gallery IDs.
- * Visitors (no session cookie / unauthenticated) incur zero Neon queries.
- */
 export async function GET(req: NextRequest) {
   let session;
   try {
@@ -47,11 +42,10 @@ export async function GET(req: NextRequest) {
       bookmarks: [],
       likes: [],
     };
-    const res = authJson(emptyPayload, 200);
-    if (session.refreshedCookieValue) {
-      applySessionCookie(res, session.refreshedCookieValue);
-    }
-    return res;
+    return applyRefreshedSessionCookie(
+      authJson(emptyPayload, 200),
+      session.refreshedCookieValue
+    );
   }
 
   const dbResult = requireAccountDb();
@@ -88,24 +82,15 @@ export async function GET(req: NextRequest) {
       ),
     ]);
 
-    const rawBookmarks = bookmarkRows.map((row) => Number(row.gallery_id));
-    const rawLikes = likeRows.map((row) => Number(row.gallery_id));
-    const candidateIds = [...rawBookmarks, ...rawLikes];
-    const hiddenIds =
-      candidateIds.length > 0
-        ? await getHiddenGalleryIds(candidateIds, db)
-        : new Set<number>();
-
     const payload: MeInteractionsResponse = {
       authenticated: true,
-      bookmarks: rawBookmarks.filter((id) => !hiddenIds.has(id)),
-      likes: rawLikes.filter((id) => !hiddenIds.has(id)),
+      bookmarks: bookmarkRows.map((row) => Number(row.gallery_id)),
+      likes: likeRows.map((row) => Number(row.gallery_id)),
     };
-    const res = authJson(payload, 200);
-    if (session.refreshedCookieValue) {
-      applySessionCookie(res, session.refreshedCookieValue);
-    }
-    return res;
+    return applyRefreshedSessionCookie(
+      authJson(payload, 200),
+      session.refreshedCookieValue
+    );
   } catch (error) {
     console.error("[me/interactions] Query failed:", sanitizeDbErrorMessage(error));
     return authUnavailableResponse();

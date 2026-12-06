@@ -17,6 +17,8 @@ import {
 import {
   clearSessionCookie,
   evictSessionCaches,
+  extractSessionHashes,
+  parseStrictPositiveInt,
   readSessionTokenFromRequest,
 } from "@/lib/auth-session";
 import {
@@ -30,29 +32,6 @@ import { checkAuthLoginIpRateLimit } from "@/lib/rate-limit";
 
 export const runtime = "nodejs";
 
-function extractTokenHashes(raw: unknown): string[] {
-  let list: unknown[] = [];
-  if (Array.isArray(raw)) {
-    list = raw;
-  } else if (typeof raw === "string") {
-    try {
-      const parsed = JSON.parse(raw);
-      if (Array.isArray(parsed)) {
-        list = parsed;
-      }
-    } catch {
-      list = [];
-    }
-  }
-  return list.filter(
-    (item): item is string => typeof item === "string" && item.length > 0
-  );
-}
-
-/**
- * Confirm a password reset with `{ email, code, newPassword }`, update `password_hash`,
- * revoke ALL sessions in Neon & Redis, and clear `vg_session` if present.
- */
 export async function POST(req: NextRequest) {
   const guardError = guardJsonMutation(req);
   if (guardError) return guardError;
@@ -172,12 +151,9 @@ export async function POST(req: NextRequest) {
       return authJson({ error: INVALID_CODE_MESSAGE }, 400);
     }
 
-    const parsedVersion = Number(cteRow.session_version);
     const minSessionVersion =
-      Number.isSafeInteger(parsedVersion) && parsedVersion >= 1
-        ? parsedVersion
-        : undefined;
-    const tokenHashes = extractTokenHashes(cteRow.token_hashes);
+      parseStrictPositiveInt(cteRow.session_version) ?? undefined;
+    const tokenHashes = extractSessionHashes(cteRow.token_hashes);
 
     await evictSessionCaches(tokenHashes, {
       userId,

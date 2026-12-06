@@ -8,7 +8,7 @@ const mocks = vi.hoisted(() => ({
   getSession: vi.fn(),
   getDb: vi.fn(),
   getGallery: vi.fn(),
-  upsertGalleryEnrichmentFromDetail: vi.fn(),
+  syncGalleryDetailEnrichment: vi.fn(),
   hideGallery: vi.fn(),
   unhideGallery: vi.fn(),
   safeRevalidateCatalogCaches: vi.fn(),
@@ -34,7 +34,7 @@ vi.mock("@/lib/search-enrichment", async (importOriginal) => {
   const original = await importOriginal<typeof import("@/lib/search-enrichment")>();
   return {
     ...original,
-    upsertGalleryEnrichmentFromDetail: mocks.upsertGalleryEnrichmentFromDetail,
+    syncGalleryDetailEnrichment: mocks.syncGalleryDetailEnrichment,
   };
 });
 
@@ -112,7 +112,7 @@ beforeEach(() => {
   mocks.hideGallery.mockResolvedValue(undefined);
   mocks.unhideGallery.mockResolvedValue(undefined);
   mocks.recordAdminAuditLog.mockResolvedValue(undefined);
-  mocks.upsertGalleryEnrichmentFromDetail.mockResolvedValue(true);
+  mocks.syncGalleryDetailEnrichment.mockResolvedValue("upserted");
 });
 
 describe("/api/admin/galleries/*", () => {
@@ -222,7 +222,6 @@ describe("/api/admin/galleries/*", () => {
       next_offset: 1,
     });
 
-    // Hidden & unenriched filters + escaped wildcard
     queries.length = 0;
     await listGalleries(makeListReq("?q=100%25_test&filter=hidden"));
     expect(queries[0]!.sql).toMatch(/g\.hidden_at\s+IS\s+NOT\s+NULL/i);
@@ -233,7 +232,6 @@ describe("/api/admin/galleries/*", () => {
     expect(queries[0]!.sql).toMatch(/g\.enriched_at\s+IS\s+NULL/i);
     expect(queries[0]!.sql).toMatch(/hidden_at\s+IS\s+NULL/i);
 
-    // Invalid or oversized paging params return 400 before querying Neon
     queries.length = 0;
     const badOffset = await listGalleries(makeListReq("?offset=100001"));
     expect(badOffset.status).toBe(400);
@@ -298,7 +296,7 @@ describe("/api/admin/galleries/*", () => {
       bypassCache: true,
       timeoutMs: 15_000,
     });
-    expect(mocks.upsertGalleryEnrichmentFromDetail).toHaveBeenCalledWith(
+    expect(mocks.syncGalleryDetailEnrichment).toHaveBeenCalledWith(
       expect.objectContaining({ id: 447 }),
       db,
       { throwOnDbError: true }
@@ -318,7 +316,6 @@ describe("/api/admin/galleries/*", () => {
     expect(okBody.ok).toBe(true);
     expect(okBody.gallery.hiddenAt).toBe("2026-12-01T00:00:00.000Z");
 
-    // 404 & upstream failures return clear 404/502 without leaking internal paths
     mocks.getGallery.mockRejectedValueOnce(new Error("API 404: /v1/gallery/9999"));
     const notFoundRes = await refreshGallery(
       makeMutateReq("POST", "/api/admin/galleries/9999/refresh"),
@@ -399,7 +396,7 @@ describe("/api/admin/galleries/*", () => {
     expect(mocks.recordAdminAuditLog).not.toHaveBeenCalled();
   });
 
-  it("recovers full metadata via upsertGalleryEnrichmentFromDetail for a gallery hidden as a placeholder before sync", async () => {
+  it("recovers full metadata via syncGalleryDetailEnrichment for a gallery hidden as a placeholder before sync", async () => {
     const actualHidden = await vi.importActual<typeof import("@/lib/gallery-hidden")>(
       "@/lib/gallery-hidden"
     );
@@ -518,8 +515,8 @@ describe("/api/admin/galleries/*", () => {
     };
     mocks.getDb.mockReturnValue(db);
     mocks.getGallery.mockResolvedValueOnce(detail);
-    mocks.upsertGalleryEnrichmentFromDetail.mockImplementationOnce((d, client, opts) =>
-      actualEnrichment.upsertGalleryEnrichmentFromDetail(d, client, opts)
+    mocks.syncGalleryDetailEnrichment.mockImplementationOnce((d, client, opts) =>
+      actualEnrichment.syncGalleryDetailEnrichment(d, client, opts)
     );
 
     const res = await refreshGallery(

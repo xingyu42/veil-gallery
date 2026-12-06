@@ -196,7 +196,6 @@ describe("POST /api/view/gallery", () => {
   it("returns 204 without querying isGalleryHidden when Redis rate limit errors (remaining < 0)", async () => {
     const infoSpy = vi.spyOn(console, "info").mockImplementation(() => {});
 
-    // 1. IP rate limit Redis error (allowed: true, remaining: -1)
     mocks.checkGalleryViewIpRateLimit.mockResolvedValueOnce({
       allowed: true,
       limit: 30,
@@ -210,7 +209,6 @@ describe("POST /api/view/gallery", () => {
     expect(mocks.isGalleryHidden).not.toHaveBeenCalled();
     expect(mocks.recordGalleryView).not.toHaveBeenCalled();
 
-    // 2. Per-gallery rate limit Redis error (allowed: true, remaining: -1)
     mocks.checkGalleryViewRateLimit.mockResolvedValueOnce({
       allowed: true,
       limit: 1,

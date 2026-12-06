@@ -4,7 +4,6 @@ import { createAdminMethodGuard, requireAdminContext } from "@/lib/admin-auth";
 import { requireJsonBody } from "@/lib/auth-csrf";
 import {
   authUnavailableResponse,
-  guardSameOrigin,
   parseJsonObject,
 } from "@/lib/auth-http";
 import { sanitizeDbErrorMessage } from "@/lib/db-error";
@@ -16,15 +15,9 @@ interface RouteContext {
   params: Promise<{ id: string }>;
 }
 
-/**
- * Conceal a gallery site-wide (`Hidden Gallery`) with optional reason and audit trail.
- */
 export async function POST(req: NextRequest, context: RouteContext) {
-  const ctx = await requireAdminContext(req);
+  const ctx = await requireAdminContext(req, { mutation: "same-origin" });
   if (!ctx.ok) return ctx.response;
-
-  const originError = guardSameOrigin(req);
-  if (originError) return ctx.withRefreshedCookie(originError);
 
   const { id: rawId } = await context.params;
   const id = parsePositiveIntId(rawId);
@@ -68,15 +61,9 @@ export async function POST(req: NextRequest, context: RouteContext) {
   }
 }
 
-/**
- * Restore visibility of a previously hidden gallery and record an audit trail entry.
- */
 export async function DELETE(req: NextRequest, context: RouteContext) {
-  const ctx = await requireAdminContext(req);
+  const ctx = await requireAdminContext(req, { mutation: "same-origin" });
   if (!ctx.ok) return ctx.response;
-
-  const originError = guardSameOrigin(req);
-  if (originError) return ctx.withRefreshedCookie(originError);
 
   const { id: rawId } = await context.params;
   const id = parsePositiveIntId(rawId);
