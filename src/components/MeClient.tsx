@@ -47,12 +47,12 @@ const TAB_LABELS: Record<MeTab, string> = {
 };
 
 function GridLoadingSkeleton({ label }: { label: string }) {
-  const heights = [300, 240, 340, 270, 310, 260, 320, 280, 290, 250];
+  const heights = [220, 180, 250, 200, 230, 190, 240, 210, 220, 195, 235, 185];
   return (
     <div
       role="status"
       aria-label={label}
-      className="grid grid-cols-2 gap-2.5 sm:grid-cols-3 sm:gap-3.5 lg:grid-cols-4 lg:gap-4 xl:grid-cols-5"
+      className="grid grid-cols-2 gap-2 sm:grid-cols-3 sm:gap-3 md:grid-cols-4 lg:grid-cols-5 lg:gap-3.5 min-[1360px]:grid-cols-6"
     >
       {heights.map((h, idx) => (
         <div
@@ -317,7 +317,7 @@ export function useMeCollection<K extends MeCollectionKind>({
   };
 }
 
-function CollectionSection({
+export function CollectionSection({
   collection,
   emptyIcon,
   emptyTitle,
@@ -342,7 +342,7 @@ function CollectionSection({
     return (
       <div
         role="alert"
-        className="rounded-xl border border-border bg-surface px-4 py-16 text-center"
+        className="rounded-xl border border-border bg-surface px-4 py-14 text-center"
       >
         <p className="text-sm text-muted">{collection.error}</p>
         <button
@@ -358,7 +358,7 @@ function CollectionSection({
 
   if (collection.items.length === 0) {
     return (
-      <div className="flex flex-col items-center justify-center rounded-xl border border-border bg-surface px-4 py-20 text-center">
+      <div className="flex flex-col items-center justify-center rounded-xl border border-border bg-surface px-4 py-14 text-center">
         {emptyIcon}
         <p className="text-sm text-foreground">{emptyTitle}</p>
         <p className="mt-1 text-xs text-subtle">{emptyDescription}</p>
@@ -382,22 +382,28 @@ function CollectionSection({
           {actionError}
         </div>
       )}
-      <MasonryGrid items={collection.items} itemAction={itemAction} />
-      <div
-        ref={collection.sentinelRef}
-        className="flex min-h-24 items-center justify-center py-6"
-      >
-        {collection.loadingMore && (
-          <div
-            role="status"
-            aria-live="polite"
-            className="flex items-center gap-2.5 text-xs text-subtle"
-          >
-            <div className="h-5 w-5 animate-spin rounded-full border-2 border-foreground/20 border-t-foreground" />
-            <span>加载中…</span>
-          </div>
-        )}
-      </div>
+      <MasonryGrid
+        items={collection.items}
+        itemAction={itemAction}
+        density="compact"
+      />
+      {(collection.hasMore || collection.loadingMore) && (
+        <div
+          ref={collection.sentinelRef}
+          className="flex min-h-16 items-center justify-center py-4"
+        >
+          {collection.loadingMore && (
+            <div
+              role="status"
+              aria-live="polite"
+              className="flex items-center gap-2.5 text-xs text-subtle"
+            >
+              <div className="h-5 w-5 animate-spin rounded-full border-2 border-foreground/20 border-t-foreground" />
+              <span>加载中…</span>
+            </div>
+          )}
+        </div>
+      )}
       {collection.loadMoreError && (
         <div
           role="alert"
@@ -414,7 +420,7 @@ function CollectionSection({
         </div>
       )}
       {!collection.loadingMore && !collection.hasMore && (
-        <p className="py-6 text-center text-xs tabular-nums text-subtle">
+        <p className="py-5 text-center text-xs tabular-nums text-subtle">
           {endLabel(collection.items.length)}
         </p>
       )}
@@ -797,7 +803,7 @@ export default function MeClient({
     return (
       <div>
         <h1 className="sr-only">个人中心</h1>
-        <div className="flex flex-col items-center justify-center rounded-xl border border-border bg-surface px-4 py-20 text-center">
+        <div className="flex flex-col items-center justify-center rounded-xl border border-border bg-surface px-4 py-14 text-center">
           <User
             className="mb-3 h-5 w-5 text-subtle"
             strokeWidth={1.75}
@@ -909,7 +915,7 @@ export default function MeClient({
       <Tabs.Content value="history" className="outline-none">
         {activeTab === "history" && (
           <div className="space-y-4">
-            <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border bg-surface px-4 py-3">
+            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border pb-3">
               <div className="flex flex-wrap items-center gap-3">
                 <div className="flex items-center gap-2.5">
                   <Switch.Root
@@ -919,7 +925,7 @@ export default function MeClient({
                     onCheckedChange={(checked) => {
                       void handleToggleHistoryPaused(checked);
                     }}
-                    className="relative inline-flex h-5 w-9 shrink-0 cursor-pointer items-center rounded-full border border-border bg-background transition-colors duration-150 ease-[var(--ease-out)] data-[state=checked]:border-transparent data-[state=checked]:bg-accent disabled:opacity-60"
+                    className="relative inline-flex h-5 w-9 shrink-0 cursor-pointer items-center rounded-full border border-border bg-surface transition-colors duration-150 ease-[var(--ease-out)] data-[state=checked]:border-transparent data-[state=checked]:bg-accent disabled:opacity-60"
                   >
                     <Switch.Thumb className="pointer-events-none block h-4 w-4 translate-x-0.5 rounded-full bg-foreground transition-transform duration-150 ease-[var(--ease-out)] data-[state=checked]:translate-x-[18px] data-[state=checked]:bg-accent-foreground" />
                   </Switch.Root>
@@ -949,7 +955,7 @@ export default function MeClient({
                   setClearHistoryError(null);
                   setClearHistoryOpen(true);
                 }}
-                className="inline-flex items-center gap-1.5 rounded-full bg-background px-3 py-1.5 text-xs font-medium text-muted transition-colors duration-150 ease-[var(--ease-out)] hover:bg-surface-hover hover:text-foreground active:scale-95 disabled:opacity-50"
+                className="inline-flex items-center gap-1.5 rounded-full bg-surface px-3 py-1.5 text-xs font-medium text-muted transition-colors duration-150 ease-[var(--ease-out)] hover:bg-surface-hover hover:text-foreground active:scale-95 disabled:opacity-50"
               >
                 <Trash2
                   className="h-3.5 w-3.5"

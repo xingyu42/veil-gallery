@@ -802,6 +802,7 @@ describe("MasonryGrid fullscreen -> half-screen resize & implicit track safety",
     expect(ssrHtml).toContain("lg:grid-cols-4");
     expect(ssrHtml).toContain("min-[1360px]:grid-cols-5");
     expect(ssrHtml).toContain("auto-cols-[minmax(0,1fr)]");
+    expect(ssrHtml).toContain("pb-3.5 sm:pb-5");
     expect(ssrHtml).not.toContain("grid-column:");
 
     const src = readFileSync(
@@ -815,6 +816,181 @@ describe("MasonryGrid fullscreen -> half-screen resize & implicit track safety",
     );
     expect(src).not.toMatch(
       /Neon|Postgres|Redis|源站|数据库|索引|已上传图片|Cookie/
+    );
+  });
+
+  it("supports density='compact' across 390/640/768/1024/1360 breakpoints, SSR classes, and 1500px -> 780px poisoned shrink recovery", () => {
+    const makeMatchMedia = (viewportWidth: number) => (query: string) => {
+      const minPx = parseMinWidthPx(query);
+      return { matches: minPx !== null ? viewportWidth >= minPx : false };
+    };
+
+    // Exact compact breakpoints via matchMedia (2 / 3 / 4 / 5 / 6 columns)
+    expect(
+      resolveGridColumns({
+        density: "compact",
+        matchMedia: makeMatchMedia(390),
+        clientWidth: 366,
+      })
+    ).toBe(2);
+    expect(
+      resolveGridColumns({
+        density: "compact",
+        matchMedia: makeMatchMedia(639),
+        clientWidth: 639,
+      })
+    ).toBe(2);
+    expect(
+      resolveGridColumns({
+        density: "compact",
+        matchMedia: makeMatchMedia(640),
+        clientWidth: 608,
+      })
+    ).toBe(3);
+    expect(
+      resolveGridColumns({
+        density: "compact",
+        matchMedia: makeMatchMedia(767),
+        clientWidth: 740,
+      })
+    ).toBe(3);
+    expect(
+      resolveGridColumns({
+        density: "compact",
+        matchMedia: makeMatchMedia(768),
+        clientWidth: 720,
+      })
+    ).toBe(4);
+    expect(
+      resolveGridColumns({
+        density: "compact",
+        matchMedia: makeMatchMedia(1023),
+        clientWidth: 990,
+      })
+    ).toBe(4);
+    expect(
+      resolveGridColumns({
+        density: "compact",
+        matchMedia: makeMatchMedia(1024),
+        clientWidth: 976,
+      })
+    ).toBe(5);
+    expect(
+      resolveGridColumns({
+        density: "compact",
+        matchMedia: makeMatchMedia(1359),
+        clientWidth: 1320,
+      })
+    ).toBe(5);
+    expect(
+      resolveGridColumns({
+        density: "compact",
+        matchMedia: makeMatchMedia(1360),
+        clientWidth: 1312,
+      })
+    ).toBe(6);
+
+    // Numeric width fallback when matchMedia is unavailable
+    expect(
+      resolveGridColumns({
+        density: "compact",
+        matchMedia: null,
+        innerWidth: 1360,
+        clientWidth: 1200,
+      })
+    ).toBe(6);
+    expect(
+      resolveGridColumns({
+        density: "compact",
+        matchMedia: null,
+        innerWidth: 768,
+        clientWidth: 720,
+      })
+    ).toBe(4);
+    expect(
+      resolveGridColumns({
+        density: "compact",
+        matchMedia: null,
+        innerWidth: 390,
+        clientWidth: 366,
+      })
+    ).toBe(2);
+
+    // Poisoned readGridMetrics at 780px must still resolve to 4 compact columns
+    const poisonedCompactMetrics = readGridMetrics(
+      { clientWidth: 748 },
+      {
+        density: "compact",
+        matchMedia: makeMatchMedia(780),
+        innerWidth: 780,
+        getComputedStyle: () => ({
+          gridTemplateColumns: "0px 0px 0px 0px 0px 900px",
+          columnGap: "12px",
+        }),
+      }
+    );
+    expect(poisonedCompactMetrics.cols).toBe(4);
+    expect(poisonedCompactMetrics.colWidth).toBeCloseTo(
+      (748 - 12 * 3) / 4,
+      4
+    );
+
+    // SSR output for compact density
+    const items = makeGalleryItems(8);
+    const compactSsrHtml = renderToStaticMarkup(
+      createElement(MasonryGrid, { items, density: "compact" })
+    );
+    expect(compactSsrHtml).toContain("auto-cols-[minmax(0,1fr)]");
+    expect(compactSsrHtml).toContain("grid-cols-2");
+    expect(compactSsrHtml).toContain("gap-x-2");
+    expect(compactSsrHtml).toContain("sm:grid-cols-3");
+    expect(compactSsrHtml).toContain("sm:gap-x-3");
+    expect(compactSsrHtml).toContain("md:grid-cols-4");
+    expect(compactSsrHtml).toContain("lg:grid-cols-5");
+    expect(compactSsrHtml).toContain("lg:gap-x-3.5");
+    expect(compactSsrHtml).toContain("min-[1360px]:grid-cols-6");
+    expect(compactSsrHtml).toContain("pb-3 sm:pb-4");
+    expect(compactSsrHtml).not.toContain("grid-column:");
+
+    // Live shrink from 1500px (6 cols) -> 780px (4 cols) with poisoned 6-track computed style
+    const env = createFakeBrowserEnv({
+      innerWidth: 1500,
+      clientWidth: 1440,
+      gridTemplateColumns:
+        "228.3px 228.3px 228.3px 228.3px 228.3px 228.3px",
+      columnGap: "14px",
+    });
+
+    const fullscreenTree = renderMasonryInHarness(
+      { items, density: "compact" },
+      env
+    );
+    const fullscreenStyles = extractCardStyles(fullscreenTree);
+    expect(new Set(fullscreenStyles.map((s) => s.gridColumn))).toEqual(
+      new Set([1, 2, 3, 4, 5, 6])
+    );
+
+    env.setViewport({
+      innerWidth: 780,
+      clientWidth: 748,
+      gridTemplateColumns: "0px 0px 0px 0px 0px 900px",
+      columnGap: "12px",
+    });
+    env.fireWindowResize();
+    const shrunkTree = renderMasonryInHarness(
+      { items, density: "compact" },
+      env
+    );
+
+    const shrunkStyles = extractCardStyles(shrunkTree);
+    expect(shrunkStyles).toHaveLength(8);
+    for (const style of shrunkStyles) {
+      expect(style.gridColumn).toBeDefined();
+      expect(style.gridColumn!).toBeGreaterThanOrEqual(1);
+      expect(style.gridColumn!).toBeLessThanOrEqual(4);
+    }
+    expect(new Set(shrunkStyles.map((s) => s.gridColumn))).toEqual(
+      new Set([1, 2, 3, 4])
     );
   });
 });

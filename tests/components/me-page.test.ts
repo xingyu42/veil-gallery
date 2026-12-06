@@ -154,6 +154,7 @@ import GalleryCard from "@/components/GalleryCard";
 import MasonryGrid from "@/components/MasonryGrid";
 import MeClient, {
   ClearHistoryDialog,
+  CollectionSection,
   useMeCollection,
 } from "@/components/MeClient";
 import {
@@ -407,6 +408,11 @@ describe("MePage (/me) & MeClient", () => {
     expect(activeHistoryHtml).toContain('aria-checked="false"');
     expect(activeHistoryHtml).toContain("暂停记录观看历史");
     expect(activeHistoryHtml).toContain("清空历史");
+    expect(activeHistoryHtml).toContain("border-b border-border pb-3");
+    expect(activeHistoryHtml).toContain("bg-surface px-3 py-1.5");
+    expect(activeHistoryHtml).not.toContain(
+      "rounded-xl border border-border bg-surface px-4 py-3"
+    );
     expect(activeHistoryHtml).not.toContain("已暂停记录新打开的图集");
     expect(activeHistoryHtml).not.toContain("继续上次");
 
@@ -688,5 +694,113 @@ describe("MePage (/me) & MeClient", () => {
     expect(current.items.map((i) => i.id)).toEqual([448]);
     expect(current.total).toBe(1);
     expect(current.hasMore).toBe(false);
+  });
+
+  it("renders compact masonry, omits dead bottom sentinel when hasMore is false, uses compact skeleton, and tightens empty/error padding", () => {
+    const baseCollection: ReturnType<typeof useMeCollection> = {
+      items: [SAMPLE_GALLERY],
+      itemsRef: { current: [SAMPLE_GALLERY] },
+      total: 1,
+      hasMore: false,
+      hasLoaded: true,
+      loading: false,
+      loadingMore: false,
+      error: null,
+      loadMoreError: null,
+      sentinelRef: { current: null },
+      reload: async () => {},
+      loadMore: async () => {},
+      removeItem: () => false,
+      clearAll: () => {},
+    };
+
+    const endHtml = renderToStaticMarkup(
+      createElement(CollectionSection, {
+        collection: baseCollection,
+        emptyIcon: null,
+        emptyTitle: "空标题",
+        emptyDescription: "空描述",
+        endLabel: (count: number) => `已加载全部 ${count} 套收藏图集`,
+      })
+    );
+    // Compact density MasonryGrid classes
+    expect(endHtml).toContain("min-[1360px]:grid-cols-6");
+    expect(endHtml).toContain("lg:grid-cols-5");
+    expect(endHtml).toContain("md:grid-cols-4");
+    expect(endHtml).toContain("pb-3 sm:pb-4");
+    // No dead bottom sentinel spacer when hasMore === false && loadingMore === false
+    expect(endHtml).not.toContain("min-h-24");
+    expect(endHtml).not.toContain("min-h-16");
+    expect(endHtml).toContain("py-5 text-center text-xs tabular-nums text-subtle");
+    expect(endHtml).toContain("已加载全部 1 套收藏图集");
+
+    const hasMoreHtml = renderToStaticMarkup(
+      createElement(CollectionSection, {
+        collection: { ...baseCollection, hasMore: true },
+        emptyIcon: null,
+        emptyTitle: "空标题",
+        emptyDescription: "空描述",
+        endLabel: (count: number) => `已加载全部 ${count} 套收藏图集`,
+      })
+    );
+    expect(hasMoreHtml).toContain("flex min-h-16 items-center justify-center py-4");
+    expect(hasMoreHtml).not.toContain("min-h-24");
+    expect(hasMoreHtml).not.toContain("已加载全部 1 套收藏图集");
+
+    const loadingMoreHtml = renderToStaticMarkup(
+      createElement(CollectionSection, {
+        collection: { ...baseCollection, hasMore: false, loadingMore: true },
+        emptyIcon: null,
+        emptyTitle: "空标题",
+        emptyDescription: "空描述",
+        endLabel: (count: number) => `已加载全部 ${count} 套收藏图集`,
+      })
+    );
+    expect(loadingMoreHtml).toContain("flex min-h-16 items-center justify-center py-4");
+    expect(loadingMoreHtml).toContain("加载中…");
+    expect(loadingMoreHtml).not.toContain("已加载全部 1 套收藏图集");
+
+    const emptyHtml = renderToStaticMarkup(
+      createElement(CollectionSection, {
+        collection: { ...baseCollection, items: [], total: 0 },
+        emptyIcon: null,
+        emptyTitle: "还没有收藏图集",
+        emptyDescription: "去浏览",
+        endLabel: (count: number) => `已加载全部 ${count} 套收藏图集`,
+      })
+    );
+    expect(emptyHtml).toContain("py-14");
+    expect(emptyHtml).not.toContain("py-20");
+
+    const errorHtml = renderToStaticMarkup(
+      createElement(CollectionSection, {
+        collection: {
+          ...baseCollection,
+          items: [],
+          total: 0,
+          error: "加载失败",
+        },
+        emptyIcon: null,
+        emptyTitle: "还没有收藏图集",
+        emptyDescription: "去浏览",
+        endLabel: (count: number) => `已加载全部 ${count} 套收藏图集`,
+      })
+    );
+    expect(errorHtml).toContain("py-14");
+    expect(errorHtml).not.toContain("py-16");
+
+    const skeletonHtml = renderToStaticMarkup(
+      createElement(CollectionSection, {
+        collection: { ...baseCollection, items: [], loading: true },
+        emptyIcon: null,
+        emptyTitle: "空标题",
+        emptyDescription: "空描述",
+        endLabel: (count: number) => `已加载全部 ${count} 套收藏图集`,
+      })
+    );
+    expect(skeletonHtml).toContain(
+      "grid grid-cols-2 gap-2 sm:grid-cols-3 sm:gap-3 md:grid-cols-4 lg:grid-cols-5 lg:gap-3.5 min-[1360px]:grid-cols-6"
+    );
+    expect(skeletonHtml.match(/animate-pulse rounded-xl bg-placeholder/g)).toHaveLength(12);
   });
 });

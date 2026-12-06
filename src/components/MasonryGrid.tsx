@@ -13,16 +13,20 @@ import GalleryCard, { type GalleryCardAction } from "./GalleryCard";
 import { useInteractions } from "./InteractionsProvider";
 import type { GalleryListItem } from "@/lib/types";
 
+export type MasonryGridDensity = "default" | "compact";
+
 interface Props {
   items: GalleryListItem[];
   priorityCount?: number;
   itemAction?: GalleryCardAction;
+  density?: MasonryGridDensity;
 }
 
 export interface GridViewportEnv {
   matchMedia?: ((query: string) => { matches: boolean }) | null;
   innerWidth?: number | null;
   clientWidth?: number | null;
+  density?: MasonryGridDensity;
 }
 
 export interface GridMetrics {
@@ -41,27 +45,56 @@ const MAX_COVER_RATIO = 1.85;
 const FALLBACK_COVER_RATIO = 0.75;
 const ROW_UNIT_PX = 8;
 
-const BREAKPOINT_QUERIES: ReadonlyArray<{ query: string; cols: number }> = [
-  { query: "(min-width: 1360px)", cols: 5 },
-  { query: "(min-width: 1024px)", cols: 4 },
-  { query: "(min-width: 640px)", cols: 3 },
-];
+const BREAKPOINT_QUERIES_BY_DENSITY: Record<
+  MasonryGridDensity,
+  ReadonlyArray<{ query: string; minWidth: number; cols: number }>
+> = {
+  default: [
+    { query: "(min-width: 1360px)", minWidth: 1360, cols: 5 },
+    { query: "(min-width: 1024px)", minWidth: 1024, cols: 4 },
+    { query: "(min-width: 640px)", minWidth: 640, cols: 3 },
+  ],
+  compact: [
+    { query: "(min-width: 1360px)", minWidth: 1360, cols: 6 },
+    { query: "(min-width: 1024px)", minWidth: 1024, cols: 5 },
+    { query: "(min-width: 768px)", minWidth: 768, cols: 4 },
+    { query: "(min-width: 640px)", minWidth: 640, cols: 3 },
+  ],
+};
 
-function getColumnCountFromWidth(width: number): number {
-  if (width >= 1360) return 5;
-  if (width >= 1024) return 4;
-  if (width >= 640) return 3;
+const GRID_CLASS_BY_DENSITY: Record<MasonryGridDensity, string> = {
+  default:
+    "grid auto-cols-[minmax(0,1fr)] grid-cols-2 items-start gap-x-2.5 sm:grid-cols-3 sm:gap-x-3.5 lg:grid-cols-4 lg:gap-x-4 min-[1360px]:grid-cols-5",
+  compact:
+    "grid auto-cols-[minmax(0,1fr)] grid-cols-2 items-start gap-x-2 sm:grid-cols-3 sm:gap-x-3 md:grid-cols-4 lg:grid-cols-5 lg:gap-x-3.5 min-[1360px]:grid-cols-6",
+};
+
+const ITEM_PADDING_CLASS_BY_DENSITY: Record<MasonryGridDensity, string> = {
+  default: "min-w-0 pb-3.5 sm:pb-5",
+  compact: "min-w-0 pb-3 sm:pb-4",
+};
+
+function getColumnCountFromWidth(
+  width: number,
+  density: MasonryGridDensity = "default"
+): number {
+  const breakpointQueries = BREAKPOINT_QUERIES_BY_DENSITY[density];
+  for (const bp of breakpointQueries) {
+    if (width >= bp.minWidth) return bp.cols;
+  }
   return 2;
 }
 
 /**
  * Resolves explicit column count matching Tailwind's `@media (min-width: ...)`
- * rules (`min-[1360px]:grid-cols-5`, `lg:grid-cols-4`, `sm:grid-cols-3`,
- * default `grid-cols-2`). Never derives column count from computed CSS grid
- * track lists, which include implicit tracks created by stale `gridColumn`
- * placements while shrinking the viewport.
+ * rules for the selected density (`default`: 2/3/4/5 cols; `compact`: 2/3/4/5/6
+ * cols). Never derives column count from computed CSS grid track lists, which
+ * include implicit tracks created by stale `gridColumn` placements while
+ * shrinking the viewport.
  */
 export function resolveGridColumns(env?: GridViewportEnv): number {
+  const density: MasonryGridDensity = env?.density ?? "default";
+  const breakpointQueries = BREAKPOINT_QUERIES_BY_DENSITY[density];
   const hasExplicitMatchMedia = env !== undefined && "matchMedia" in env;
   const matchMediaFn = hasExplicitMatchMedia
     ? env.matchMedia
@@ -72,7 +105,7 @@ export function resolveGridColumns(env?: GridViewportEnv): number {
   if (typeof matchMediaFn === "function") {
     try {
       let validMediaResult = true;
-      for (const bp of BREAKPOINT_QUERIES) {
+      for (const bp of breakpointQueries) {
         const result = matchMediaFn(bp.query);
         if (!result || typeof result.matches !== "boolean") {
           validMediaResult = false;
@@ -109,7 +142,7 @@ export function resolveGridColumns(env?: GridViewportEnv): number {
         ? rawClientWidth
         : 0;
 
-  return getColumnCountFromWidth(width);
+  return getColumnCountFromWidth(width, density);
 }
 
 export function readGridMetrics(
@@ -123,6 +156,7 @@ export function readGridMetrics(
     ...(options && "innerWidth" in options
       ? { innerWidth: options.innerWidth }
       : {}),
+    ...(options && "density" in options ? { density: options.density } : {}),
     clientWidth: el.clientWidth,
   });
 
@@ -174,14 +208,16 @@ function getNormalizedRatio(
 }
 
 /**
- * Shortest-column responsive masonry grid (2 / 3 / 4 / 5 columns) using a
- * single flat CSS Grid parent so SSR renders exact breakpoint column counts and
- * decode-time ratio refinements never move cards across DOM parents or remount.
+ * Shortest-column responsive masonry grid (`default`: 2 / 3 / 4 / 5 columns;
+ * `compact`: 2 / 3 / 4 / 5 / 6 columns) using a single flat CSS Grid parent so
+ * SSR renders exact breakpoint column counts and decode-time ratio refinements
+ * never move cards across DOM parents or remount.
  */
 export default function MasonryGrid({
   items,
   priorityCount = 8,
   itemAction,
+  density = "default",
 }: Props) {
   const { authenticated } = useAuth();
   const { hydrateIds } = useInteractions();
@@ -213,8 +249,10 @@ export default function MasonryGrid({
     const el = containerRef.current;
     if (!el) return;
 
+    const breakpointQueries = BREAKPOINT_QUERIES_BY_DENSITY[density];
+
     const update = () => {
-      const next = readGridMetrics(el);
+      const next = readGridMetrics(el, { density });
       const prev = metricsRef.current;
       if (
         prev &&
@@ -249,7 +287,7 @@ export default function MasonryGrid({
 
     const mqls: MediaQueryList[] = [];
     if (typeof window.matchMedia === "function") {
-      for (const bp of BREAKPOINT_QUERIES) {
+      for (const bp of breakpointQueries) {
         const mql = window.matchMedia(bp.query);
         if (mql && typeof mql.addEventListener === "function") {
           mql.addEventListener("change", update);
@@ -270,7 +308,7 @@ export default function MasonryGrid({
       }
       observer?.disconnect();
     };
-  }, [clearPendingHeights]);
+  }, [clearPendingHeights, density]);
 
   useEffect(() => {
     if (!authenticated || items.length === 0) return;
@@ -442,7 +480,7 @@ export default function MasonryGrid({
             }
           : undefined
       }
-      className="grid auto-cols-[minmax(0,1fr)] grid-cols-2 items-start gap-x-2.5 sm:grid-cols-3 sm:gap-x-3.5 lg:grid-cols-4 lg:gap-x-4 min-[1360px]:grid-cols-5"
+      className={GRID_CLASS_BY_DENSITY[density]}
     >
       {placements.map(({ item, index, ratio, col, span }) => {
         const safeCol = Math.min(Math.max(0, col), activeCols - 1);
@@ -456,7 +494,10 @@ export default function MasonryGrid({
             }
             className="min-w-0"
           >
-            <div data-masonry-item={item.id} className="min-w-0 pb-3.5 sm:pb-5">
+            <div
+              data-masonry-item={item.id}
+              className={ITEM_PADDING_CLASS_BY_DENSITY[density]}
+            >
               <GalleryCard
                 gallery={item}
                 priority={index < priorityCount}
