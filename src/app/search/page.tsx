@@ -2,6 +2,7 @@ import type { Metadata } from "next";
 import SearchClient from "@/components/SearchClient";
 import { getDb } from "@/lib/db";
 import { sanitizeDbErrorMessage } from "@/lib/db-error";
+import { filterHiddenGalleryItems } from "@/lib/gallery-hidden";
 import { withSearchCache } from "@/lib/search-cache";
 import {
   filterMatchedCategories,
@@ -9,14 +10,16 @@ import {
   MAX_MATCHED_CATEGORIES,
 } from "@/lib/search-categories";
 import {
+  findExactDisplayableGalleryById,
   loadCachedGallerySearch,
   SEARCH_UNAVAILABLE_MESSAGE,
   type SearchGalleriesResult,
   type SearchSort,
 } from "@/lib/search-galleries";
+import { parsePurePositiveGalleryId } from "@/lib/search-jump";
 import { dedupeTags } from "@/lib/search-normalize";
 import { firstQueryParam } from "@/lib/search-sql";
-import { searchMatchedTags } from "@/lib/search-tags";
+import { searchMatchedTags, searchTags } from "@/lib/search-tags";
 import type { CategoryItem, TagItem } from "@/lib/types";
 
 export const dynamic = "force-dynamic";
@@ -57,6 +60,7 @@ export default async function SearchPage({ searchParams }: Props) {
   let initialData: (SearchGalleriesResult & { matched_tags?: TagItem[] }) | null =
     null;
   let categories: CategoryItem[] = [];
+  let popularTags: TagItem[] = [];
   let initialError: string | null = null;
 
   try {
@@ -65,7 +69,14 @@ export default async function SearchPage({ searchParams }: Props) {
       initialError = SEARCH_UNAVAILABLE_MESSAGE;
     } else {
       const trimmedQ = q.trim();
-      const [galleriesResult, matchedTags, categoryItems] = await Promise.all([
+      const exactGalleryId = parsePurePositiveGalleryId(trimmedQ);
+      const [
+        galleriesResult,
+        matchedTags,
+        categoryItems,
+        popularTagItems,
+        exactGallery,
+      ] = await Promise.all([
         loadCachedGallerySearch(db, "search-ssr", {
           q,
           category: category || undefined,
@@ -83,16 +94,52 @@ export default async function SearchPage({ searchParams }: Props) {
         withSearchCache(["search-categories"], 300, () =>
           getSearchCategories(db)
         ),
+        withSearchCache(["search-popular-tags"], 300, async () => {
+          try {
+            const res = await searchTags(db, {
+              q: "",
+              sort: "popular",
+              limit: 12,
+              offset: 0,
+              skipUnfilteredCount: true,
+            });
+            return res.items;
+          } catch {
+            return [];
+          }
+        }),
+        exactGalleryId !== null
+          ? withSearchCache(["exact-gallery", String(exactGalleryId)], 300, () =>
+              findExactDisplayableGalleryById(db, exactGalleryId)
+            )
+          : Promise.resolve(null),
       ]);
+      const visibilityTargets = exactGallery
+        ? [...galleriesResult.items, exactGallery]
+        : galleriesResult.items;
+      const cacheFiltered = await filterHiddenGalleryItems(visibilityTargets, {
+        db: null,
+      });
+      const visibleIdSet = new Set(cacheFiltered.items.map((item) => item.id));
+      const visibleItems = galleriesResult.items.filter((item) =>
+        visibleIdSet.has(item.id)
+      );
+      const visibleExactGallery =
+        exactGallery && visibleIdSet.has(exactGallery.id)
+          ? exactGallery
+          : undefined;
       const matchedCategories = trimmedQ
         ? filterMatchedCategories(categoryItems, trimmedQ, MAX_MATCHED_CATEGORIES)
         : [];
       initialData = {
         ...galleriesResult,
+        items: visibleItems,
         matched_tags: matchedTags,
         matched_categories: matchedCategories,
+        ...(visibleExactGallery ? { exact_gallery: visibleExactGallery } : {}),
       };
       categories = categoryItems;
+      popularTags = popularTagItems;
     }
   } catch (error) {
       console.error(
@@ -112,6 +159,7 @@ export default async function SearchPage({ searchParams }: Props) {
         initialSort={sort}
         initialData={initialData}
         categories={categories}
+        popularTags={popularTags}
         initialError={initialError}
       />
     </div>

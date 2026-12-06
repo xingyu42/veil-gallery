@@ -70,6 +70,8 @@ describe("Account & Personal Library architectural boundaries", () => {
       resolve(ROOT, "src/lib/gallery-reading-mode.ts"),
       resolve(ROOT, "src/lib/interactions-client.ts"),
       resolve(ROOT, "src/lib/me-client.ts"),
+      resolve(ROOT, "src/lib/search-history.ts"),
+      resolve(ROOT, "src/lib/search-jump.ts"),
       resolve(ROOT, "src/lib/use-me-collection.ts"),
     ];
 
@@ -118,6 +120,9 @@ describe("Account & Personal Library architectural boundaries", () => {
       "src/components/MasonryGrid.tsx",
       "src/components/GalleryCard.tsx",
       "src/components/HomeFeed.tsx",
+      "src/components/SearchClient.tsx",
+      "src/components/SearchHistoryDropdown.tsx",
+      "src/components/TagAutocompleteInput.tsx",
       "src/components/GalleryEngagementBar.tsx",
       "src/components/GalleryImages.tsx",
       "src/components/GalleryViewTracker.tsx",
@@ -131,6 +136,8 @@ describe("Account & Personal Library architectural boundaries", () => {
       "src/lib/admin-client.ts",
       "src/lib/gallery-reading-mode.ts",
       "src/lib/me-client.ts",
+      "src/lib/search-history.ts",
+      "src/lib/search-jump.ts",
     ];
 
     for (const rel of uiFiles) {
