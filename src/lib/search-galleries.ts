@@ -1,3 +1,4 @@
+import { parsePositiveIntId } from "./account-types";
 import type { DbClient, DbRow } from "./db";
 import { withSearchCache } from "./search-cache";
 import {
@@ -63,6 +64,7 @@ export interface SearchGalleriesResult extends Paginated<GalleryListItem> {
   category: string | null;
   tags: string[];
   matched_categories?: CategoryItem[];
+  exact_gallery?: GalleryListItem;
 }
 
 interface ResolvedModelAlias {
@@ -119,6 +121,23 @@ function appendCategoryFilter(
   if (!category) return "";
   params.push(category);
   return ` AND (category = $${params.length} OR BTRIM(category) = $${params.length})`;
+}
+
+export async function findExactDisplayableGalleryById(
+  db: DbClient,
+  galleryId: number
+): Promise<GalleryListItem | null> {
+  const validId = parsePositiveIntId(galleryId);
+  if (validId === null) return null;
+  const rows = await db.query(
+    `SELECT ${SELECT_GALLERY_COLUMNS}
+     FROM galleries
+     WHERE id = $1 AND ${DISPLAYABLE_GALLERY_SQL}
+     LIMIT 1`,
+    [validId]
+  );
+  const row = rows[0];
+  return row ? mapRowToGalleryListItem(row) : null;
 }
 
 /**

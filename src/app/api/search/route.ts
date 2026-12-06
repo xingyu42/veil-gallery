@@ -5,11 +5,13 @@ import { filterHiddenGalleryItems } from "@/lib/gallery-hidden";
 import { withSearchCache } from "@/lib/search-cache";
 import { getSearchCategories } from "@/lib/search-categories";
 import {
+  findExactDisplayableGalleryById,
   loadCachedGallerySearch,
   SEARCH_UNAVAILABLE,
   SEARCH_UNAVAILABLE_MESSAGE,
   type SearchSort,
 } from "@/lib/search-galleries";
+import { parsePurePositiveGalleryId } from "@/lib/search-jump";
 import { dedupeTags } from "@/lib/search-normalize";
 import { validatePagingParams } from "@/lib/search-sql";
 import { searchMatchedTags } from "@/lib/search-tags";
@@ -65,7 +67,9 @@ export async function GET(req: NextRequest) {
         : includeMetaParam === "1"
           ? true
           : offset === 0;
-    const [data, matchedTags, categories] = await Promise.all([
+    const exactGalleryId =
+      offset === 0 && includeMeta ? parsePurePositiveGalleryId(trimmedQ) : null;
+    const [data, matchedTags, categories, exactGallery] = await Promise.all([
       loadCachedGallerySearch(db, "search-api", {
         q,
         category,
@@ -86,16 +90,29 @@ export async function GET(req: NextRequest) {
             getSearchCategories(db)
           )
         : Promise.resolve(null),
+      exactGalleryId !== null
+        ? withSearchCache(["exact-gallery", String(exactGalleryId)], 300, () =>
+            findExactDisplayableGalleryById(db, exactGalleryId)
+          )
+        : Promise.resolve(null),
     ]);
-    const cacheFiltered = await filterHiddenGalleryItems(data.items, {
+    const visibilityTargets = exactGallery
+      ? [...data.items, exactGallery]
+      : data.items;
+    const cacheFiltered = await filterHiddenGalleryItems(visibilityTargets, {
       db: null,
     });
+    const visibleIdSet = new Set(cacheFiltered.items.map((item) => item.id));
+    const visibleItems = data.items.filter((item) => visibleIdSet.has(item.id));
+    const visibleExactGallery =
+      exactGallery && visibleIdSet.has(exactGallery.id) ? exactGallery : null;
     return NextResponse.json(
       {
         ...data,
-        items: cacheFiltered.items,
+        items: visibleItems,
         matched_tags: matchedTags,
         ...(categories ? { categories } : {}),
+        ...(visibleExactGallery ? { exact_gallery: visibleExactGallery } : {}),
       },
       {
         headers: {

@@ -56,6 +56,10 @@ function isAliasLookupSql(sql: string): boolean {
   return /GROUP\s+BY\s+model_name/i.test(sql);
 }
 
+function isExactIdLookupSql(sql: string): boolean {
+  return /WHERE\s+id\s*=\s*\$1\b/i.test(sql);
+}
+
 describe("GET /api/search", () => {
   it("returns 503 with Cache-Control: no-store when Neon is not configured", async () => {
     mocks.getDb.mockReturnValue(null);
@@ -623,7 +627,8 @@ describe("GET /api/search", () => {
         (e) =>
           /FROM\s+galleries/i.test(e.sql) &&
           !isCategoryAggSql(e.sql) &&
-          !isAliasLookupSql(e.sql)
+          !isAliasLookupSql(e.sql) &&
+          !isExactIdLookupSql(e.sql)
       );
 
     await GET(makeRequest("q=447&sort=latest&limit=12&offset=0"));
@@ -668,5 +673,119 @@ describe("GET /api/search", () => {
     );
     const body = await res.json();
     expect(body.items.map((item: { id: number }) => item.id)).toEqual([301]);
+  });
+
+  it("attaches exact_gallery for pure positive integer q at offset 0 without disrupting series-number search", async () => {
+    const executed: Array<{ sql: string; params: unknown[] }> = [];
+    const query = vi.fn(async (sql: string, params: unknown[] = []) => {
+      executed.push({ sql, params });
+      if (/FROM\s+sync_state/i.test(sql)) {
+        return [{ value: { pg_trgm: true } }];
+      }
+      if (isCategoryAggSql(sql)) return [];
+      if (/FROM\s+tags/i.test(sql)) return [];
+      if (isExactIdLookupSql(sql)) {
+        return [
+          makeDbRow(447, {
+            title: "[XingYan星颜社] Exact Gallery 447 (64P)",
+            uploaded_images: 64,
+            image_count: 64,
+          }),
+        ];
+      }
+      if (/FROM\s+galleries/i.test(sql)) {
+        return [
+          makeDbRow(1401, {
+            title: "[XiuRen秀人网] Vol.447 Model A (70P)",
+            series_number: "Vol.447",
+            total_count: 1,
+          }),
+        ];
+      }
+      return [];
+    });
+    mocks.getDb.mockReturnValue({ query });
+
+    const res = await GET(makeRequest("q=447&sort=latest&limit=12&offset=0"));
+    expect(res.status).toBe(200);
+    const body = await res.json();
+
+    expect(body.exact_gallery).toEqual({
+      id: 447,
+      title: "[XingYan星颜社] Exact Gallery 447 (64P)",
+      series_number: null,
+      category: "Cosplay",
+      image_count: 64,
+      uploaded_images: 64,
+      status: "ready",
+      updated_at: "2026-10-05T00:00:00.000Z",
+      cover: {
+        image_id: 4470,
+        width: 800,
+        height: 1200,
+        orientation: "portrait",
+      },
+    });
+    expect(body.items.map((item: { id: number }) => item.id)).toEqual([1401]);
+
+    const exactSql = executed.find((e) => isExactIdLookupSql(e.sql));
+    expect(exactSql).toBeDefined();
+    expect(exactSql!.sql).toMatch(/uploaded_images\s*>\s*0/i);
+    expect(exactSql!.sql).toMatch(/cover_image_id\s+IS\s+NOT\s+NULL/i);
+    expect(exactSql!.sql).toMatch(/hidden_at\s+IS\s+NULL/i);
+    expect(exactSql!.params).toEqual([447]);
+  });
+
+  it("strips hidden exact_gallery via Redis visibility cache and skips exact lookup on pagination, include_meta=0, or invalid integer q", async () => {
+    const executed: Array<{ sql: string; params: unknown[] }> = [];
+    const query = vi.fn(async (sql: string, params: unknown[] = []) => {
+      executed.push({ sql, params });
+      if (/FROM\s+sync_state/i.test(sql)) {
+        return [{ value: { pg_trgm: true } }];
+      }
+      if (isCategoryAggSql(sql)) return [];
+      if (/FROM\s+tags/i.test(sql)) return [];
+      if (isExactIdLookupSql(sql)) {
+        return [makeDbRow(8888, { title: "Hidden Exact 8888" })];
+      }
+      if (/FROM\s+galleries/i.test(sql)) {
+        return [makeDbRow(2001, { title: "Vol.8888 Public", total_count: 24 })];
+      }
+      return [];
+    });
+    mocks.getDb.mockReturnValue({ query });
+    mocks.getRedis.mockReturnValue({
+      mget: vi.fn(async (...keys: string[]) =>
+        keys.map((key) => (key.endsWith(":8888") ? "hidden" : "visible"))
+      ),
+    });
+
+    const hiddenRes = await GET(makeRequest("q=8888&limit=12&offset=0"));
+    expect(hiddenRes.status).toBe(200);
+    const hiddenBody = await hiddenRes.json();
+    expect(hiddenBody.exact_gallery).toBeUndefined();
+    expect(hiddenBody.items.map((item: { id: number }) => item.id)).toEqual([2001]);
+
+    executed.length = 0;
+    const pagedRes = await GET(makeRequest("q=8888&limit=12&offset=12"));
+    expect(pagedRes.status).toBe(200);
+    expect((await pagedRes.json()).exact_gallery).toBeUndefined();
+    expect(executed.some((e) => isExactIdLookupSql(e.sql))).toBe(false);
+
+    executed.length = 0;
+    const skipMetaRes = await GET(
+      makeRequest("q=8888&limit=12&offset=0&include_meta=0")
+    );
+    expect(skipMetaRes.status).toBe(200);
+    expect((await skipMetaRes.json()).exact_gallery).toBeUndefined();
+    expect(executed.some((e) => isExactIdLookupSql(e.sql))).toBe(false);
+
+    executed.length = 0;
+    const overflowRes = await GET(
+      makeRequest("q=99999999999999&limit=12&offset=0")
+    );
+    expect(overflowRes.status).toBe(200);
+    expect((await overflowRes.json()).exact_gallery).toBeUndefined();
+    expect(executed.some((e) => isExactIdLookupSql(e.sql))).toBe(false);
   });
 });

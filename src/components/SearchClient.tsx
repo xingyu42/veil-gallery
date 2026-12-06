@@ -1,17 +1,23 @@
 "use client";
 
+import Link from "next/link";
+import { useRouter } from "next/navigation";
 import {
   type FormEvent,
-  type KeyboardEvent,
   useCallback,
   useEffect,
   useRef,
   useState,
 } from "react";
-import { Plus, Search, X } from "lucide-react";
+import { Search, X } from "lucide-react";
 import MasonryGrid from "./MasonryGrid";
+import SearchHistoryDropdown from "./SearchHistoryDropdown";
 import SelectDropdown, { type SelectOption } from "./SelectDropdown";
+import TagAutocompleteInput from "./TagAutocompleteInput";
+import { parseGalleryTitle } from "@/lib/gallery-title";
 import type { SearchGalleriesResult, SearchSort } from "@/lib/search-galleries";
+import { useSearchHistory } from "@/lib/search-history";
+import { parseDirectGalleryJump } from "@/lib/search-jump";
 import { dedupeTags } from "@/lib/search-tag-utils";
 import type { CategoryItem, GalleryListItem, TagItem } from "@/lib/types";
 
@@ -20,6 +26,7 @@ const PAGE_SIZE = 24;
 const FETCH_TIMEOUT_MS = 15_000;
 const EMPTY_TAGS: string[] = [];
 const EMPTY_CATEGORIES: CategoryItem[] = [];
+const EMPTY_POPULAR_TAGS: TagItem[] = [];
 const VALID_SORTS = new Set<SearchSort>(["relevance", "latest", "images"]);
 
 const SORT_OPTIONS: Array<{ value: SearchSort; label: string }> = [
@@ -31,6 +38,7 @@ const SORT_OPTIONS: Array<{ value: SearchSort; label: string }> = [
 type SearchPageData = SearchGalleriesResult & {
   matched_tags?: TagItem[];
   categories?: CategoryItem[];
+  exact_gallery?: GalleryListItem;
 };
 
 interface SearchClientProps {
@@ -40,6 +48,7 @@ interface SearchClientProps {
   initialSort: SearchSort;
   initialData: SearchPageData | null;
   categories?: CategoryItem[];
+  popularTags?: TagItem[];
   initialError: string | null;
 }
 
@@ -80,15 +89,21 @@ export default function SearchClient({
   initialSort,
   initialData,
   categories = EMPTY_CATEGORIES,
+  popularTags = EMPTY_POPULAR_TAGS,
   initialError,
 }: SearchClientProps) {
+  const router = useRouter();
+  const { history, addTerm, removeTerm, clearAll } = useSearchHistory();
   const [query, setQuery] = useState(initialQuery);
   const [category, setCategory] = useState(initialCategory);
   const [tags, setTags] = useState<string[]>(initialTags);
-  const [tagInput, setTagInput] = useState("");
   const [sort, setSort] = useState<SearchSort>(initialSort);
+  const [searchFocused, setSearchFocused] = useState(false);
   const [items, setItems] = useState<GalleryListItem[]>(
     initialData?.items ?? []
+  );
+  const [exactGallery, setExactGallery] = useState<GalleryListItem | null>(
+    initialData?.exact_gallery ?? null
   );
   const [matchedTags, setMatchedTags] = useState<TagItem[]>(
     initialData?.matched_tags ?? []
@@ -239,6 +254,7 @@ export default function SearchClient({
           throw new Error("搜索服务返回格式异常，请稍后再试");
         }
         setItems(data.items);
+        setExactGallery(data.exact_gallery ?? null);
         setMatchedTags(qVal.trim() ? (data.matched_tags ?? []) : []);
         setMatchedCategories(data.matched_categories ?? []);
         if (Array.isArray(data.categories) && data.categories.length > 0) {
@@ -251,6 +267,7 @@ export default function SearchClient({
         if (seq !== searchSeqRef.current) return;
         if (controller.signal.aborted && !timedOut) return;
         setItems([]);
+        setExactGallery(null);
         setMatchedTags([]);
         setMatchedCategories([]);
         setTotal(0);
@@ -388,6 +405,7 @@ export default function SearchClient({
     setTags(initialTags);
     setSort(initialSort);
     setItems(initialData?.items ?? []);
+    setExactGallery(initialData?.exact_gallery ?? null);
     setMatchedTags(initialData?.matched_tags ?? []);
     setMatchedCategories(initialData?.matched_categories ?? []);
     setCategoryList(categories);
@@ -459,6 +477,14 @@ export default function SearchClient({
   useEffect(() => {
     const key = buildSearchKey(query, category, tags, sort);
     if (key === lastFetchedKeyRef.current) return;
+    if (
+      parseDirectGalleryJump(query, {
+        currentOrigin:
+          typeof window !== "undefined" ? window.location.origin : undefined,
+      })
+    ) {
+      return;
+    }
 
     if (debounceRef.current) clearTimeout(debounceRef.current);
     debounceRef.current = setTimeout(() => {
@@ -492,10 +518,35 @@ export default function SearchClient({
     return () => observer.disconnect();
   }, [error, hasMore, items.length, loadMore, loadMoreError]);
 
+  const submitCurrentSearch = () => {
+    if (debounceRef.current) clearTimeout(debounceRef.current);
+    setSearchFocused(false);
+    const trimmed = query.trim();
+    const directJump = parseDirectGalleryJump(trimmed, {
+      currentOrigin:
+        typeof window !== "undefined" ? window.location.origin : undefined,
+    });
+    if (directJump) {
+      router.push(`/gallery/${directJump.galleryId}`);
+      return;
+    }
+    if (trimmed) {
+      addTerm(trimmed);
+    }
+    void runSearch(query, category, tags, sort);
+  };
+
   const handleSubmit = (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault();
+    submitCurrentSearch();
+  };
+
+  const handleSelectHistory = (term: string) => {
     if (debounceRef.current) clearTimeout(debounceRef.current);
-    void runSearch(query, category, tags, sort);
+    setSearchFocused(false);
+    setQuery(term);
+    addTerm(term);
+    void runSearch(term, category, tags, sort);
   };
 
   const handleSortChange = (nextSort: SearchSort) => {
@@ -514,7 +565,6 @@ export default function SearchClient({
 
   const handleAddTag = (rawTag: string) => {
     const nextTags = dedupeTags([...tags, rawTag]);
-    setTagInput("");
     if (nextTags.length === tags.length) return;
     if (debounceRef.current) clearTimeout(debounceRef.current);
     setTags(nextTags);
@@ -530,6 +580,13 @@ export default function SearchClient({
     void runSearch(query, category, nextTags, sort);
   };
 
+  const handleRemoveLastTag = () => {
+    const last = tags[tags.length - 1];
+    if (last) {
+      handleRemoveTag(last);
+    }
+  };
+
   const handleToggleTag = (rawTag: string) => {
     const targetKey = normalizeTagKey(rawTag);
     const exists = tags.some((tag) => normalizeTagKey(tag) === targetKey);
@@ -537,16 +594,6 @@ export default function SearchClient({
       handleRemoveTag(rawTag);
     } else {
       handleAddTag(rawTag);
-    }
-  };
-
-  const handleTagInputKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
-    if (event.nativeEvent.isComposing || event.keyCode === 229) return;
-    if (event.key === "Enter") {
-      event.preventDefault();
-      if (tagInput.trim()) {
-        handleAddTag(tagInput);
-      }
     }
   };
 
@@ -561,13 +608,13 @@ export default function SearchClient({
     setQuery("");
     setCategory("");
     setTags([]);
-    setTagInput("");
-    void runSearch("", "", [], sort);
+    setSort("relevance");
+    void runSearch("", "", [], "relevance");
   };
 
   const selectedTagKeys = new Set(tags.map(normalizeTagKey));
   const hasFilters = Boolean(
-    query.trim() || category.trim() || tags.length > 0
+    query.trim() || category.trim() || tags.length > 0 || sort !== "relevance"
   );
   const categoryOptions =
     category && !categoryList.some((item) => item.name === category)
@@ -630,7 +677,14 @@ export default function SearchClient({
             type="search"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder="搜索模特、厂牌、期号或关键词..."
+            onFocus={() => setSearchFocused(true)}
+            onBlur={() => setSearchFocused(false)}
+            onKeyDown={(e) => {
+              if (e.key === "Escape") {
+                setSearchFocused(false);
+              }
+            }}
+            placeholder="搜索模特、厂牌、期号或 id:编号..."
             aria-label="搜索图集关键词"
             className="h-10 w-full rounded-full bg-surface pl-10 pr-24 text-sm text-foreground placeholder:text-subtle transition-colors duration-150 ease-[var(--ease-out)] hover:bg-surface-hover focus:bg-surface-hover"
           />
@@ -651,6 +705,14 @@ export default function SearchClient({
           >
             <Search className="h-3.5 w-3.5" strokeWidth={1.75} aria-hidden="true" />
           </button>
+          {searchFocused && !query.trim() && history.length > 0 && (
+            <SearchHistoryDropdown
+              items={history}
+              onSelect={handleSelectHistory}
+              onRemove={removeTerm}
+              onClearAll={clearAll}
+            />
+          )}
         </div>
 
         <SelectDropdown
@@ -710,27 +772,23 @@ export default function SearchClient({
             </button>
           ))}
 
-          <div className="relative flex items-center">
-            <input
-              type="text"
-              value={tagInput}
-              onChange={(e) => setTagInput(e.target.value)}
-              onKeyDown={handleTagInputKeyDown}
-              placeholder="+ 添加标签"
-              aria-label="添加标签筛选"
-              className="h-9 w-36 rounded-full bg-surface pl-3 pr-9 text-xs text-foreground placeholder:text-subtle transition-colors duration-150 ease-[var(--ease-out)] hover:bg-surface-hover focus:bg-surface-hover"
-            />
-            {tagInput.trim() && (
-              <button
-                type="button"
-                onClick={() => handleAddTag(tagInput)}
-                aria-label="确认添加标签"
-                className="absolute right-1 top-1/2 flex h-7 w-7 -translate-y-1/2 items-center justify-center rounded-full text-foreground transition-colors duration-150 hover:bg-surface-hover"
-              >
-                <Plus className="h-3.5 w-3.5" strokeWidth={1.75} aria-hidden="true" />
-              </button>
-            )}
-          </div>
+          <TagAutocompleteInput
+            selectedTags={tags}
+            popularTags={popularTags}
+            onSelectTag={handleAddTag}
+            onRemoveLastTag={handleRemoveLastTag}
+            onSubmitSearch={submitCurrentSearch}
+          />
+
+          {hasFilters && (
+            <button
+              type="button"
+              onClick={handleClearAll}
+              className="inline-flex h-8 items-center rounded-full border border-border px-2.5 text-xs text-muted transition-colors duration-150 ease-[var(--ease-out)] hover:bg-surface-hover hover:text-foreground"
+            >
+              清空筛选
+            </button>
+          )}
         </div>
 
         {!error && (
@@ -789,14 +847,10 @@ export default function SearchClient({
       {!error && query.trim() && matchedTags.length > 0 && (
         <section
           aria-label="相关标签"
-          className="mb-4 rounded-xl border border-border bg-surface px-3.5 py-2.5"
+          className="mb-4 flex items-center gap-2"
         >
-          <div className="mb-2 flex items-center justify-between">
-            <h2 className="text-xs text-subtle">
-              相关标签（点击加入或移除筛选）
-            </h2>
-          </div>
-          <div className="flex flex-wrap gap-1.5">
+          <span className="shrink-0 text-xs text-subtle">相关标签</span>
+          <div className="flex min-w-0 flex-1 items-center gap-1.5 overflow-x-auto py-0.5 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
             {matchedTags.slice(0, 12).map((tag) => {
               const active = selectedTagKeys.has(normalizeTagKey(tag.name));
               return (
@@ -805,10 +859,10 @@ export default function SearchClient({
                   type="button"
                   onClick={() => handleToggleTag(tag.name)}
                   aria-pressed={active}
-                  className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-xs transition-colors duration-150 ease-[var(--ease-out)] active:scale-95 ${
+                  className={`inline-flex shrink-0 items-center gap-1.5 rounded-full px-2.5 py-1 text-xs transition-colors duration-150 ease-[var(--ease-out)] active:scale-95 ${
                     active
                       ? "bg-accent font-medium text-accent-foreground"
-                      : "text-muted hover:bg-surface-hover hover:text-foreground"
+                      : "bg-surface text-muted hover:bg-surface-hover hover:text-foreground"
                   }`}
                 >
                   <span>#{tag.name}</span>
@@ -825,6 +879,84 @@ export default function SearchClient({
           </div>
         </section>
       )}
+
+      {!error && !query.trim() && popularTags.length > 0 && (
+        <section
+          aria-label="热门标签"
+          className="mb-4 flex items-center gap-2"
+        >
+          <span className="shrink-0 text-xs text-subtle">热门标签</span>
+          <div className="flex min-w-0 flex-1 items-center gap-1.5 overflow-x-auto py-0.5 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+            {popularTags.slice(0, 12).map((tag) => {
+              const active = selectedTagKeys.has(normalizeTagKey(tag.name));
+              return (
+                <button
+                  key={tag.id}
+                  type="button"
+                  onClick={() => handleToggleTag(tag.name)}
+                  aria-pressed={active}
+                  className={`inline-flex shrink-0 items-center gap-1.5 rounded-full px-2.5 py-1 text-xs transition-colors duration-150 ease-[var(--ease-out)] active:scale-95 ${
+                    active
+                      ? "bg-accent font-medium text-accent-foreground"
+                      : "bg-surface text-muted hover:bg-surface-hover hover:text-foreground"
+                  }`}
+                >
+                  <span>#{tag.name}</span>
+                  <span
+                    className={`tabular-nums text-[11px] ${
+                      active ? "text-accent-foreground/70" : "text-subtle"
+                    }`}
+                  >
+                    {tag.gallery_count}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+        </section>
+      )}
+
+      {!error && exactGallery && query.trim() && (() => {
+        const parsed = parseGalleryTitle(
+          exactGallery.title,
+          exactGallery.series_number
+        );
+        const pageCount =
+          exactGallery.uploaded_images && exactGallery.uploaded_images > 0
+            ? exactGallery.uploaded_images
+            : exactGallery.image_count;
+        return (
+          <section
+            aria-label="图集直达"
+            className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border bg-surface px-3.5 py-2.5"
+          >
+            <div className="flex min-w-0 flex-1 items-center gap-2.5">
+              <span className="shrink-0 font-mono text-xs tabular-nums text-subtle">
+                #{exactGallery.id}
+              </span>
+              <span className="min-w-0 truncate text-sm font-medium text-foreground">
+                {parsed.primaryTitle}
+              </span>
+              {exactGallery.category && (
+                <span className="hidden shrink-0 text-xs text-muted sm:inline">
+                  {exactGallery.category}
+                </span>
+              )}
+              {pageCount > 0 && (
+                <span className="shrink-0 font-mono text-xs tabular-nums text-subtle">
+                  {pageCount}P
+                </span>
+              )}
+            </div>
+            <Link
+              href={`/gallery/${exactGallery.id}`}
+              className="inline-flex shrink-0 items-center rounded-full border border-border bg-background px-3 py-1 text-xs font-medium text-foreground transition-colors duration-150 ease-[var(--ease-out)] hover:bg-surface-hover"
+            >
+              查看图集
+            </Link>
+          </section>
+        );
+      })()}
 
       {!error && items.length > 0 && <MasonryGrid items={items} />}
 

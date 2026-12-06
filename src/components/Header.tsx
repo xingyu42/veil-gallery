@@ -3,7 +3,7 @@
 import * as DropdownMenu from "@radix-ui/react-dropdown-menu";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
-import { type FormEvent, useEffect, useState } from "react";
+import { type FormEvent, useEffect, useRef, useState } from "react";
 import {
   Bookmark,
   ChevronDown,
@@ -18,7 +18,13 @@ import {
   User,
 } from "lucide-react";
 import { saveAdminReturnPath } from "@/lib/admin-client";
+import { useSearchHistory } from "@/lib/search-history";
+import {
+  parseDirectGalleryJump,
+  shouldHandleSearchShortcut,
+} from "@/lib/search-jump";
 import { useAuth } from "./AuthProvider";
+import SearchHistoryDropdown from "./SearchHistoryDropdown";
 import { useTheme } from "./ThemeProvider";
 
 const NAV_ITEMS = [
@@ -29,10 +35,13 @@ const NAV_ITEMS = [
 
 export default function Header() {
   const { toggle } = useTheme();
-  const { authenticated, user, openAuthModal, logout } = useAuth();
+  const { authenticated, user, authModalOpen, openAuthModal, logout } = useAuth();
   const router = useRouter();
   const pathname = usePathname();
   const [query, setQuery] = useState("");
+  const [searchFocused, setSearchFocused] = useState(false);
+  const searchInputRef = useRef<HTMLInputElement>(null);
+  const { history, addTerm, removeTerm, clearAll } = useSearchHistory();
 
   useEffect(() => {
     if (typeof window === "undefined") return;
@@ -62,9 +71,52 @@ export default function Header() {
     }
   }, [pathname, user?.role]);
 
-  const handleSearchSubmit = (e: FormEvent<HTMLFormElement>) => {
-    e.preventDefault();
-    const trimmed = query.trim();
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      const input = searchInputRef.current;
+      if (!input || input.offsetParent === null) return;
+      const hasOpenOverlay =
+        authModalOpen ||
+        Boolean(
+          document.querySelector(
+            '[role="dialog"], [aria-modal="true"], .yarl__root, [data-admin-shell]'
+          )
+        );
+      if (
+        !shouldHandleSearchShortcut(event, {
+          activeElement: document.activeElement,
+          hasOpenOverlay,
+        })
+      ) {
+        return;
+      }
+      event.preventDefault();
+      input.focus();
+      if (input.value) {
+        input.select();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => {
+      window.removeEventListener("keydown", onKeyDown);
+    };
+  }, [authModalOpen]);
+
+  const navigateSearch = (rawTerm: string) => {
+    const trimmed = rawTerm.trim();
+    const directJump = parseDirectGalleryJump(trimmed, {
+      currentOrigin:
+        typeof window !== "undefined" ? window.location.origin : undefined,
+    });
+    setSearchFocused(false);
+    if (directJump) {
+      router.push(`/gallery/${directJump.galleryId}`);
+      return;
+    }
+    if (trimmed) {
+      addTerm(trimmed);
+    }
     const target = trimmed ? `/search?q=${encodeURIComponent(trimmed)}` : "/search";
     if (pathname === "/search" && typeof window !== "undefined") {
       if (window.location.pathname + window.location.search !== target) {
@@ -76,6 +128,11 @@ export default function Header() {
       return;
     }
     router.push(target);
+  };
+
+  const handleSearchSubmit = (e: FormEvent<HTMLFormElement>) => {
+    e.preventDefault();
+    navigateSearch(query);
   };
 
   return (
@@ -128,13 +185,41 @@ export default function Header() {
               aria-hidden="true"
             />
             <input
+              ref={searchInputRef}
               type="search"
               value={query}
               onChange={(e) => setQuery(e.target.value)}
+              onFocus={() => setSearchFocused(true)}
+              onBlur={() => setSearchFocused(false)}
+              onKeyDown={(e) => {
+                if (e.key === "Escape") {
+                  setSearchFocused(false);
+                }
+              }}
               placeholder="搜索模特、厂牌、期号..."
               aria-label="搜索图集"
-              className="h-9 w-full rounded-full bg-surface pl-9 pr-4 text-xs text-foreground placeholder:text-subtle transition-colors duration-150 ease-[var(--ease-out)] hover:bg-surface-hover focus:bg-surface-hover"
+              aria-keyshortcuts="/ Control+K Meta+K"
+              className="h-9 w-full rounded-full bg-surface pl-9 pr-10 text-xs text-foreground placeholder:text-subtle transition-colors duration-150 ease-[var(--ease-out)] hover:bg-surface-hover focus:bg-surface-hover"
             />
+            {!query.trim() && (
+              <kbd
+                aria-hidden="true"
+                className="pointer-events-none absolute right-2.5 inline-flex h-5 items-center rounded border border-border bg-background/70 px-1.5 font-mono text-[10px] leading-none text-subtle"
+              >
+                /
+              </kbd>
+            )}
+            {searchFocused && !query.trim() && history.length > 0 && (
+              <SearchHistoryDropdown
+                items={history}
+                onSelect={(term) => {
+                  setQuery(term);
+                  navigateSearch(term);
+                }}
+                onRemove={removeTerm}
+                onClearAll={clearAll}
+              />
+            )}
           </div>
         </form>
 
@@ -177,7 +262,7 @@ export default function Header() {
                   align="end"
                   sideOffset={6}
                   collisionPadding={12}
-                  className="veil-dropdown-content z-50 min-w-[168px] overflow-hidden rounded-xl border border-border bg-surface p-1.5 text-foreground shadow-lg shadow-black/20"
+                  className="veil-dropdown-content z-50 min-w-[168px] overflow-hidden rounded-xl border border-border bg-surface p-1.5 text-foreground"
                 >
                   <DropdownMenu.Item asChild>
                     <Link

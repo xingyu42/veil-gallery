@@ -34,7 +34,13 @@ vi.mock("@/components/HomeFeed", () => ({
       "data-initial-tab": String(props.initialTab ?? ""),
     }),
 }));
-vi.mock("@/lib/db", () => ({ getDb: vi.fn(() => null) }));
+const dbMocks = vi.hoisted(() => ({
+  getDb: vi.fn(),
+  getRedis: vi.fn(() => null),
+}));
+
+vi.mock("@/lib/db", () => ({ getDb: dbMocks.getDb }));
+vi.mock("@/lib/redis", () => ({ getRedis: dbMocks.getRedis }));
 vi.mock("@/lib/api", () => ({
   getGalleries: vi.fn().mockResolvedValue({
     items: [],
@@ -58,6 +64,7 @@ await mocks;
 
 describe("RSC duplicate query param normalization", () => {
   it("does not throw when single-value searchParams arrive as string[] arrays", async () => {
+    dbMocks.getDb.mockReturnValue(null);
     await expect(
       SearchPage({
         searchParams: Promise.resolve({
@@ -88,5 +95,51 @@ describe("RSC duplicate query param normalization", () => {
     const html = renderToStaticMarkup(homeElement);
     expect(html).toContain('data-initial-category="Cosplay"');
     expect(html).toContain('data-initial-tab="saved"');
+  });
+
+  it("passes popularTags and visible exact_gallery from SearchPage SSR", async () => {
+    dbMocks.getDb.mockReturnValue({
+      query: vi.fn(async (sql: string) => {
+        if (/FROM\s+sync_state/i.test(sql)) return [{ value: { pg_trgm: true } }];
+        if (/GROUP\s+BY\s+category/i.test(sql)) return [];
+        if (/FROM\s+tags/i.test(sql)) {
+          return [
+            {
+              id: 1,
+              name: "黑丝",
+              normalized_name: "黑丝",
+              gallery_count: 500,
+            },
+          ];
+        }
+        if (/WHERE\s+id\s*=\s*\$1\b/i.test(sql)) {
+          return [
+            {
+              id: 447,
+              title: "[XingYan星颜社] Exact 447 (60P)",
+              series_number: null,
+              category: "XingYan星颜社",
+              image_count: 60,
+              uploaded_images: 60,
+              status: "ready",
+              updated_at: "2026-10-05T00:00:00.000Z",
+              cover_image_id: 4470,
+              cover_width: 800,
+              cover_height: 1200,
+              cover_orientation: "portrait",
+              cover_file_name: null,
+            },
+          ];
+        }
+        return [];
+      }),
+    });
+
+    const el = await SearchPage({
+      searchParams: Promise.resolve({ q: "447" }),
+    });
+    const html = renderToStaticMarkup(el);
+    expect(html).toContain("Exact 447");
+    expect(html).toContain("黑丝");
   });
 });
