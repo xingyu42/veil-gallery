@@ -281,6 +281,45 @@ body:has([data-admin-shell]) > footer {
   animation: veil-dialog-out 140ms var(--ease-out) both;
 }
 
+.veil-lightbox-portal::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  pointer-events: none;
+  background-color: color-mix(in srgb, var(--background) 85%, transparent);
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
+  opacity: var(--veil-pull-backdrop-opacity, 1);
+  transition: opacity 180ms var(--ease-out);
+}
+
+.veil-lightbox-portal[data-pulling="true"]::before {
+  transition: none;
+}
+
+.veil-lightbox-portal .yarl__container {
+  z-index: 1;
+  background-color: transparent !important;
+  transition: right 200ms var(--ease-out);
+}
+
+.veil-lightbox-portal .yarl__carousel {
+  opacity: 1 !important;
+  transform: translate3d(
+      var(--yarl__swipe_offset, 0px),
+      var(--yarl__pull_offset, 0px),
+      0
+    )
+    scale(var(--veil-pull-scale, 1));
+}
+
+.veil-lightbox-portal[data-pulling="true"]
+  [data-lightbox-pull-hud="true"]:not([aria-hidden="true"]) {
+  opacity: var(--veil-pull-hud-opacity, 1);
+  transition: none;
+}
+
 @media (prefers-reduced-motion: reduce) {
   html {
     scroll-behavior: auto;
@@ -301,5 +340,15 @@ body:has([data-admin-shell]) > footer {
   .veil-dialog-overlay[data-state="closed"],
   .veil-dialog-content[data-state="closed"] {
     animation: veil-fade-out 100ms ease both;
+  }
+  .veil-lightbox-portal::before {
+    transition: opacity 120ms ease;
+  }
+  .veil-lightbox-portal .yarl__container {
+    transition: none;
+  }
+  .veil-lightbox-portal .yarl__carousel {
+    transform: translate3d(var(--yarl__swipe_offset, 0px), 0px, 0) !important;
+    transition: none;
   }
 }
