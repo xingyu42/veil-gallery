@@ -9,6 +9,7 @@ import MobileBottomNav from "@/components/MobileBottomNav";
 import { AuthProvider } from "@/components/AuthProvider";
 import { InteractionsProvider } from "@/components/InteractionsProvider";
 import { ThemeProvider } from "@/components/ThemeProvider";
+import ToasterProvider from "@/components/ToasterProvider";
 import "./globals.css";
 
 const themeInitScript = `
@@ -93,6 +94,7 @@ export default function RootLayout({
               <MobileBottomNav />
             </InteractionsProvider>
           </AuthProvider>
+          <ToasterProvider />
         </ThemeProvider>
         <SpeedInsights />
         <Analytics />

@@ -232,7 +232,8 @@ body:has([data-admin-shell]) > [data-mobile-bottom-nav] {
   transition: background-color 150ms var(--ease-out);
 }
 
-.admin-sticky-row:hover {
+.admin-sticky-row:hover,
+.admin-sticky-row[data-selected="true"] {
   --admin-row-bg: var(--admin-table-row-hover-bg);
 }
 
@@ -496,6 +497,14 @@ body:has([data-admin-shell]) > [data-mobile-bottom-nav] {
   [data-lightbox-pull-hud="true"]:not([aria-hidden="true"]) {
   opacity: var(--veil-pull-hud-opacity, 1);
   transition: none;
+}
+
+.veil-toast,
+[data-sonner-toast].veil-toast {
+  background: var(--surface) !important;
+  color: var(--foreground) !important;
+  border: 1px solid var(--border) !important;
+  box-shadow: none !important;
 }
 
 @media (prefers-reduced-motion: reduce) {

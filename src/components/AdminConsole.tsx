@@ -4,20 +4,22 @@ import * as Tabs from "@radix-ui/react-tabs";
 import {
   Activity,
   AlertTriangle,
-  CheckCircle2,
+  ArrowLeft,
   ChevronRight,
   Database,
   FileText,
   Layers,
   Loader2,
   Mail,
+  Menu,
   Moon,
+  PanelLeftClose,
+  PanelLeftOpen,
   RefreshCw,
   Server,
   Sun,
   UserCheck,
   Users,
-  X,
 } from "lucide-react";
 import Link from "next/link";
 import {
@@ -29,6 +31,7 @@ import {
   useRef,
   useState,
 } from "react";
+import { toast } from "sonner";
 import {
   ADMIN_TABS,
   type AdminAuditLogsResponse,
@@ -47,6 +50,11 @@ import {
   requestAdminJson,
   resolveAdminReturnPath,
 } from "@/lib/admin-client";
+import {
+  isSidebarToggleShortcut,
+  readAdminSidebarCollapsed,
+  writeAdminSidebarCollapsed,
+} from "@/lib/admin-sidebar";
 import { changeMePassword } from "@/lib/me-client";
 import AdminCatalogTab from "./AdminCatalogTab";
 import AdminMembersTab from "./AdminMembersTab";
@@ -880,6 +888,184 @@ export function AdminAuditSection({
   );
 }
 
+export function AdminMobileNavDrawer({
+  open,
+  activeTab,
+  operatorUsername,
+  returnHref,
+  overview,
+  onOpenChange,
+  onSelectTab,
+  onToggleTheme,
+}: {
+  open: boolean;
+  activeTab: AdminTab;
+  operatorUsername: string;
+  returnHref: string;
+  overview: AdminOverviewResponse | null;
+  onOpenChange: (open: boolean) => void;
+  onSelectTab: (tab: AdminTab) => void;
+  onToggleTheme: () => void;
+}) {
+  const operatorInitial = (operatorUsername.trim()[0] ?? "A").toUpperCase();
+  return (
+    <ModalDialog
+      open={open}
+      onOpenChange={onOpenChange}
+      placement="left"
+      variant="admin"
+      title={
+        <span className="inline-flex items-center gap-2">
+          <span>Veil</span>
+          <span className="rounded border border-border bg-surface px-1.5 py-0.5 font-mono text-[11px] font-normal leading-none text-muted">
+            管理台
+          </span>
+        </span>
+      }
+      closeLabel="关闭导航菜单"
+    >
+      <nav
+        aria-label="移动端管理后台栏目"
+        className="mt-4 flex flex-1 flex-col gap-1"
+      >
+        {ADMIN_TABS.map((tab) => {
+          const Icon = TAB_ICONS[tab];
+          const active = activeTab === tab;
+          return (
+            <button
+              key={tab}
+              type="button"
+              aria-current={active ? "page" : undefined}
+              onClick={() => {
+                onSelectTab(tab);
+                onOpenChange(false);
+              }}
+              className={`flex h-10 w-full items-center gap-2.5 rounded-md px-3 text-left text-[13px] transition-colors duration-150 ease-[var(--ease-out)] ${
+                active
+                  ? "bg-background font-medium text-foreground ring-1 ring-inset ring-border"
+                  : "text-muted hover:bg-surface-hover/70 hover:text-foreground"
+              }`}
+            >
+              <Icon
+                className={`h-4 w-4 shrink-0 ${
+                  active ? "text-foreground" : "text-subtle"
+                }`}
+                strokeWidth={1.75}
+                aria-hidden="true"
+              />
+              <span>{TAB_LABELS[tab]}</span>
+            </button>
+          );
+        })}
+      </nav>
+
+      <div className="mt-auto space-y-3 border-t border-border pt-4">
+        {overview && (
+          <div
+            aria-label="服务状态摘要"
+            className="grid grid-cols-4 gap-1 rounded-md border border-border bg-surface/50 px-2 py-1.5 font-mono text-[11px] text-muted"
+          >
+            <span className="inline-flex items-center justify-center gap-1">
+              <span
+                className={`h-1.5 w-1.5 shrink-0 rounded-full ${
+                  overview.services.db.ok
+                    ? "bg-foreground"
+                    : overview.services.db.configured
+                      ? "bg-status-danger"
+                      : "bg-subtle"
+                }`}
+                aria-hidden="true"
+              />
+              <span>DB</span>
+            </span>
+            <span className="inline-flex items-center justify-center gap-1">
+              <span
+                className={`h-1.5 w-1.5 shrink-0 rounded-full ${
+                  overview.services.redis.ok
+                    ? "bg-foreground"
+                    : overview.services.redis.configured
+                      ? "bg-status-danger"
+                      : "bg-subtle"
+                }`}
+                aria-hidden="true"
+              />
+              <span>Redis</span>
+            </span>
+            <span className="inline-flex items-center justify-center gap-1">
+              <span
+                className={`h-1.5 w-1.5 shrink-0 rounded-full ${
+                  overview.services.emailEnabled
+                    ? "bg-foreground"
+                    : "bg-subtle"
+                }`}
+                aria-hidden="true"
+              />
+              <span>邮件</span>
+            </span>
+            <span className="inline-flex items-center justify-center gap-1">
+              <span
+                className={`h-1.5 w-1.5 shrink-0 rounded-full ${
+                  overview.services.registrationPaused
+                    ? "bg-status-warning"
+                    : "bg-foreground"
+                }`}
+                aria-hidden="true"
+              />
+              <span>注册</span>
+            </span>
+          </div>
+        )}
+
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex min-w-0 items-center gap-2">
+            <span
+              aria-hidden="true"
+              className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full border border-border bg-surface font-mono text-xs font-medium uppercase text-foreground"
+            >
+              {operatorInitial}
+            </span>
+            <span className="truncate font-mono text-xs font-medium text-foreground">
+              {operatorUsername}
+            </span>
+          </div>
+
+          <button
+            type="button"
+            onClick={onToggleTheme}
+            aria-label="切换明暗主题"
+            title="切换明暗主题"
+            className="flex h-8 w-8 shrink-0 items-center justify-center rounded-md border border-border bg-background text-muted transition-colors duration-150 ease-[var(--ease-out)] hover:bg-surface-hover hover:text-foreground active:scale-95"
+          >
+            <Sun
+              className="theme-icon-dark h-3.5 w-3.5"
+              strokeWidth={1.75}
+              aria-hidden="true"
+            />
+            <Moon
+              className="theme-icon-light h-3.5 w-3.5"
+              strokeWidth={1.75}
+              aria-hidden="true"
+            />
+          </button>
+        </div>
+
+        <Link
+          href={returnHref}
+          onClick={() => onOpenChange(false)}
+          className="inline-flex h-9 w-full items-center justify-center gap-1.5 rounded-md border border-border bg-background px-3 text-xs font-medium text-foreground transition-colors duration-150 ease-[var(--ease-out)] hover:bg-surface-hover"
+        >
+          <ArrowLeft
+            className="h-3.5 w-3.5 text-muted"
+            strokeWidth={1.75}
+            aria-hidden="true"
+          />
+          <span>返回前台</span>
+        </Link>
+      </div>
+    </ModalDialog>
+  );
+}
+
 export default function AdminConsole({
   initialUser,
   initialTab = "overview",
@@ -895,13 +1081,14 @@ export default function AdminConsole({
     useState<AdminUserFilter>(initialUserFilter);
   const [catalogFilter, setCatalogFilter] =
     useState<AdminGalleryFilter>(initialGalleryFilter);
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
+  const [mobileDrawerOpen, setMobileDrawerOpen] = useState(false);
 
   const [pwDialogOpen, setPwDialogOpen] = useState(false);
   const [currentPassword, setCurrentPassword] = useState("");
   const [newPassword, setNewPassword] = useState("");
   const [pwSubmitting, setPwSubmitting] = useState(false);
   const [pwError, setPwError] = useState<string | null>(null);
-  const [pwNotice, setPwNotice] = useState<string | null>(null);
 
   const [overview, setOverview] = useState<AdminOverviewResponse | null>(null);
   const [overviewLoading, setOverviewLoading] = useState(false);
@@ -921,7 +1108,27 @@ export default function AdminConsole({
 
   useEffect(() => {
     setReturnHref(resolveAdminReturnPath());
+    setSidebarCollapsed(readAdminSidebarCollapsed());
   }, []);
+
+  const toggleSidebarCollapsed = useCallback(() => {
+    setSidebarCollapsed((prev) => {
+      const next = !prev;
+      writeAdminSidebarCollapsed(next);
+      return next;
+    });
+  }, []);
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (!isSidebarToggleShortcut(event)) return;
+      event.preventDefault();
+      toggleSidebarCollapsed();
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [toggleSidebarCollapsed]);
 
   useEffect(() => {
     setActiveTab(initialTab);
@@ -1100,7 +1307,6 @@ export default function AdminConsole({
     e.preventDefault();
     if (pwSubmitting) return;
     setPwError(null);
-    setPwNotice(null);
 
     if (!currentPassword) {
       setPwError("请输入当前初始密码");
@@ -1126,7 +1332,7 @@ export default function AdminConsole({
       setNewPassword("");
       setPwDialogOpen(false);
       await refreshSession();
-      setPwNotice("密码已更新，其他设备上的登录已自动失效");
+      toast.success("密码已更新，其他设备上的登录已自动失效");
     } finally {
       setPwSubmitting(false);
     }
@@ -1139,54 +1345,77 @@ export default function AdminConsole({
     <Tabs.Root
       value={activeTab}
       onValueChange={handleTabChange}
-      className="min-h-screen bg-background lg:grid lg:grid-cols-[220px_minmax(0,1fr)]"
+      data-sidebar-collapsed={sidebarCollapsed ? "true" : "false"}
+      className={`min-h-screen bg-background lg:grid ${
+        sidebarCollapsed
+          ? "lg:grid-cols-[64px_minmax(0,1fr)]"
+          : "lg:grid-cols-[220px_minmax(0,1fr)]"
+      }`}
     >
       <aside
         aria-label="管理后台侧栏"
-        className="flex flex-col justify-between border-b border-border bg-surface/40 lg:sticky lg:top-0 lg:h-screen lg:border-b-0 lg:border-r"
+        className="hidden flex-col justify-between border-r border-border bg-surface/40 lg:sticky lg:top-0 lg:flex lg:h-screen"
       >
         <div>
-          <div className="flex h-[52px] items-center justify-between border-b border-border px-4">
-            <div className="flex items-center gap-2">
-              <span className="text-sm font-semibold tracking-tight text-foreground">
-                Veil
-              </span>
-              <span className="rounded border border-border bg-background/80 px-1.5 py-0.5 font-mono text-[11px] leading-none text-muted">
-                管理台
-              </span>
-            </div>
+          <div
+            className={`flex h-[52px] items-center border-b border-border ${
+              sidebarCollapsed ? "justify-center px-2" : "justify-between px-4"
+            }`}
+          >
+            {!sidebarCollapsed && (
+              <div className="flex min-w-0 items-center gap-2">
+                <span className="text-sm font-semibold tracking-tight text-foreground">
+                  Veil
+                </span>
+                <span className="rounded border border-border bg-background/80 px-1.5 py-0.5 font-mono text-[11px] leading-none text-muted">
+                  管理台
+                </span>
+              </div>
+            )}
 
-            <div className="flex items-center gap-1.5">
-              <Link
-                href={returnHref}
-                className="inline-flex h-7 items-center rounded-md px-2 text-xs text-muted transition-colors duration-150 ease-[var(--ease-out)] hover:bg-surface-hover hover:text-foreground"
-              >
-                返回前台
-              </Link>
+            <div className="flex items-center gap-1">
+              {!sidebarCollapsed && (
+                <Link
+                  href={returnHref}
+                  className="inline-flex h-7 items-center rounded-md px-2 text-xs text-muted transition-colors duration-150 ease-[var(--ease-out)] hover:bg-surface-hover hover:text-foreground"
+                >
+                  返回前台
+                </Link>
+              )}
               <button
                 type="button"
-                onClick={toggleTheme}
-                aria-label="切换明暗主题"
-                title="切换明暗主题"
-                className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md border border-border bg-background text-muted transition-colors duration-150 ease-[var(--ease-out)] hover:bg-surface-hover hover:text-foreground active:scale-95 lg:hidden"
+                onClick={toggleSidebarCollapsed}
+                aria-label={sidebarCollapsed ? "展开侧栏" : "收起侧栏"}
+                aria-expanded={!sidebarCollapsed}
+                title={
+                  sidebarCollapsed
+                    ? "展开侧栏 (Ctrl/Cmd + B)"
+                    : "收起侧栏 (Ctrl/Cmd + B)"
+                }
+                className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md border border-border bg-background text-muted transition-colors duration-150 ease-[var(--ease-out)] hover:bg-surface-hover hover:text-foreground"
               >
-                <Sun
-                  className="theme-icon-dark h-3.5 w-3.5"
-                  strokeWidth={1.75}
-                  aria-hidden="true"
-                />
-                <Moon
-                  className="theme-icon-light h-3.5 w-3.5"
-                  strokeWidth={1.75}
-                  aria-hidden="true"
-                />
+                {sidebarCollapsed ? (
+                  <PanelLeftOpen
+                    className="h-3.5 w-3.5"
+                    strokeWidth={1.75}
+                    aria-hidden="true"
+                  />
+                ) : (
+                  <PanelLeftClose
+                    className="h-3.5 w-3.5"
+                    strokeWidth={1.75}
+                    aria-hidden="true"
+                  />
+                )}
               </button>
             </div>
           </div>
 
           <Tabs.List
             aria-label="管理后台栏目"
-            className="grid grid-cols-4 gap-1 px-3 py-1.5 lg:flex lg:flex-col lg:items-stretch lg:gap-0 lg:space-y-1 lg:p-2.5"
+            className={`flex flex-col items-stretch space-y-1 ${
+              sidebarCollapsed ? "p-2" : "p-2.5"
+            }`}
           >
             {ADMIN_TABS.map((tab) => {
               const Icon = TAB_ICONS[tab];
@@ -1194,22 +1423,33 @@ export default function AdminConsole({
                 <Tabs.Trigger
                   key={tab}
                   value={tab}
-                  className="group flex h-8 min-w-0 items-center justify-center gap-2 whitespace-nowrap rounded-md px-1.5 text-xs text-muted transition-colors duration-150 ease-[var(--ease-out)] hover:bg-surface-hover/70 hover:text-foreground focus-visible:outline-offset-[-2px] data-[state=active]:bg-surface data-[state=active]:font-medium data-[state=active]:text-foreground data-[state=active]:ring-1 data-[state=active]:ring-inset data-[state=active]:ring-border sm:justify-start sm:gap-2.5 sm:px-2.5 sm:text-[13px]"
+                  title={sidebarCollapsed ? TAB_LABELS[tab] : undefined}
+                  className={`group flex h-9 min-w-0 items-center whitespace-nowrap rounded-md text-[13px] text-muted transition-colors duration-150 ease-[var(--ease-out)] hover:bg-surface-hover/70 hover:text-foreground focus-visible:outline-offset-[-2px] data-[state=active]:bg-surface data-[state=active]:font-medium data-[state=active]:text-foreground data-[state=active]:ring-1 data-[state=active]:ring-inset data-[state=active]:ring-border ${
+                    sidebarCollapsed
+                      ? "justify-center px-0"
+                      : "justify-start gap-2.5 px-2.5"
+                  }`}
                 >
                   <Icon
-                    className="hidden h-4 w-4 shrink-0 text-subtle transition-colors duration-150 ease-[var(--ease-out)] group-hover:text-foreground group-data-[state=active]:text-foreground sm:block"
+                    className="h-4 w-4 shrink-0 text-subtle transition-colors duration-150 ease-[var(--ease-out)] group-hover:text-foreground group-data-[state=active]:text-foreground"
                     strokeWidth={1.75}
                     aria-hidden="true"
                   />
-                  <span>{TAB_LABELS[tab]}</span>
+                  <span className={sidebarCollapsed ? "sr-only" : undefined}>
+                    {TAB_LABELS[tab]}
+                  </span>
                 </Tabs.Trigger>
               );
             })}
           </Tabs.List>
         </div>
 
-        <div className="hidden space-y-2.5 border-t border-border p-3 lg:block">
-          {overview && (
+        <div
+          className={`space-y-2.5 border-t border-border ${
+            sidebarCollapsed ? "p-2" : "p-3"
+          }`}
+        >
+          {!sidebarCollapsed && overview && (
             <div
               aria-label="服务状态摘要"
               className="grid grid-cols-4 gap-1 rounded-md border border-border bg-background/60 px-2 py-1.5 font-mono text-[11px] text-muted"
@@ -1295,25 +1535,110 @@ export default function AdminConsole({
             </div>
           )}
 
-          <div className="flex items-center justify-between gap-2">
-            <div className="flex min-w-0 items-center gap-2">
-              <span
-                aria-hidden="true"
-                className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full border border-border bg-background font-mono text-xs font-medium uppercase text-foreground"
+          {sidebarCollapsed ? (
+            <div className="flex flex-col items-center gap-2">
+              <Link
+                href={returnHref}
+                aria-label="返回前台"
+                title="返回前台"
+                className="flex h-8 w-8 items-center justify-center rounded-md border border-border bg-background text-muted transition-colors duration-150 ease-[var(--ease-out)] hover:bg-surface-hover hover:text-foreground"
               >
-                {operatorInitial}
-              </span>
-              <span className="truncate font-mono text-xs font-medium text-foreground">
-                {activeUser.username}
-              </span>
+                <ArrowLeft
+                  className="h-3.5 w-3.5"
+                  strokeWidth={1.75}
+                  aria-hidden="true"
+                />
+              </Link>
+              <button
+                type="button"
+                onClick={toggleTheme}
+                aria-label="切换明暗主题"
+                title="切换明暗主题"
+                className="flex h-8 w-8 items-center justify-center rounded-md border border-border bg-background text-muted transition-colors duration-150 ease-[var(--ease-out)] hover:bg-surface-hover hover:text-foreground active:scale-95"
+              >
+                <Sun
+                  className="theme-icon-dark h-3.5 w-3.5"
+                  strokeWidth={1.75}
+                  aria-hidden="true"
+                />
+                <Moon
+                  className="theme-icon-light h-3.5 w-3.5"
+                  strokeWidth={1.75}
+                  aria-hidden="true"
+                />
+              </button>
             </div>
+          ) : (
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex min-w-0 items-center gap-2">
+                <span
+                  aria-hidden="true"
+                  className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full border border-border bg-background font-mono text-xs font-medium uppercase text-foreground"
+                >
+                  {operatorInitial}
+                </span>
+                <span className="truncate font-mono text-xs font-medium text-foreground">
+                  {activeUser.username}
+                </span>
+              </div>
 
+              <button
+                type="button"
+                onClick={toggleTheme}
+                aria-label="切换明暗主题"
+                title="切换明暗主题"
+                className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md border border-border bg-background text-muted transition-colors duration-150 ease-[var(--ease-out)] hover:bg-surface-hover hover:text-foreground active:scale-95"
+              >
+                <Sun
+                  className="theme-icon-dark h-3.5 w-3.5"
+                  strokeWidth={1.75}
+                  aria-hidden="true"
+                />
+                <Moon
+                  className="theme-icon-light h-3.5 w-3.5"
+                  strokeWidth={1.75}
+                  aria-hidden="true"
+                />
+              </button>
+            </div>
+          )}
+        </div>
+      </aside>
+
+      <div className="flex min-w-0 flex-col">
+        <header className="sticky top-0 z-20 flex h-[52px] items-center justify-between gap-3 border-b border-border bg-background/90 px-4 backdrop-blur-md sm:px-6">
+          <div className="flex min-w-0 items-center gap-2.5 sm:gap-3">
+            <button
+              type="button"
+              onClick={() => setMobileDrawerOpen(true)}
+              aria-label="打开导航菜单"
+              aria-expanded={mobileDrawerOpen}
+              className="flex h-8 w-8 shrink-0 items-center justify-center rounded-md border border-border bg-surface text-foreground transition-colors duration-150 ease-[var(--ease-out)] hover:bg-surface-hover lg:hidden"
+            >
+              <Menu
+                className="h-4 w-4"
+                strokeWidth={1.75}
+                aria-hidden="true"
+              />
+            </button>
+            <h1 className="truncate text-sm font-semibold tracking-tight text-foreground">
+              <span className="sr-only">管理后台 - </span>
+              {TAB_LABELS[activeTab]}
+            </h1>
+            {activeTab === "overview" && overview && (
+              <span className="hidden font-mono text-[11px] tabular-nums text-subtle sm:inline">
+                最近检查：{formatUtc8DateTime(overview.checkedAt)}
+              </span>
+            )}
+          </div>
+
+          <div className="flex items-center gap-2">
             <button
               type="button"
               onClick={toggleTheme}
               aria-label="切换明暗主题"
               title="切换明暗主题"
-              className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md border border-border bg-background text-muted transition-colors duration-150 ease-[var(--ease-out)] hover:bg-surface-hover hover:text-foreground active:scale-95"
+              className="flex h-8 w-8 shrink-0 items-center justify-center rounded-md border border-border bg-surface text-muted transition-colors duration-150 ease-[var(--ease-out)] hover:bg-surface-hover hover:text-foreground active:scale-95 lg:hidden"
             >
               <Sun
                 className="theme-icon-dark h-3.5 w-3.5"
@@ -1326,39 +1651,23 @@ export default function AdminConsole({
                 aria-hidden="true"
               />
             </button>
-          </div>
-        </div>
-      </aside>
 
-      <div className="flex min-w-0 flex-col">
-        <header className="sticky top-0 z-20 flex h-[52px] items-center justify-between gap-3 border-b border-border bg-background/90 px-4 backdrop-blur-md sm:px-6">
-          <div className="flex min-w-0 items-center gap-3">
-            <h1 className="truncate text-sm font-semibold tracking-tight text-foreground">
-              <span className="sr-only">管理后台 - </span>
-              {TAB_LABELS[activeTab]}
-            </h1>
-            {activeTab === "overview" && overview && (
-              <span className="hidden font-mono text-[11px] tabular-nums text-subtle sm:inline">
-                最近检查：{formatUtc8DateTime(overview.checkedAt)}
-              </span>
-            )}
+            <button
+              type="button"
+              onClick={handleManualRefresh}
+              disabled={isRefreshing}
+              className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-md border border-border bg-surface px-3 text-xs font-medium text-foreground transition-colors duration-150 ease-[var(--ease-out)] hover:bg-surface-hover active:scale-95 disabled:opacity-60"
+            >
+              <RefreshCw
+                className={`h-3.5 w-3.5 text-muted ${
+                  isRefreshing ? "animate-spin" : ""
+                }`}
+                strokeWidth={1.75}
+                aria-hidden="true"
+              />
+              <span>刷新数据</span>
+            </button>
           </div>
-
-          <button
-            type="button"
-            onClick={handleManualRefresh}
-            disabled={isRefreshing}
-            className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-md border border-border bg-surface px-3 text-xs font-medium text-foreground transition-colors duration-150 ease-[var(--ease-out)] hover:bg-surface-hover active:scale-95 disabled:opacity-60"
-          >
-            <RefreshCw
-              className={`h-3.5 w-3.5 text-muted ${
-                isRefreshing ? "animate-spin" : ""
-              }`}
-              strokeWidth={1.75}
-              aria-hidden="true"
-            />
-            <span>刷新数据</span>
-          </button>
         </header>
 
         {activeUser.mustChangePassword && (
@@ -1390,30 +1699,6 @@ export default function AdminConsole({
               className="inline-flex h-7 shrink-0 items-center rounded-md border border-status-warning/40 bg-background px-2.5 text-xs font-medium text-foreground transition-colors duration-150 ease-[var(--ease-out)] hover:bg-surface-hover active:scale-95"
             >
               立即修改
-            </button>
-          </div>
-        )}
-
-        {pwNotice && !activeUser.mustChangePassword && (
-          <div
-            role="status"
-            className="flex items-center justify-between gap-3 border-b border-border bg-surface/50 px-4 py-2 text-xs text-foreground sm:px-6"
-          >
-            <div className="flex items-center gap-2">
-              <CheckCircle2
-                className="h-3.5 w-3.5 shrink-0 text-foreground"
-                strokeWidth={1.75}
-                aria-hidden="true"
-              />
-              <span>{pwNotice}</span>
-            </div>
-            <button
-              type="button"
-              onClick={() => setPwNotice(null)}
-              aria-label="关闭提示"
-              className="flex h-6 w-6 items-center justify-center rounded-md text-muted transition-colors hover:bg-surface-hover hover:text-foreground"
-            >
-              <X className="h-3.5 w-3.5" strokeWidth={1.75} aria-hidden="true" />
             </button>
           </div>
         )}
@@ -1464,6 +1749,17 @@ export default function AdminConsole({
           )}
         </Tabs.Content>
       </div>
+
+      <AdminMobileNavDrawer
+        open={mobileDrawerOpen}
+        activeTab={activeTab}
+        operatorUsername={activeUser.username}
+        returnHref={returnHref}
+        overview={overview}
+        onOpenChange={setMobileDrawerOpen}
+        onSelectTab={handleTabChange}
+        onToggleTheme={toggleTheme}
+      />
 
       {activeUser.mustChangePassword && (
         <AdminInitialPasswordDialog

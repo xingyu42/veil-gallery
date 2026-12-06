@@ -133,3 +133,109 @@ export async function requestAdminJson<T>(
     return { ok: false, error: ACCOUNT_UNAVAILABLE_MESSAGE };
   }
 }
+
+export interface AdminBatchItemOutcome {
+  ok: boolean;
+  error?: string;
+  skipped?: boolean;
+}
+
+export interface AdminBatchResult<TItem> {
+  total: number;
+  succeeded: number;
+  failed: number;
+  skipped: number;
+  errors: Array<{ item: TItem; error: string }>;
+}
+
+/**
+ * Execute administrative mutations sequentially over a selected list so each
+ * actual change records its own audit entry without overwhelming upstream limits.
+ */
+export async function runAdminBatch<TItem>(
+  items: readonly TItem[],
+  worker: (item: TItem) => Promise<AdminBatchItemOutcome>,
+  options: {
+    onProgress?: (completed: number, total: number) => void;
+  } = {}
+): Promise<AdminBatchResult<TItem>> {
+  const total = items.length;
+  let succeeded = 0;
+  let failed = 0;
+  let skipped = 0;
+  const errors: Array<{ item: TItem; error: string }> = [];
+
+  for (let i = 0; i < total; i += 1) {
+    const item = items[i]!;
+    const outcome = await worker(item);
+    if (outcome.ok) {
+      if (outcome.skipped) {
+        skipped += 1;
+      } else {
+        succeeded += 1;
+      }
+    } else {
+      failed += 1;
+      errors.push({
+        item,
+        error: outcome.error || "操作失败",
+      });
+    }
+    options.onProgress?.(i + 1, total);
+  }
+
+  return { total, succeeded, failed, skipped, errors };
+}
+
+export interface AdminBatchSummary {
+  tone: "success" | "warning" | "error";
+  message: string;
+}
+
+/**
+ * Build a concise, jargon-free summary toast for completed admin batch actions.
+ */
+export function formatBatchSummary(
+  actionLabel: string,
+  counts: { succeeded: number; failed: number; skipped?: number }
+): AdminBatchSummary {
+  const skipped = counts.skipped ?? 0;
+
+  if (counts.succeeded === 0 && counts.failed === 0) {
+    if (skipped > 0) {
+      return {
+        tone: "warning",
+        message: `未执行变更：所选 ${skipped} 项均无需${actionLabel}`,
+      };
+    }
+    return {
+      tone: "warning",
+      message: `未执行${actionLabel}`,
+    };
+  }
+
+  if (counts.failed === 0) {
+    return {
+      tone: "success",
+      message:
+        skipped > 0
+          ? `已${actionLabel} ${counts.succeeded} 项（跳过 ${skipped} 项）`
+          : `已${actionLabel} ${counts.succeeded} 项`,
+    };
+  }
+
+  if (counts.succeeded === 0) {
+    return {
+      tone: "error",
+      message: `${actionLabel}失败（共 ${counts.failed} 项）`,
+    };
+  }
+
+  return {
+    tone: "warning",
+    message:
+      skipped > 0
+        ? `${actionLabel}完成：成功 ${counts.succeeded} 项，失败 ${counts.failed} 项，跳过 ${skipped} 项`
+        : `${actionLabel}完成：成功 ${counts.succeeded} 项，失败 ${counts.failed} 项`,
+  };
+}

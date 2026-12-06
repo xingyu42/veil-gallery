@@ -66,6 +66,7 @@ describe("Account & Personal Library architectural boundaries", () => {
     const clientSafeModules = [
       resolve(ROOT, "src/lib/account-types.ts"),
       resolve(ROOT, "src/lib/admin-client.ts"),
+      resolve(ROOT, "src/lib/admin-sidebar.ts"),
       resolve(ROOT, "src/lib/cover-ratio.ts"),
       resolve(ROOT, "src/lib/feed-scroll-cache.ts"),
       resolve(ROOT, "src/lib/gallery-reading-mode.ts"),
@@ -80,6 +81,7 @@ describe("Account & Personal Library architectural boundaries", () => {
       resolve(ROOT, "src/lib/search-history.ts"),
       resolve(ROOT, "src/lib/search-jump.ts"),
       resolve(ROOT, "src/lib/use-me-collection.ts"),
+      resolve(ROOT, "src/lib/use-shift-range-selection.ts"),
     ];
 
     for (const file of listFiles(resolve(ROOT, "src"))) {
@@ -145,11 +147,14 @@ describe("Account & Personal Library architectural boundaries", () => {
       "src/components/RelatedGalleries.tsx",
       "src/components/AdminMembersTab.tsx",
       "src/components/AdminCatalogTab.tsx",
+      "src/components/AdminBatchActionBar.tsx",
       "src/components/AdminOverviewCharts.tsx",
       "src/components/AdminStatusPill.tsx",
       "src/components/AdminStickyTableWrap.tsx",
+      "src/components/ToasterProvider.tsx",
       "src/lib/account-types.ts",
       "src/lib/admin-client.ts",
+      "src/lib/admin-sidebar.ts",
       "src/lib/feed-scroll-cache.ts",
       "src/lib/gallery-reading-mode.ts",
       "src/lib/in-app-navigation.ts",
@@ -161,6 +166,7 @@ describe("Account & Personal Library architectural boundaries", () => {
       "src/lib/popular-periods.ts",
       "src/lib/search-history.ts",
       "src/lib/search-jump.ts",
+      "src/lib/use-shift-range-selection.ts",
     ];
 
     for (const rel of uiFiles) {

@@ -1,7 +1,6 @@
 "use client";
 
 import {
-  CheckCircle2,
   Flame,
   Layers,
   Loader2,
@@ -13,9 +12,11 @@ import {
   useCallback,
   useEffect,
   useId,
+  useMemo,
   useRef,
   useState,
 } from "react";
+import { toast } from "sonner";
 import type {
   AdminGalleriesResponse,
   AdminGalleryFilter,
@@ -25,7 +26,16 @@ import type {
   AdminPopularResponse,
   AdminPopularWindow,
 } from "@/lib/account-types";
-import { requestAdminJson } from "@/lib/admin-client";
+import {
+  formatBatchSummary,
+  requestAdminJson,
+  runAdminBatch,
+} from "@/lib/admin-client";
+import {
+  preventShiftTextSelection,
+  useShiftRangeSelection,
+} from "@/lib/use-shift-range-selection";
+import AdminBatchActionBar from "./AdminBatchActionBar";
 import AdminStatusPill from "./AdminStatusPill";
 import AdminStickyTableWrap from "./AdminStickyTableWrap";
 import ModalDialog, { ModalDialogClose } from "./ModalDialog";
@@ -252,6 +262,98 @@ export function AdminRemovePopularDialog({
   );
 }
 
+export function AdminBatchHideGalleriesDialog({
+  open,
+  eligibleCount,
+  skippedCount,
+  reason,
+  submitting,
+  error,
+  onReasonChange,
+  onOpenChange,
+  onConfirm,
+}: {
+  open: boolean;
+  eligibleCount: number;
+  skippedCount: number;
+  reason: string;
+  submitting: boolean;
+  error: string | null;
+  onReasonChange: (next: string) => void;
+  onOpenChange: (open: boolean) => void;
+  onConfirm: () => void;
+}) {
+  const reasonInputId = useId();
+  return (
+    <ModalDialog
+      open={open}
+      onOpenChange={onOpenChange}
+      title={`批量屏蔽 ${eligibleCount} 套图集`}
+      description="屏蔽后所选图集将立即从首页、搜索、热门榜单、个人列表及详情页隐藏，且每套实际变更都会写入操作审计日志。"
+      variant="admin"
+      closeLabel="关闭弹窗"
+      closeDisabled={submitting}
+    >
+      {skippedCount > 0 && (
+        <p className="mt-3 rounded-md border border-border bg-surface px-3 py-2 text-xs tabular-nums text-muted">
+          已自动跳过 {skippedCount} 套已屏蔽图集。
+        </p>
+      )}
+
+      <div className="mt-4">
+        <label
+          htmlFor={reasonInputId}
+          className="mb-1.5 block text-xs font-medium text-muted"
+        >
+          批量屏蔽原因（可选）
+        </label>
+        <input
+          id={reasonInputId}
+          type="text"
+          value={reason}
+          onChange={(e) => onReasonChange(e.target.value)}
+          maxLength={200}
+          disabled={submitting}
+          placeholder="例如：批量清理缺图、坏图或内容不适"
+          className="h-9 w-full rounded-md border border-border bg-surface px-3 text-xs text-foreground placeholder:text-subtle transition-colors duration-150 ease-[var(--ease-out)] hover:bg-surface-hover focus:border-foreground/40 focus:bg-surface-hover disabled:opacity-60"
+        />
+      </div>
+
+      {error && (
+        <div
+          role="alert"
+          className="mt-3 rounded-md border border-status-danger/30 bg-status-danger/10 px-3 py-2 text-xs text-status-danger"
+        >
+          {error}
+        </div>
+      )}
+
+      <div className="mt-5 flex items-center justify-end gap-2">
+        <ModalDialogClose asChild>
+          <button
+            type="button"
+            disabled={submitting}
+            className="inline-flex h-9 items-center justify-center rounded-md border border-border bg-surface px-3.5 text-xs font-medium text-foreground transition-colors duration-150 ease-[var(--ease-out)] hover:bg-surface-hover disabled:opacity-60"
+          >
+            取消
+          </button>
+        </ModalDialogClose>
+        <button
+          type="button"
+          disabled={submitting || eligibleCount <= 0}
+          onClick={onConfirm}
+          className="inline-flex h-9 items-center justify-center gap-1.5 rounded-md border border-status-danger/30 bg-status-danger/15 px-3.5 text-xs font-medium text-status-danger transition-colors duration-150 ease-[var(--ease-out)] hover:bg-status-danger/25 disabled:opacity-60"
+        >
+          {submitting && (
+            <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+          )}
+          <span>确认批量屏蔽</span>
+        </button>
+      </div>
+    </ModalDialog>
+  );
+}
+
 export function AdminCatalogSection({
   galleries,
   filter,
@@ -260,8 +362,13 @@ export function AdminCatalogSection({
   offset,
   loading,
   error,
-  notice,
   busyGalleryIds,
+  selectedIds,
+  allSelected = false,
+  someSelected = false,
+  batchBusy = false,
+  onToggleItem,
+  onToggleAll,
   onFilterChange,
   onQueryInputChange,
   onSearchSubmit,
@@ -279,8 +386,13 @@ export function AdminCatalogSection({
   offset: number;
   loading: boolean;
   error: string | null;
-  notice: string | null;
   busyGalleryIds: ReadonlySet<number>;
+  selectedIds?: ReadonlySet<number>;
+  allSelected?: boolean;
+  someSelected?: boolean;
+  batchBusy?: boolean;
+  onToggleItem?: (galleryId: number, shiftKey: boolean) => void;
+  onToggleAll?: () => void;
   onFilterChange: (next: AdminGalleryFilter) => void;
   onQueryInputChange: (next: string) => void;
   onSearchSubmit: (e: FormEvent<HTMLFormElement>) => void;
@@ -404,20 +516,6 @@ export function AdminCatalogSection({
         </form>
       </div>
 
-      {notice && (
-        <div
-          role="status"
-          className="flex items-center gap-2 border-b border-border bg-surface/60 px-4 py-2.5 text-xs text-foreground sm:px-6"
-        >
-          <CheckCircle2
-            className="h-3.5 w-3.5 shrink-0 text-foreground"
-            strokeWidth={1.75}
-            aria-hidden="true"
-          />
-          <span>{notice}</span>
-        </div>
-      )}
-
       {error && (
         <div
           role="alert"
@@ -455,17 +553,36 @@ export function AdminCatalogSection({
         <AdminStickyTableWrap surface="background">
           <table className="w-full min-w-[860px] table-fixed border-separate border-spacing-0 text-left text-xs [&_tbody_tr:not(:last-child)_td]:border-b [&_tbody_tr:not(:last-child)_td]:border-border/60 [&_thead_th]:border-b [&_thead_th]:border-border">
             <colgroup>
-              <col className="w-[92px]" />
+              <col className="w-[44px]" />
+              <col className="w-[84px]" />
               <col />
-              <col className="w-[136px]" />
-              <col className="w-[96px]" />
-              <col className="w-[164px]" />
-              <col className="w-[80px]" />
+              <col className="w-[132px]" />
+              <col className="w-[92px]" />
+              <col className="w-[160px]" />
+              <col className="w-[76px]" />
               <col className="w-[184px]" />
             </colgroup>
             <thead>
               <tr className="admin-sticky-head-row text-[11px] font-medium text-muted">
-                <th className="py-2.5 pl-4 pr-3 font-medium sm:pl-6">编号</th>
+                <th className="py-2.5 pl-4 pr-1 text-center font-medium sm:pl-6">
+                  <input
+                    type="checkbox"
+                    ref={(el) => {
+                      if (el) {
+                        el.indeterminate = Boolean(someSelected && !allSelected);
+                      }
+                    }}
+                    checked={allSelected}
+                    aria-checked={
+                      allSelected ? "true" : someSelected ? "mixed" : "false"
+                    }
+                    aria-label="全选当前页图集"
+                    disabled={batchBusy || galleries.items.length === 0}
+                    onChange={() => onToggleAll?.()}
+                    className="h-3.5 w-3.5 align-middle accent-current disabled:opacity-40"
+                  />
+                </th>
+                <th className="px-2.5 py-2.5 font-medium">编号</th>
                 <th className="px-3 py-2.5 font-medium">标题</th>
                 <th className="px-3 py-2.5 font-medium">分类</th>
                 <th className="px-3 py-2.5 text-right font-medium">张数</th>
@@ -478,11 +595,31 @@ export function AdminCatalogSection({
             </thead>
             <tbody>
               {galleries.items.map((item) => {
-                const isBusy = busyGalleryIds.has(item.id);
+                const isBusy = batchBusy || busyGalleryIds.has(item.id);
                 const isHidden = item.hiddenAt !== null;
+                const isSelected = selectedIds?.has(item.id) ?? false;
                 return (
-                  <tr key={item.id} className="admin-sticky-row">
-                    <td className="whitespace-nowrap py-3 pl-4 pr-3 align-middle font-mono tabular-nums text-muted sm:pl-6">
+                  <tr
+                    key={item.id}
+                    data-selected={isSelected ? "true" : undefined}
+                    className="admin-sticky-row"
+                  >
+                    <td className="py-3 pl-4 pr-1 text-center align-middle sm:pl-6">
+                      <input
+                        type="checkbox"
+                        checked={isSelected}
+                        aria-label={`选择图集 #${item.id}`}
+                        disabled={batchBusy}
+                        onMouseDown={preventShiftTextSelection}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onToggleItem?.(item.id, e.shiftKey);
+                        }}
+                        onChange={() => {}}
+                        className="h-3.5 w-3.5 align-middle accent-current disabled:opacity-40"
+                      />
+                    </td>
+                    <td className="whitespace-nowrap px-2.5 py-3 align-middle font-mono tabular-nums text-muted">
                       {isHidden ? (
                         `#${item.id}`
                       ) : (
@@ -583,7 +720,6 @@ export function AdminPopularSection({
   board,
   loading,
   error,
-  notice,
   busyGalleryIds,
   onWindowChange,
   onRetry,
@@ -594,7 +730,6 @@ export function AdminPopularSection({
   board: AdminPopularResponse | null;
   loading: boolean;
   error: string | null;
-  notice: string | null;
   busyGalleryIds: ReadonlySet<number>;
   onWindowChange: (next: AdminPopularWindow) => void;
   onRetry: () => void;
@@ -643,20 +778,6 @@ export function AdminPopularSection({
           })}
         </div>
       </div>
-
-      {notice && (
-        <div
-          role="status"
-          className="flex items-center gap-2 border-b border-border bg-surface/60 px-4 py-2.5 text-xs text-foreground sm:px-6"
-        >
-          <CheckCircle2
-            className="h-3.5 w-3.5 shrink-0 text-foreground"
-            strokeWidth={1.75}
-            aria-hidden="true"
-          />
-          <span>{notice}</span>
-        </div>
-      )}
 
       {error && (
         <div
@@ -829,7 +950,6 @@ export default function AdminCatalogTab({
   );
   const [galleriesLoading, setGalleriesLoading] = useState(false);
   const [galleriesError, setGalleriesError] = useState<string | null>(null);
-  const [catalogNotice, setCatalogNotice] = useState<string | null>(null);
   const [busyCatalogIds, setBusyCatalogIds] = useState<Set<number>>(
     () => new Set()
   );
@@ -842,13 +962,20 @@ export default function AdminCatalogTab({
   const [hideSubmitting, setHideSubmitting] = useState(false);
   const [hideError, setHideError] = useState<string | null>(null);
 
+  const [batchHideOpen, setBatchHideOpen] = useState(false);
+  const [batchHideReason, setBatchHideReason] = useState("");
+  const [batchHideError, setBatchHideError] = useState<string | null>(null);
+  const [batchBusy, setBatchBusy] = useState(false);
+  const [batchProgressText, setBatchProgressText] = useState<string | null>(
+    null
+  );
+
   const [popularWindow, setPopularWindow] = useState<AdminPopularWindow>("day");
   const [popularBoard, setPopularBoard] = useState<AdminPopularResponse | null>(
     null
   );
   const [popularLoading, setPopularLoading] = useState(false);
   const [popularError, setPopularError] = useState<string | null>(null);
-  const [popularNotice, setPopularNotice] = useState<string | null>(null);
   const [busyPopularIds, setBusyPopularIds] = useState<Set<number>>(
     () => new Set()
   );
@@ -963,8 +1090,6 @@ export default function AdminCatalogTab({
 
   const handleRefreshGallery = useCallback(async (galleryId: number) => {
     setCatalogBusy(galleryId, true);
-    setGalleriesError(null);
-    setCatalogNotice(null);
 
     const res = await requestAdminJson<{
       ok: boolean;
@@ -976,7 +1101,7 @@ export default function AdminCatalogTab({
 
     setCatalogBusy(galleryId, false);
     if (!res.ok) {
-      if (res.error) setGalleriesError(res.error);
+      if (res.error) toast.error(res.error);
       return;
     }
 
@@ -1009,14 +1134,13 @@ export default function AdminCatalogTab({
           }
         : prev
     );
-    setCatalogNotice(`已刷新图集 #${galleryId} 元数据`);
+    toast.success(`已刷新图集 #${galleryId} 元数据`);
   }, []);
 
   const handleConfirmHide = useCallback(async () => {
     if (!hideTarget || hideSubmitting) return;
     setHideSubmitting(true);
     setHideError(null);
-    setCatalogNotice(null);
 
     const trimmedReason = hideReason.trim();
     const res = await requestAdminJson<{ ok: boolean; hidden: boolean }>(
@@ -1038,7 +1162,7 @@ export default function AdminCatalogTab({
     const targetId = hideTarget.id;
     setHideTarget(null);
     setHideReason("");
-    setCatalogNotice(`已屏蔽图集 #${targetId}`);
+    toast.success(`已屏蔽图集 #${targetId}`);
 
     if (filter === "unenriched") {
       void loadGalleries(filter, submittedQuery, offset);
@@ -1071,8 +1195,6 @@ export default function AdminCatalogTab({
   const handleUnhideGallery = useCallback(
     async (galleryId: number) => {
       setCatalogBusy(galleryId, true);
-      setGalleriesError(null);
-      setCatalogNotice(null);
 
       const res = await requestAdminJson<{ ok: boolean; hidden: boolean }>(
         `/api/admin/galleries/${galleryId}/hide`,
@@ -1081,11 +1203,11 @@ export default function AdminCatalogTab({
 
       setCatalogBusy(galleryId, false);
       if (!res.ok) {
-        if (res.error) setGalleriesError(res.error);
+        if (res.error) toast.error(res.error);
         return;
       }
 
-      setCatalogNotice(`已恢复图集 #${galleryId} 展示`);
+      toast.success(`已恢复图集 #${galleryId} 展示`);
       if (filter === "hidden") {
         void loadGalleries(filter, submittedQuery, offset);
       } else {
@@ -1119,7 +1241,6 @@ export default function AdminCatalogTab({
       if (!removeTarget || removeSubmitting) return;
       setRemoveSubmitting(true);
       setRemoveError(null);
-      setPopularNotice(null);
 
       const targetId = removeTarget.galleryId;
       const res = await requestAdminJson<{ ok: boolean }>(
@@ -1134,7 +1255,7 @@ export default function AdminCatalogTab({
       }
 
       setRemoveTarget(null);
-      setPopularNotice(
+      toast.success(
         targetWindow === "all_windows"
           ? `已将图集 #${targetId} 移出全部四个榜单`
           : `已将图集 #${targetId} 移出${POPULAR_WINDOW_LABELS[popularWindow]}`
@@ -1156,8 +1277,6 @@ export default function AdminCatalogTab({
 
   const handleRecalibrateLikes = useCallback(async (galleryId: number) => {
     setPopularBusy(galleryId, true);
-    setPopularError(null);
-    setPopularNotice(null);
 
     const res = await requestAdminJson<{
       galleryId: number;
@@ -1169,7 +1288,7 @@ export default function AdminCatalogTab({
 
     setPopularBusy(galleryId, false);
     if (!res.ok) {
-      if (res.error) setPopularError(res.error);
+      if (res.error) toast.error(res.error);
       return;
     }
 
@@ -1196,10 +1315,229 @@ export default function AdminCatalogTab({
           }
         : prev
     );
-    setPopularNotice(
+    toast.success(
       `图集 #${galleryId} 点赞数已校准为 ${nextCount.toLocaleString()}`
     );
   }, []);
+
+  const galleryItems = useMemo(() => galleries?.items ?? [], [galleries]);
+  const orderedGalleryIds = useMemo(
+    () => galleryItems.map((item) => item.id),
+    [galleryItems]
+  );
+  const catalogSelection = useShiftRangeSelection<number>({
+    orderedIds: orderedGalleryIds,
+    resetKey: `${filter}:${submittedQuery}:${offset}`,
+  });
+
+  const selectedGalleries = useMemo(
+    () => galleryItems.filter((item) => catalogSelection.selectedIds.has(item.id)),
+    [catalogSelection.selectedIds, galleryItems]
+  );
+  const visibleSelectedGalleries = useMemo(
+    () => selectedGalleries.filter((item) => item.hiddenAt === null),
+    [selectedGalleries]
+  );
+  const hiddenSelectedGalleries = useMemo(
+    () => selectedGalleries.filter((item) => item.hiddenAt !== null),
+    [selectedGalleries]
+  );
+
+  const emitBatchToast = useCallback(
+    (actionLabel: string, counts: { succeeded: number; failed: number; skipped?: number }) => {
+      const summary = formatBatchSummary(actionLabel, counts);
+      if (summary.tone === "success") {
+        toast.success(summary.message);
+      } else if (summary.tone === "warning") {
+        toast.warning(summary.message);
+      } else {
+        toast.error(summary.message);
+      }
+    },
+    []
+  );
+
+  const handleConfirmBatchHide = useCallback(async () => {
+    if (batchBusy || visibleSelectedGalleries.length === 0) return;
+    setBatchBusy(true);
+    setBatchHideError(null);
+    setBatchProgressText(`处理中 0 / ${visibleSelectedGalleries.length}`);
+
+    const trimmedReason = batchHideReason.trim();
+    const skippedCount = hiddenSelectedGalleries.length;
+    try {
+      const result = await runAdminBatch(
+        visibleSelectedGalleries,
+        async (item) => {
+          const res = await requestAdminJson<{ ok: boolean; hidden: boolean }>(
+            `/api/admin/galleries/${item.id}/hide`,
+            {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify(
+                trimmedReason ? { reason: trimmedReason } : {}
+              ),
+              fallbackError: "屏蔽失败",
+            }
+          );
+          if (!res.ok) return { ok: false, error: res.error };
+          return { ok: true };
+        },
+        {
+          onProgress: (done, total) => {
+            setBatchProgressText(`处理中 ${done} / ${total}`);
+          },
+        }
+      );
+
+      setBatchHideOpen(false);
+      setBatchHideReason("");
+      catalogSelection.clear();
+      emitBatchToast("屏蔽图集", {
+        succeeded: result.succeeded,
+        failed: result.failed,
+        skipped: skippedCount,
+      });
+      await Promise.all([
+        loadGalleries(filter, submittedQuery, offset),
+        loadPopular(popularWindow),
+      ]);
+    } finally {
+      setBatchBusy(false);
+      setBatchProgressText(null);
+    }
+  }, [
+    batchBusy,
+    batchHideReason,
+    catalogSelection,
+    emitBatchToast,
+    filter,
+    hiddenSelectedGalleries.length,
+    loadGalleries,
+    loadPopular,
+    offset,
+    popularWindow,
+    submittedQuery,
+    visibleSelectedGalleries,
+  ]);
+
+  const handleBatchUnhide = useCallback(async () => {
+    if (batchBusy || hiddenSelectedGalleries.length === 0) return;
+    setBatchBusy(true);
+    setBatchProgressText(`处理中 0 / ${hiddenSelectedGalleries.length}`);
+
+    const skippedCount = visibleSelectedGalleries.length;
+    try {
+      const result = await runAdminBatch(
+        hiddenSelectedGalleries,
+        async (item) => {
+          const res = await requestAdminJson<{ ok: boolean; hidden: boolean }>(
+            `/api/admin/galleries/${item.id}/hide`,
+            { method: "DELETE", fallbackError: "恢复失败" }
+          );
+          if (!res.ok) return { ok: false, error: res.error };
+          return { ok: true };
+        },
+        {
+          onProgress: (done, total) => {
+            setBatchProgressText(`处理中 ${done} / ${total}`);
+          },
+        }
+      );
+
+      catalogSelection.clear();
+      emitBatchToast("恢复展示", {
+        succeeded: result.succeeded,
+        failed: result.failed,
+        skipped: skippedCount,
+      });
+      await Promise.all([
+        loadGalleries(filter, submittedQuery, offset),
+        loadPopular(popularWindow),
+      ]);
+    } finally {
+      setBatchBusy(false);
+      setBatchProgressText(null);
+    }
+  }, [
+    batchBusy,
+    catalogSelection,
+    emitBatchToast,
+    filter,
+    hiddenSelectedGalleries,
+    loadGalleries,
+    loadPopular,
+    offset,
+    popularWindow,
+    submittedQuery,
+    visibleSelectedGalleries.length,
+  ]);
+
+  const handleBatchRefresh = useCallback(async () => {
+    if (batchBusy || selectedGalleries.length === 0) return;
+    setBatchBusy(true);
+    setBatchProgressText(`处理中 0 / ${selectedGalleries.length}`);
+
+    try {
+      const result = await runAdminBatch(
+        selectedGalleries,
+        async (item) => {
+          const res = await requestAdminJson<{
+            ok: boolean;
+            gallery: AdminGallerySummary;
+          }>(`/api/admin/galleries/${item.id}/refresh`, {
+            method: "POST",
+            fallbackError: "刷新失败",
+          });
+          if (!res.ok) return { ok: false, error: res.error };
+          const updated = res.data.gallery;
+          setGalleries((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  items: prev.items.map((row) =>
+                    row.id === item.id ? updated : row
+                  ),
+                }
+              : prev
+          );
+          setPopularBoard((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  items: prev.items.map((row) =>
+                    row.galleryId === item.id
+                      ? {
+                          ...row,
+                          title: updated.title,
+                          category: updated.category,
+                          imageCount: updated.imageCount,
+                          coverId: updated.coverImageId,
+                        }
+                      : row
+                  ),
+                }
+              : prev
+          );
+          return { ok: true };
+        },
+        {
+          onProgress: (done, total) => {
+            setBatchProgressText(`处理中 ${done} / ${total}`);
+          },
+        }
+      );
+
+      catalogSelection.clear();
+      emitBatchToast("刷新元数据", {
+        succeeded: result.succeeded,
+        failed: result.failed,
+      });
+    } finally {
+      setBatchBusy(false);
+      setBatchProgressText(null);
+    }
+  }, [batchBusy, catalogSelection, emitBatchToast, selectedGalleries]);
 
   const { showCatalog, showPopular } = getCatalogViewPanels(viewMode);
 
@@ -1245,8 +1583,13 @@ export default function AdminCatalogTab({
           offset={offset}
           loading={galleriesLoading}
           error={galleriesError}
-          notice={catalogNotice}
           busyGalleryIds={busyCatalogIds}
+          selectedIds={catalogSelection.selectedIds}
+          allSelected={catalogSelection.allSelected}
+          someSelected={catalogSelection.someSelected}
+          batchBusy={batchBusy}
+          onToggleItem={catalogSelection.toggleItem}
+          onToggleAll={catalogSelection.toggleAll}
           onFilterChange={(next) => {
             setFilter(next);
             setOffset(0);
@@ -1288,7 +1631,6 @@ export default function AdminCatalogTab({
           board={popularBoard}
           loading={popularLoading}
           error={popularError}
-          notice={popularNotice}
           busyGalleryIds={busyPopularIds}
           onWindowChange={(next) => setPopularWindow(next)}
           onRetry={() => void loadPopular(popularWindow)}
@@ -1299,6 +1641,62 @@ export default function AdminCatalogTab({
           onRecalibrateLikes={(id) => void handleRecalibrateLikes(id)}
         />
       )}
+
+      {showCatalog && (
+        <AdminBatchActionBar
+          selectedCount={catalogSelection.selectedCount}
+          totalCount={catalogSelection.totalSelectable}
+          busy={batchBusy}
+          progressText={batchProgressText}
+          onClear={catalogSelection.clear}
+        >
+          <button
+            type="button"
+            disabled={batchBusy || selectedGalleries.length === 0}
+            onClick={() => void handleBatchRefresh()}
+            className="inline-flex h-7 items-center justify-center rounded-md border border-border bg-background px-2.5 text-xs font-medium text-foreground transition-colors duration-150 ease-[var(--ease-out)] hover:bg-surface-hover disabled:opacity-40"
+          >
+            批量刷新元数据
+          </button>
+          <button
+            type="button"
+            disabled={batchBusy || hiddenSelectedGalleries.length === 0}
+            onClick={() => void handleBatchUnhide()}
+            className="inline-flex h-7 items-center justify-center rounded-md border border-border bg-background px-2.5 text-xs font-medium text-foreground transition-colors duration-150 ease-[var(--ease-out)] hover:bg-surface-hover disabled:opacity-40"
+          >
+            批量恢复
+          </button>
+          <button
+            type="button"
+            disabled={batchBusy || visibleSelectedGalleries.length === 0}
+            onClick={() => {
+              setBatchHideError(null);
+              setBatchHideReason("");
+              setBatchHideOpen(true);
+            }}
+            className="inline-flex h-7 items-center justify-center rounded-md border border-status-danger/30 bg-status-danger/15 px-2.5 text-xs font-medium text-status-danger transition-colors duration-150 ease-[var(--ease-out)] hover:bg-status-danger/25 disabled:opacity-40"
+          >
+            批量屏蔽
+          </button>
+        </AdminBatchActionBar>
+      )}
+
+      <AdminBatchHideGalleriesDialog
+        open={batchHideOpen}
+        eligibleCount={visibleSelectedGalleries.length}
+        skippedCount={hiddenSelectedGalleries.length}
+        reason={batchHideReason}
+        submitting={batchBusy}
+        error={batchHideError}
+        onReasonChange={setBatchHideReason}
+        onOpenChange={(open) => {
+          if (!open && !batchBusy) {
+            setBatchHideOpen(false);
+            setBatchHideError(null);
+          }
+        }}
+        onConfirm={() => void handleConfirmBatchHide()}
+      />
 
       <AdminHideGalleryDialog
         target={hideTarget}

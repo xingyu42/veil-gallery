@@ -13,7 +13,7 @@ export interface ModalDialogProps {
   onOpenChange: (open: boolean) => void;
   title: ReactNode;
   description?: ReactNode;
-  children: ReactNode;
+  children?: ReactNode;
   /** Surface style: storefront rounded card (`default`) vs sharp admin workbench (`admin`). */
   variant?: "default" | "admin";
   /** Positioning and motion preset: centered modal (`center`), bottom drawer (`bottom`), or left drawer (`left`). */
@@ -47,12 +47,12 @@ export default function ModalDialog({
 
   let placementClass: string;
   if (placement === "bottom") {
-    placementClass = `max-h-[85dvh] w-full overflow-y-auto border-t border-border bg-surface px-4 pt-4 pb-[calc(1rem+env(safe-area-inset-bottom))] text-foreground ${
+    placementClass = `max-h-[85dvh] w-full overflow-y-auto border-t border-border bg-surface px-4 pt-4 pb-[calc(1rem+env(safe-area-inset-bottom))] text-foreground shadow-none ${
       isAdmin ? "rounded-t-lg" : "rounded-t-2xl"
     }`;
   } else if (placement === "left") {
     placementClass =
-      "h-dvh w-[min(18rem,85vw)] overflow-y-auto border-r border-border bg-surface p-4 pb-[calc(1rem+env(safe-area-inset-bottom))] text-foreground";
+      "flex h-dvh w-[min(18rem,85vw)] flex-col overflow-y-auto border-r border-border bg-surface p-4 pb-[calc(1rem+env(safe-area-inset-bottom))] text-foreground shadow-none";
   } else {
     const panelVariantClass = isAdmin
       ? "max-w-md rounded-lg p-6"
