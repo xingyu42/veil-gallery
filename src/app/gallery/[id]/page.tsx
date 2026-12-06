@@ -7,9 +7,13 @@ import { getGallery } from "@/lib/api";
 import GalleryEngagementBar from "@/components/GalleryEngagementBar";
 import GalleryImages from "@/components/GalleryImages";
 import GalleryViewTracker from "@/components/GalleryViewTracker";
+import RelatedGalleries from "@/components/RelatedGalleries";
 import TagPill from "@/components/TagPill";
 import { isGalleryHidden } from "@/lib/gallery-hidden";
-import { parseGalleryTitle } from "@/lib/gallery-title";
+import {
+  extractTitleModelCandidate,
+  parseGalleryTitle,
+} from "@/lib/gallery-title";
 import {
   cleanGalleryTags,
   scheduleGalleryEnrichment,
@@ -89,6 +93,11 @@ export default async function GalleryPage({ params }: Props) {
   }
 
   const models = gallery ? getUniqueModels(gallery) : [];
+  const primaryModel =
+    models[0] ??
+    (gallery
+      ? extractTitleModelCandidate(gallery.title, gallery.series_number)
+      : null);
   const displayTags = gallery
     ? cleanGalleryTags(gallery.tags, gallery.title)
     : [];
@@ -183,6 +192,10 @@ export default async function GalleryPage({ params }: Props) {
           </div>
 
           <GalleryImages gallery={gallery} />
+          <RelatedGalleries
+            galleryId={gallery.id}
+            primaryModel={primaryModel}
+          />
         </>
       )}
     </div>
