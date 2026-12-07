@@ -1,5 +1,4 @@
 import type { Metadata } from "next";
-import GalleryBackButton from "@/components/GalleryBackButton";
 import TagsCloud from "@/components/TagsCloud";
 import { getDb } from "@/lib/db";
 import { sanitizeDbErrorMessage } from "@/lib/db-error";
@@ -67,15 +66,8 @@ export default async function TagsPage({ searchParams }: Props) {
   }
 
   return (
-    <div className="mx-auto max-w-[1800px] px-3 pb-10 pt-0 sm:px-6 md:pt-5">
-      <div className="sticky top-0 z-40 -mx-3 mb-3 flex items-center gap-2 border-b border-border/70 bg-header px-3 py-1 pt-[calc(0.25rem+env(safe-area-inset-top))] backdrop-blur-xl sm:-mx-6 sm:px-6 md:static md:mx-0 md:mb-0 md:border-b-0 md:bg-transparent md:px-0 md:py-0 md:backdrop-blur-none">
-        <div className="md:hidden">
-          <GalleryBackButton fallbackHref="/search" />
-        </div>
-        <h1 className="text-base font-semibold tracking-tight text-foreground md:text-xl">
-          标签目录
-        </h1>
-      </div>
+    <div className="mx-auto max-w-[1800px] px-3 pb-10 pt-0 sm:px-6 md:pt-4">
+      <h1 className="sr-only">全部标签</h1>
       <TagsCloud
         initialQuery={q}
         initialSort={sort}

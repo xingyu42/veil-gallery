@@ -227,7 +227,8 @@ export default function Header() {
     },
   });
 
-  const isSearchPage = pathname === "/search";
+  const isSearchPage =
+    pathname === "/search" || Boolean(pathname?.startsWith("/tags"));
 
   return (
     <header

@@ -5,22 +5,22 @@ import {
   type FormEvent,
   useCallback,
   useEffect,
-  useMemo,
   useRef,
   useState,
 } from "react";
-import { Search } from "lucide-react";
-import SelectDropdown, { type SelectOption } from "./SelectDropdown";
+import { Search, X } from "lucide-react";
 import { scrollPageToTop } from "@/lib/dom-helpers";
+import { markInAppNavigation } from "@/lib/in-app-navigation";
+import { shouldHandleSearchShortcut } from "@/lib/search-jump";
 import type { SearchTagsResult, TagSort } from "@/lib/search-tags";
 import type { TagItem } from "@/lib/types";
 
 const DEBOUNCE_MS = 300;
 const PAGE_SIZE = 120;
 const FETCH_TIMEOUT_MS = 15_000;
-const TAG_SORT_OPTIONS: readonly SelectOption[] = [
-  { value: "popular", label: "按图集数排序" },
-  { value: "name", label: "按名称排序" },
+const TAG_SORT_TABS: ReadonlyArray<{ value: TagSort; label: string }> = [
+  { value: "popular", label: "图集最多" },
+  { value: "name", label: "名称排序" },
 ];
 
 export function parseTagsUrlParams(search: string): {
@@ -49,11 +49,6 @@ interface TagsCloudProps {
   initialError: string | null;
 }
 
-function sizeForCount(count: number, maxCount: number): number {
-  const ratio = Math.log(Math.max(0, count) + 1) / Math.log(maxCount + 1);
-  return Number((0.85 + 0.7 * ratio).toFixed(2));
-}
-
 export default function TagsCloud({
   initialQuery,
   initialSort,
@@ -66,9 +61,6 @@ export default function TagsCloud({
   const [page, setPage] = useState(initialPage);
   const [items, setItems] = useState<TagItem[]>(initialData?.items ?? []);
   const [total, setTotal] = useState(initialData?.total ?? 0);
-  const [directoryTotal, setDirectoryTotal] = useState<number | null>(
-    !initialQuery.trim() && initialData ? initialData.total : null
-  );
   const [hasNext, setHasNext] = useState(initialData?.has_next ?? false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(initialError);
@@ -79,6 +71,7 @@ export default function TagsCloud({
 
   const abortRef = useRef<AbortController | null>(null);
   const debounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const searchInputRef = useRef<HTMLInputElement>(null);
   const lastFetchedQuerySortRef = useRef(`${initialQuery}::${initialSort}`);
   const currentStateRef = useRef({
     q: initialQuery.trim(),
@@ -174,9 +167,6 @@ export default function TagsCloud({
         }
         setItems(Array.isArray(data.items) ? data.items : []);
         setTotal(data.total ?? 0);
-        if (!qVal.trim()) {
-          setDirectoryTotal(data.total ?? 0);
-        }
         setHasNext(Boolean(data.has_next));
         setPage(pageNum);
 
@@ -244,9 +234,6 @@ export default function TagsCloud({
     setPage(initialPage);
     setItems(initialData?.items ?? []);
     setTotal(initialData?.total ?? 0);
-    if (!initialQuery.trim() && initialData) {
-      setDirectoryTotal(initialData.total);
-    }
     setHasNext(initialData?.has_next ?? false);
     setError(initialError);
     const initialKey = `${initialQuery}::${initialSort}`;
@@ -305,16 +292,39 @@ export default function TagsCloud({
   }, [fetchTags, query, sortMode]);
 
   useEffect(() => {
+    if (typeof window === "undefined") return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      const input = searchInputRef.current;
+      if (!input || input.offsetParent === null) return;
+      const hasOpenOverlay = Boolean(
+        document.querySelector(
+          '[role="dialog"], [aria-modal="true"], .yarl__root'
+        )
+      );
+      if (
+        !shouldHandleSearchShortcut(event, {
+          activeElement: document.activeElement,
+          hasOpenOverlay,
+        })
+      ) {
+        return;
+      }
+      event.preventDefault();
+      input.focus();
+      if (input.value) {
+        input.select();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, []);
+
+  useEffect(() => {
     return () => {
       abortRef.current?.abort();
       if (debounceRef.current) clearTimeout(debounceRef.current);
     };
   }, []);
-
-  const maxCount = useMemo(
-    () => Math.max(...items.map((tag) => tag.gallery_count), 1),
-    [items]
-  );
 
   const handleSubmit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -350,67 +360,95 @@ export default function TagsCloud({
   };
 
   const activeQuery = query.trim();
+  const summaryLabel = loading
+    ? "正在搜索..."
+    : activeQuery
+      ? `找到 ${total.toLocaleString()} 个标签`
+      : `共 ${total.toLocaleString()} 个标签`;
 
   return (
     <>
-      <p
-        className="mt-1.5 text-xs tabular-nums text-subtle"
-        aria-live="polite"
-      >
-        {activeQuery ? (
-          <>
-            找到 {total.toLocaleString()} 个匹配标签
-            {directoryTotal !== null &&
-              `（全站共 ${directoryTotal.toLocaleString()} 个标签）`}
-          </>
-        ) : (
-          <>共 {total.toLocaleString()} 个标签</>
-        )}
-        {total > 0 && `  第 ${page.toLocaleString()} / ${totalPages.toLocaleString()} 页`}
-      </p>
+      <div className="sticky top-0 z-40 -mx-3 mb-1.5 flex items-center border-b border-border/70 bg-header px-3 py-2 pt-[calc(0.5rem+env(safe-area-inset-top))] backdrop-blur-xl sm:-mx-6 sm:px-6 md:static md:mx-auto md:mb-4 md:max-w-xl md:border-b-0 md:bg-transparent md:p-0 md:backdrop-blur-none">
+        <form
+          onSubmit={handleSubmit}
+          role="search"
+          className="min-w-0 flex-1"
+        >
+          <div className="relative flex items-center">
+            <Search
+              className="pointer-events-none absolute left-3.5 h-4 w-4 text-subtle"
+              strokeWidth={1.75}
+              aria-hidden="true"
+            />
+            <input
+              ref={searchInputRef}
+              type="search"
+              value={query}
+              onChange={(event) => {
+                setQuery(event.target.value);
+              }}
+              placeholder="搜索标签名称…"
+              aria-label="搜索标签名称"
+              aria-keyshortcuts="/ Control+K Meta+K"
+              className="h-10 w-full rounded-full bg-surface pl-10 pr-10 text-sm text-foreground placeholder:text-[14px] placeholder:text-subtle transition-colors duration-150 ease-[var(--ease-out)] hover:bg-surface-hover focus:bg-surface-hover md:placeholder:text-sm"
+            />
+            {query ? (
+              <button
+                type="button"
+                onClick={handleClear}
+                aria-label="清空标签搜索"
+                className="absolute right-1.5 top-1/2 flex h-7 w-7 -translate-y-1/2 items-center justify-center rounded-full text-muted transition-colors duration-150 ease-[var(--ease-out)] hover:bg-surface-hover hover:text-foreground"
+              >
+                <X className="h-3.5 w-3.5" strokeWidth={1.75} aria-hidden="true" />
+              </button>
+            ) : (
+              <kbd
+                aria-hidden="true"
+                className="pointer-events-none absolute right-3 hidden h-5 items-center rounded border border-border bg-background/70 px-1.5 font-mono text-[10px] leading-none text-subtle md:inline-flex"
+              >
+                /
+              </kbd>
+            )}
+          </div>
+        </form>
+      </div>
 
-      <form
-        onSubmit={handleSubmit}
-        role="search"
-        className="my-4 flex flex-wrap items-center gap-2.5"
-      >
-        <div className="relative min-w-[220px] flex-1">
-          <Search
-            className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-subtle"
-            strokeWidth={1.75}
-            aria-hidden="true"
-          />
-          <input
-            type="search"
-            value={query}
-            onChange={(event) => {
-              setQuery(event.target.value);
-            }}
-            placeholder="搜索标签名称..."
-            aria-label="搜索标签名称"
-            className="h-10 w-full rounded-full bg-surface pl-10 pr-16 text-sm text-foreground placeholder:text-subtle transition-colors duration-150 ease-[var(--ease-out)] hover:bg-surface-hover focus:bg-surface-hover"
-          />
-          {query && (
-            <button
-              type="button"
-              onClick={handleClear}
-              aria-label="清空标签搜索"
-              className="absolute right-3 top-1/2 -translate-y-1/2 rounded-full px-2 py-1 text-xs text-muted transition-colors duration-150 ease-[var(--ease-out)] hover:text-foreground"
-            >
-              清空
-            </button>
-          )}
+      <div className="mb-4 flex items-center justify-between gap-2 border-b border-border/70">
+        <div
+          role="tablist"
+          aria-label="标签排序方式"
+          className="flex shrink-0 items-center gap-4 text-[13px] sm:gap-5"
+        >
+          {TAG_SORT_TABS.map((tab) => {
+            const active = sortMode === tab.value;
+            return (
+              <button
+                key={tab.value}
+                type="button"
+                role="tab"
+                aria-selected={active}
+                onClick={() => handleSortChange(tab.value)}
+                className={`relative shrink-0 whitespace-nowrap py-2 transition-colors duration-150 ease-[var(--ease-out)] md:py-1.5 ${
+                  active
+                    ? "font-medium text-foreground after:absolute after:inset-x-0 after:bottom-0 after:h-[1.5px] after:bg-foreground"
+                    : "text-muted hover:text-foreground"
+                }`}
+              >
+                {tab.label}
+              </button>
+            );
+          })}
         </div>
 
-        <SelectDropdown
-          value={sortMode}
-          options={TAG_SORT_OPTIONS}
-          onChange={(val) => handleSortChange(val as TagSort)}
-          ariaLabel="标签排序方式"
-          className="w-40 shrink-0"
-          triggerClassName="h-10"
-        />
-      </form>
+        {!error && (
+          <p
+            className="shrink-0 whitespace-nowrap pr-1 text-xs tabular-nums text-subtle md:py-1 md:pr-0"
+            aria-live="polite"
+          >
+            {summaryLabel}
+          </p>
+        )}
+      </div>
 
       {error && (
         <div
@@ -430,7 +468,7 @@ export default function TagsCloud({
 
       {!error && items.length > 0 && (
         <div
-          className={`flex flex-wrap items-baseline gap-x-2.5 gap-y-2 leading-[1.9] transition-opacity duration-150 ${
+          className={`flex flex-wrap items-center gap-2 transition-opacity duration-150 ${
             loading ? "opacity-60" : "opacity-100"
           }`}
         >
@@ -438,14 +476,26 @@ export default function TagsCloud({
             <Link
               key={tag.id}
               href={`/search?tag=${encodeURIComponent(tag.name)}`}
-              title={`${tag.name} ${tag.gallery_count.toLocaleString()} 个图集`}
-              className="inline-block rounded-lg px-2 py-0.5 text-foreground/90 transition-colors duration-150 ease-[var(--ease-out)] hover:bg-surface hover:text-foreground"
-              style={{
-                fontSize: `${sizeForCount(tag.gallery_count, maxCount)}em`,
+              onClick={(event) => {
+                if (
+                  event.metaKey ||
+                  event.ctrlKey ||
+                  event.shiftKey ||
+                  event.altKey ||
+                  event.button !== 0
+                ) {
+                  return;
+                }
+                markInAppNavigation();
               }}
+              title={`${tag.name} (${tag.gallery_count.toLocaleString()})`}
+              className="group inline-flex min-h-9 max-w-full select-none items-center gap-1.5 rounded-full bg-surface px-3.5 py-1.5 text-[13px] leading-snug text-foreground/90 [-webkit-tap-highlight-color:transparent] transition-[background-color,color,transform] duration-150 ease-[var(--ease-out)] hover:bg-surface-hover hover:text-foreground active:scale-[0.97] motion-reduce:transition-none motion-reduce:active:scale-100"
             >
-              <span>{tag.name}</span>
-              <span className="ml-1 text-[0.72em] tabular-nums text-subtle">
+              <span className="text-subtle transition-colors duration-150 group-hover:text-muted">
+                #
+              </span>
+              <span className="break-words">{tag.name}</span>
+              <span className="shrink-0 font-mono text-[11px] tabular-nums text-subtle">
                 {tag.gallery_count.toLocaleString()}
               </span>
             </Link>

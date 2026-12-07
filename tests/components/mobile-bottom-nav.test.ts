@@ -522,7 +522,7 @@ describe("Mobile native sticky headers, desktop Header zero-shift, and floating 
       "src/components/SearchClient.tsx",
       "src/components/MeClient.tsx",
       "src/app/gallery/[id]/page.tsx",
-      "src/app/tags/page.tsx",
+      "src/components/TagsCloud.tsx",
     ];
     for (const rel of pageFiles) {
       const src = readFileSync(resolve(process.cwd(), rel), "utf8");
