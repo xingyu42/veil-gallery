@@ -70,6 +70,7 @@ export default function GalleryCard({
   gallery,
   priority = false,
   ratioOverride,
+  fixedRatio,
   onRatioDetected,
   itemAction,
   rank,
@@ -77,6 +78,8 @@ export default function GalleryCard({
   gallery: GalleryListItem;
   priority?: boolean;
   ratioOverride?: number;
+  /** Lock card cover to an exact aspect ratio (e.g. `0.75` for 3:4 ranked grids), bypassing explicit/decoded ratios. */
+  fixedRatio?: number;
   onRatioDetected?: (id: number, ratio: number) => void;
   itemAction?: GalleryCardAction;
   rank?: number;
@@ -89,7 +92,11 @@ export default function GalleryCard({
     null
   );
   const ratio =
-    explicitRatio ?? ratioOverride ?? localMeasuredRatio ?? FALLBACK_COVER_RATIO;
+    fixedRatio ??
+    explicitRatio ??
+    ratioOverride ??
+    localMeasuredRatio ??
+    FALLBACK_COVER_RATIO;
 
   const parsed = useMemo(
     () => parseGalleryTitle(title, gallery.series_number),
@@ -137,6 +144,7 @@ export default function GalleryCard({
     (naturalWidth?: number, naturalHeight?: number) => {
       setCoverFailed(false);
       if (
+        fixedRatio !== undefined ||
         explicitRatio !== null ||
         typeof naturalWidth !== "number" ||
         typeof naturalHeight !== "number" ||
@@ -152,7 +160,7 @@ export default function GalleryCard({
         setLocalMeasuredRatio(nextRatio);
       }
     },
-    [explicitRatio, gallery.id, onRatioDetected]
+    [explicitRatio, fixedRatio, gallery.id, onRatioDetected]
   );
 
   const ensurePreviewFrames = async () => {

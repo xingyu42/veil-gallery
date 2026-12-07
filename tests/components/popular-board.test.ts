@@ -131,4 +131,27 @@ describe("Popular board out-of-frame monospaced rank rendering", () => {
     expect(rankedGridHtml).toContain('data-popular-rank="4"');
     expect(rankedGridHtml).toContain(">04<");
   });
+
+  it("renders ranked boards as a left-aligned uniform 3:4 grid without masonry column/row placement", () => {
+    const landscapeItem: GalleryListItem = {
+      ...makeGallery(401),
+      cover: {
+        image_id: 8401,
+        width: 1600,
+        height: 900,
+        orientation: "landscape",
+      },
+    };
+    const html = renderToStaticMarkup(
+      createElement(MasonryGrid, {
+        items: [landscapeItem, makeGallery(402)],
+        showRank: true,
+      })
+    );
+    expect(html).toContain("gap-y-3.5 sm:gap-y-5");
+    expect(html).toContain("aspect-ratio:0.75");
+    expect(html).not.toContain("grid-column:");
+    expect(html).not.toContain("grid-row-start:");
+    expect(html).not.toContain("data-masonry-item");
+  });
 });

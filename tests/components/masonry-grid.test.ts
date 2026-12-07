@@ -579,6 +579,7 @@ function renderMasonryInHarness(
 
 function extractCardStyles(tree: ReactElement): Array<{
   gridColumn?: number;
+  gridRowStart?: number;
   gridRowEnd?: string;
 }> {
   const children = (tree.props as { children?: ReactNode }).children;
@@ -587,8 +588,15 @@ function extractCardStyles(tree: ReactElement): Array<{
     .filter((node): node is ReactElement => isValidElement(node))
     .map(
       (node) =>
-        ((node.props as { style?: { gridColumn?: number; gridRowEnd?: string } })
-          .style ?? {})
+        ((
+          node.props as {
+            style?: {
+              gridColumn?: number;
+              gridRowStart?: number;
+              gridRowEnd?: string;
+            };
+          }
+        ).style ?? {})
     );
 }
 
@@ -983,5 +991,102 @@ describe("MasonryGrid fullscreen -> half-screen resize & implicit track safety",
     expect(new Set(shrunkStyles.map((s) => s.gridColumn))).toEqual(
       new Set([1, 2, 3, 4])
     );
+  });
+
+  it("sets explicit gridRowStart per column so a tall middle card never pushes right-hand columns down with vertical gaps", () => {
+    const items = makeGalleryItems(10).map((item, idx) => ({
+      ...item,
+      cover: {
+        image_id: item.id * 10,
+        // Card 3 (index 2, col 3) is tall portrait; cols 1, 2, 4, 5 are shorter.
+        width: 800,
+        height: idx === 2 ? 1500 : 800,
+        orientation: idx === 2 ? ("portrait" as const) : ("landscape" as const),
+      },
+    }));
+    const env = createFakeBrowserEnv({
+      innerWidth: 1440,
+      clientWidth: 1392,
+      gridTemplateColumns: "265.6px 265.6px 265.6px 265.6px 265.6px",
+      columnGap: "16px",
+    });
+
+    const tree = renderMasonryInHarness({ items }, env);
+    const styles = extractCardStyles(tree);
+
+    const byCol = new Map<number, Array<{ start: number; span: number }>>();
+    for (const s of styles) {
+      expect(s.gridColumn).toBeDefined();
+      expect(s.gridRowStart).toBeDefined();
+      const span = Number(s.gridRowEnd?.replace("span ", ""));
+      expect(span).toBeGreaterThan(0);
+      const list = byCol.get(s.gridColumn!) ?? [];
+      list.push({ start: s.gridRowStart!, span });
+      byCol.set(s.gridColumn!, list);
+    }
+
+    // Every card in every column must start immediately after the previous card in THAT column (zero gaps).
+    for (const [, colCards] of byCol) {
+      let expectedStart = 1;
+      for (const card of colCards) {
+        expect(card.start).toBe(expectedStart);
+        expectedStart += card.span;
+      }
+    }
+
+    // Specifically verify cols 4 and 5 row-2 cards start right below their short row-1 cards,
+    // NOT pushed down to col 3's tall bottom.
+    const col3Row2Start = byCol.get(3)?.[1]?.start;
+    const col4Row2Start = byCol.get(4)?.[1]?.start;
+    const col5Row2Start = byCol.get(5)?.[1]?.start;
+    expect(col4Row2Start).toBeDefined();
+    expect(col5Row2Start).toBeDefined();
+    expect(col4Row2Start!).toBeLessThan(col3Row2Start!);
+    expect(col5Row2Start!).toBeLessThan(col3Row2Start!);
+  });
+
+  it("prefers left-to-right column placement within the 24px balance tolerance instead of leaving middle tail holes", () => {
+    const baseItems = makeGalleryItems(5).map((item) => ({
+      ...item,
+      cover: {
+        image_id: item.id * 10,
+        width: 800,
+        height: 1000,
+        orientation: "portrait" as const,
+      },
+    }));
+    const env = createFakeBrowserEnv({
+      innerWidth: 1440,
+      clientWidth: 1392,
+      gridTemplateColumns: "265.6px 265.6px 265.6px 265.6px 265.6px",
+      columnGap: "16px",
+    });
+
+    renderMasonryInHarness({ items: baseItems }, env);
+    // Simulate tiny 8px jitter: cols 1 & 4 measured 392px, cols 2, 3, 5 measured 400px.
+    env.fireItemResize(101, 392, 265.6);
+    env.fireItemResize(102, 400, 265.6);
+    env.fireItemResize(103, 400, 265.6);
+    env.fireItemResize(104, 392, 265.6);
+    env.fireItemResize(105, 400, 265.6);
+    env.flushAllRaf();
+    renderMasonryInHarness({ items: baseItems }, env);
+
+    // Append 2 tail items: should land in columns 1 and 2 (no middle gap at cols 2 & 3).
+    const withTail = [
+      ...baseItems,
+      ...makeGalleryItems(7).slice(5).map((item) => ({
+        ...item,
+        cover: {
+          image_id: item.id * 10,
+          width: 800,
+          height: 1000,
+          orientation: "portrait" as const,
+        },
+      })),
+    ];
+    const tailTree = renderMasonryInHarness({ items: withTail }, env);
+    const tailStyles = extractCardStyles(tailTree);
+    expect(tailStyles.slice(5).map((s) => s.gridColumn)).toEqual([1, 2]);
   });
 });

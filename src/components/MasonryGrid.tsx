@@ -47,6 +47,8 @@ export interface GridMetricsReadOptions extends GridViewportEnv {
 }
 
 const ROW_UNIT_PX = 8;
+/** Columns within 24px (3 row units) of the shortest column are treated as tied, preferring left-to-right flow. */
+const COL_BALANCE_TOLERANCE_ROWS = 3;
 
 const BREAKPOINT_QUERIES_BY_DENSITY: Record<
   MasonryGridDensity,
@@ -67,9 +69,9 @@ const BREAKPOINT_QUERIES_BY_DENSITY: Record<
 
 export const MASONRY_GRID_CLASS_BY_DENSITY: Record<MasonryGridDensity, string> = {
   default:
-    "grid auto-cols-[minmax(0,1fr)] grid-cols-2 items-start gap-x-2.5 sm:grid-cols-3 sm:gap-x-3.5 lg:grid-cols-4 lg:gap-x-4 min-[1360px]:grid-cols-5",
+    "grid auto-cols-[minmax(0,1fr)] grid-cols-2 items-start gap-x-2.5 sm:grid-cols-3 sm:gap-x-3.5 lg:grid-cols-4 lg:gap-x-4 min-[1360px]:grid-cols-5!",
   compact:
-    "grid auto-cols-[minmax(0,1fr)] grid-cols-2 items-start gap-x-2 sm:grid-cols-3 sm:gap-x-3 md:grid-cols-4 lg:grid-cols-5 lg:gap-x-3.5 min-[1360px]:grid-cols-6",
+    "grid auto-cols-[minmax(0,1fr)] grid-cols-2 items-start gap-x-2 sm:grid-cols-3 sm:gap-x-3 md:grid-cols-4 lg:grid-cols-5 lg:gap-x-3.5 min-[1360px]:grid-cols-6!",
 };
 
 const ITEM_PADDING_CLASS_BY_DENSITY: Record<MasonryGridDensity, string> = {
@@ -238,7 +240,10 @@ export default function MasonryGrid({
     }
   }, []);
 
+  const isRankedGrid = showRank;
+
   useLayoutEffect(() => {
+    if (isRankedGrid) return;
     const el = containerRef.current;
     if (!el) return;
 
@@ -301,7 +306,7 @@ export default function MasonryGrid({
       }
       observer?.disconnect();
     };
-  }, [clearPendingHeights, density]);
+  }, [clearPendingHeights, density, isRankedGrid]);
 
   useEffect(() => {
     if (!authenticated || items.length === 0) return;
@@ -309,7 +314,7 @@ export default function MasonryGrid({
   }, [authenticated, items, hydrateIds]);
 
   useLayoutEffect(() => {
-    if (typeof ResizeObserver === "undefined") return;
+    if (isRankedGrid || typeof ResizeObserver === "undefined") return;
 
     const flush = () => {
       flushRafRef.current = null;
@@ -370,9 +375,10 @@ export default function MasonryGrid({
       observer.disconnect();
       itemObserverRef.current = null;
     };
-  }, []);
+  }, [isRankedGrid]);
 
   useLayoutEffect(() => {
+    if (isRankedGrid) return;
     const container = containerRef.current;
     const observer = itemObserverRef.current;
     if (!container || !observer) return;
@@ -392,7 +398,7 @@ export default function MasonryGrid({
         observer.observe(node);
       }
     });
-  }, [items, metrics?.cols]);
+  }, [isRankedGrid, items, metrics?.cols]);
 
   const handleRatioDetected = useCallback((id: number, ratio: number) => {
     const clamped = clampCoverRatio(ratio);
@@ -405,16 +411,19 @@ export default function MasonryGrid({
     });
   }, []);
 
-  const masonryReady = Boolean(metrics && metrics.colWidth > 0);
+  const masonryReady = !isRankedGrid && Boolean(metrics && metrics.colWidth > 0);
   const activeCols = metrics ? Math.max(1, Math.floor(metrics.cols)) : 2;
 
   const placements = useMemo(() => {
-    if (!metrics || metrics.colWidth <= 0) {
+    if (isRankedGrid || !metrics || metrics.colWidth <= 0) {
       return items.map((item, index) => ({
         item,
         index,
-        ratio: getNormalizedRatio(item, measuredRatios),
+        ratio: isRankedGrid
+          ? FALLBACK_COVER_RATIO
+          : getNormalizedRatio(item, measuredRatios),
         col: 0,
+        rowStart: 1,
         span: 1,
       }));
     }
@@ -449,18 +458,47 @@ export default function MasonryGrid({
       if (locked !== undefined && locked >= 0 && locked < cols) {
         col = locked;
       } else {
-        col = 0;
+        let minHeight = colHeights[0]!;
         for (let c = 1; c < cols; c++) {
-          if (colHeights[c] < colHeights[col]) col = c;
+          if (colHeights[c]! < minHeight) minHeight = colHeights[c]!;
+        }
+        col = 0;
+        for (let c = 0; c < cols; c++) {
+          if (colHeights[c]! <= minHeight + COL_BALANCE_TOLERANCE_ROWS) {
+            col = c;
+            break;
+          }
         }
         lockedColsRef.current.set(item.id, col);
       }
 
       const safeCol = Math.min(Math.max(0, col), cols - 1);
+      const rowStart = colHeights[safeCol]! + 1;
       colHeights[safeCol] += span;
-      return { item, index, ratio, col: safeCol, span };
+      return { item, index, ratio, col: safeCol, rowStart, span };
     });
-  }, [items, metrics, measuredRatios, measuredHeights]);
+  }, [isRankedGrid, items, metrics, measuredRatios, measuredHeights]);
+
+  if (isRankedGrid) {
+    return (
+      <div
+        ref={containerRef}
+        className={`${MASONRY_GRID_CLASS_BY_DENSITY[density]} gap-y-3.5 sm:gap-y-5`}
+      >
+        {items.map((item, index) => (
+          <div key={item.id} className="min-w-0">
+            <GalleryCard
+              gallery={item}
+              priority={index < priorityCount}
+              fixedRatio={FALLBACK_COVER_RATIO}
+              itemAction={itemAction}
+              rank={index + 1}
+            />
+          </div>
+        ))}
+      </div>
+    );
+  }
 
   return (
     <div
@@ -475,14 +513,18 @@ export default function MasonryGrid({
       }
       className={MASONRY_GRID_CLASS_BY_DENSITY[density]}
     >
-      {placements.map(({ item, index, ratio, col, span }) => {
+      {placements.map(({ item, index, ratio, col, rowStart, span }) => {
         const safeCol = Math.min(Math.max(0, col), activeCols - 1);
         return (
           <div
             key={item.id}
             style={
               masonryReady
-                ? { gridColumn: safeCol + 1, gridRowEnd: `span ${span}` }
+                ? {
+                    gridColumn: safeCol + 1,
+                    gridRowStart: rowStart,
+                    gridRowEnd: `span ${span}`,
+                  }
                 : undefined
             }
             className="min-w-0"
