@@ -63,6 +63,25 @@ export default function MobileBottomNav() {
     visible: true,
   });
 
+  const isTabActive = (href: string): boolean => {
+    if (href === "/") return pathname === "/";
+    if (href === "/search") {
+      return pathname.startsWith("/search") || pathname.startsWith("/tags");
+    }
+    return pathname.startsWith(href);
+  };
+
+  const activeIndex = STATIC_TABS.findIndex(({ href }) => isTabActive(href));
+  const [lastActiveIndex, setLastActiveIndex] = useState(() =>
+    activeIndex >= 0 ? activeIndex : 0
+  );
+
+  useEffect(() => {
+    if (activeIndex >= 0) {
+      setLastActiveIndex(activeIndex);
+    }
+  }, [activeIndex]);
+
   useEffect(() => {
     installFeedNavigationTracker();
     const initialY =
@@ -160,7 +179,7 @@ export default function MobileBottomNav() {
       root.style.setProperty("--mobile-nav-offset", "0px");
       return;
     }
-    root.style.setProperty("--mobile-nav-offset", visible ? "3.5rem" : "0px");
+    root.style.setProperty("--mobile-nav-offset", visible ? "3.125rem" : "0px");
     return () => {
       root.style.removeProperty("--mobile-nav-offset");
     };
@@ -170,11 +189,11 @@ export default function MobileBottomNav() {
     return null;
   }
 
-  const isTabActive = (href: string): boolean =>
-    href === "/" ? pathname === "/" : pathname.startsWith(href);
+  const displayLensIndex = activeIndex >= 0 ? activeIndex : lastActiveIndex;
 
   const handleLinkClick = (
     event: MouseEvent<HTMLAnchorElement>,
+    href: string,
     active: boolean
   ) => {
     if (
@@ -186,7 +205,7 @@ export default function MobileBottomNav() {
     ) {
       return;
     }
-    if (active) {
+    if (active && pathname === href) {
       event.preventDefault();
       scrollPageToTop();
       return;
@@ -194,20 +213,35 @@ export default function MobileBottomNav() {
     markInAppNavigation();
   };
 
-  const itemBaseClass =
-    "relative flex h-14 min-h-[44px] flex-col items-center justify-center gap-0.5 text-[11px] leading-tight transition-colors duration-150 ease-[var(--ease-out)] touch-manipulation";
-
   return (
     <nav
       data-mobile-bottom-nav="true"
       data-hidden={visible ? "false" : "true"}
       aria-label="底部导航"
       aria-hidden={!visible || undefined}
-      className={`fixed inset-x-0 bottom-0 z-40 border-t border-border bg-header pb-[env(safe-area-inset-bottom)] pl-[env(safe-area-inset-left)] pr-[env(safe-area-inset-right)] backdrop-blur-xl transition-transform duration-200 ease-[var(--ease-out)] motion-reduce:transition-none md:hidden ${
-        visible ? "translate-y-0" : "pointer-events-none translate-y-full"
+      className={`pointer-events-none fixed inset-x-0 bottom-0 z-40 pb-[max(0.625rem,env(safe-area-inset-bottom))] pl-[calc(env(safe-area-inset-left)+1rem)] pr-[calc(env(safe-area-inset-right)+1rem)] transition-[transform,opacity] motion-reduce:transition-none md:hidden ${
+        visible
+          ? "translate-y-0 scale-100 opacity-100 duration-[280ms] ease-[var(--ease-dock-in)]"
+          : "translate-y-[calc(100%+1.25rem)] scale-[0.95] opacity-0 duration-200 ease-[var(--ease-out)]"
       }`}
     >
-      <div className="mx-auto grid max-w-lg grid-cols-4">
+      <div
+        data-mobile-dock-pill="true"
+        className={`veil-liquid-glass relative mx-auto grid h-[50px] w-full max-w-[296px] grid-cols-4 rounded-full p-[3px] ${
+          visible ? "pointer-events-auto" : "pointer-events-none"
+        }`}
+      >
+        <span
+          aria-hidden="true"
+          data-mobile-dock-lens="true"
+          style={{
+            transform: `translate3d(${displayLensIndex * 100}%, 0, 0)`,
+          }}
+          className={`veil-liquid-lens pointer-events-none absolute top-[3px] bottom-[3px] left-[3px] w-[calc((100%-6px)/4)] rounded-full transition-[transform,opacity] duration-[260ms] ease-[var(--ease-dock-pill)] motion-reduce:transition-none ${
+            activeIndex >= 0 ? "opacity-100" : "opacity-0"
+          }`}
+        />
+
         {STATIC_TABS.map(({ href, label, icon: Icon }) => {
           const active = isTabActive(href);
           return (
@@ -216,16 +250,18 @@ export default function MobileBottomNav() {
               href={href}
               aria-current={active ? "page" : undefined}
               tabIndex={visible ? undefined : -1}
-              onClick={(event) => handleLinkClick(event, active)}
-              className={`${itemBaseClass} ${
+              onClick={(event) => handleLinkClick(event, href, active)}
+              className={`relative z-10 flex h-full min-h-[44px] select-none flex-col items-center justify-center gap-[2px] rounded-full text-[10px] leading-none tracking-[0.01em] [-webkit-tap-highlight-color:transparent] transition-[color,transform] duration-150 ease-[var(--ease-out)] active:scale-[0.93] motion-reduce:transition-none motion-reduce:active:scale-100 touch-manipulation ${
                 active
                   ? "font-medium text-foreground"
-                  : "text-muted hover:text-foreground"
+                  : "font-normal text-[var(--dock-item-muted)] hover:text-foreground"
               }`}
             >
               <Icon
-                className="h-[18px] w-[18px]"
-                strokeWidth={active ? 2.1 : 1.75}
+                className="h-[17px] w-[17px]"
+                strokeWidth={active ? 2.1 : 1.7}
+                fill={active ? "currentColor" : "none"}
+                fillOpacity={active ? 0.18 : 0}
                 aria-hidden="true"
               />
               <span>{label}</span>

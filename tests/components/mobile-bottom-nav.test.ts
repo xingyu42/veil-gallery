@@ -301,7 +301,7 @@ afterEach(() => {
 });
 
 describe("MobileBottomNav", () => {
-  it("renders a zero-shadow <md fixed bottom bar with safe-area padding, >=44px targets, and routes 我的 directly to /me for Visitors too", () => {
+  it("renders a compact <md floating glass capsule with all 4 tabs (发现/热门/搜索/我的), safe-area padding, >=44px targets, and routes 我的 directly to /me for Visitors too", () => {
     const auth = makeAuthValue({ authenticated: false });
 
     const html = renderToStaticMarkup(
@@ -313,19 +313,23 @@ describe("MobileBottomNav", () => {
     );
 
     expect(html).toContain('data-mobile-bottom-nav="true"');
+    expect(html).toContain('data-mobile-dock-pill="true"');
+    expect(html).toContain('data-mobile-dock-lens="true"');
+    expect(html).toContain("veil-liquid-glass");
+    expect(html).toContain("veil-liquid-lens");
     expect(html).toContain("md:hidden");
     expect(html).toContain("fixed");
     expect(html).toContain("bottom-0");
-    expect(html).toContain("border-t");
-    expect(html).toContain("border-border");
-    expect(html).toContain("env(safe-area-inset-bottom)");
+    expect(html).toContain("pb-[max(0.625rem,env(safe-area-inset-bottom))]");
+    expect(html).toContain("[-webkit-tap-highlight-color:transparent]");
+    expect(html).toContain("select-none");
     expect(html).toContain("min-h-[44px]");
-    expect(html).not.toMatch(/\bshadow-(?:sm|md|lg|xl|2xl)\b/);
     expect(html).toContain("发现");
     expect(html).toContain("热门");
     expect(html).toContain("搜索");
     expect(html).toContain("我的");
     expect(html).toContain('href="/me"');
+    expect(html).toContain('href="/search"');
 
     // Interactive check: "我的" is a direct /me link even for unauthenticated Visitors
     installFakeWindow();
@@ -337,7 +341,7 @@ describe("MobileBottomNav", () => {
     expect(meLinks).toHaveLength(1);
   });
 
-  it("marks /me active when on /me and hides completely on /admin", () => {
+  it("slides the active lens across all 4 tabs, fades out on non-tab routes, and hides completely on /admin", () => {
     harness.pathname = "/me";
     const memberAuth = makeAuthValue({
       authenticated: true,
@@ -362,6 +366,60 @@ describe("MobileBottomNav", () => {
     );
     expect(memberHtml).toContain('href="/me"');
     expect(memberHtml).toMatch(/href="\/me"[^>]*aria-current="page"/);
+    expect(memberHtml).toContain("translate3d(300%, 0, 0)");
+
+    harness.pathname = "/search";
+    const searchHtml = renderToStaticMarkup(
+      createElement(
+        AuthContext.Provider,
+        { value: memberAuth },
+        createElement(MobileBottomNav)
+      )
+    );
+    expect(searchHtml).toMatch(/href="\/search"[^>]*aria-current="page"/);
+    expect(searchHtml).toContain("translate3d(200%, 0, 0)");
+
+    harness.pathname = "/tags";
+    const tagsHtml = renderToStaticMarkup(
+      createElement(
+        AuthContext.Provider,
+        { value: memberAuth },
+        createElement(MobileBottomNav)
+      )
+    );
+    expect(tagsHtml).toMatch(/href="\/search"[^>]*aria-current="page"/);
+    expect(tagsHtml).toContain("translate3d(200%, 0, 0)");
+
+    // On nested /tags route, tapping the active 搜索 tab pops back to /search instead of only scrolling to top
+    installFakeWindow();
+    const tagsTree = renderMobileNav(memberAuth);
+    const activeSearchLinkOnTags = findElements(
+      tagsTree,
+      (el) => el.props.href === "/search" && el.props["aria-current"] === "page"
+    )[0];
+    expect(activeSearchLinkOnTags).toBeDefined();
+    const preventTagsPop = vi.fn();
+    (activeSearchLinkOnTags!.props.onClick as (e: unknown) => void)({
+      button: 0,
+      metaKey: false,
+      ctrlKey: false,
+      shiftKey: false,
+      altKey: false,
+      preventDefault: preventTagsPop,
+    });
+    expect(preventTagsPop).not.toHaveBeenCalled();
+
+    harness.pathname = "/gallery/123";
+    const galleryHtml = renderToStaticMarkup(
+      createElement(
+        AuthContext.Provider,
+        { value: memberAuth },
+        createElement(MobileBottomNav)
+      )
+    );
+    expect(galleryHtml).toMatch(
+      /data-mobile-dock-lens="true"[^>]*class="[^"]*opacity-0/
+    );
 
     harness.pathname = "/admin";
     const adminHtml = renderToStaticMarkup(
@@ -392,7 +450,9 @@ describe("MobileBottomNav", () => {
     win.scrollToY(180);
     tree = renderMobileNav(auth)!;
     expect(tree.props["data-hidden"]).toBe("true");
-    expect(String(tree.props.className)).toContain("translate-y-full");
+    expect(String(tree.props.className)).toContain(
+      "translate-y-[calc(100%+1.25rem)]"
+    );
 
     // Scroll up even slightly -> immediately reveals
     win.scrollToY(170);
@@ -478,7 +538,7 @@ describe("Mobile native sticky headers, desktop Header zero-shift, and floating 
   it("tracks --mobile-nav-offset for BackToTop, keeps GalleryImages free of floating progress overlays, and wires MobileBottomNav into layout and admin CSS", () => {
     const backToTopHtml = renderToStaticMarkup(createElement(BackToTop));
     expect(backToTopHtml).toContain(
-      "bottom-[calc(var(--mobile-nav-offset,3.5rem)+1rem+env(safe-area-inset-bottom))]"
+      "bottom-[calc(var(--mobile-nav-offset,3.125rem)+0.75rem+max(0.625rem,env(safe-area-inset-bottom)))]"
     );
     expect(backToTopHtml).toContain("md:bottom-7");
 
