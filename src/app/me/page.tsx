@@ -17,7 +17,7 @@ export default async function MePage({ searchParams }: Props) {
   const initialTab = normalizeMeTab(params.tab);
 
   return (
-    <div className="mx-auto max-w-[1800px] px-3 pb-10 pt-3 sm:px-6 sm:pt-4">
+    <div className="mx-auto max-w-[1800px] px-3 pb-10 pt-0 sm:px-6 md:pt-4">
       <MeClient initialTab={initialTab} />
     </div>
   );

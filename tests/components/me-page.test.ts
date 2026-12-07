@@ -290,6 +290,8 @@ describe("MePage (/me) & MeClient", () => {
     expect(visitorHtml).toContain("登录后查看个人收藏、喜欢与观看历史");
     expect(visitorHtml).toContain(">登录<");
     expect(visitorHtml).toContain(">注册<");
+    expect(visitorHtml).toContain('aria-label="切换明暗主题"');
+    expect(visitorHtml).not.toContain('href="/admin"');
     expect(visitorHtml).not.toContain('role="tablist"');
   });
 
@@ -316,6 +318,31 @@ describe("MePage (/me) & MeClient", () => {
     expect(html).toContain('role="tab"');
     expect(html).toContain('role="tabpanel"');
     expect(html).toMatch(/aria-selected="true"[^>]*>赞过的图集/);
+    expect(html).toContain('aria-label="切换明暗主题"');
+    expect(html).not.toContain('href="/admin"');
+
+    const adminHtml = renderToStaticMarkup(
+      createElement(
+        AuthContext.Provider,
+        {
+          value: makeAuthValue({
+            authenticated: true,
+            loading: false,
+            user: {
+              ...MEMBER_USER,
+              id: 1,
+              username: "admin",
+              role: "admin",
+              mustChangePassword: true,
+            },
+          }),
+        },
+        createElement(MeClient, { initialTab: "bookmarks" })
+      )
+    );
+    expect(adminHtml).toContain('href="/admin"');
+    expect(adminHtml).toContain('aria-label="管理后台"');
+    expect(adminHtml).toContain('aria-label="需修改初始密码"');
   });
 
   it("renders optional GalleryCard/MasonryGrid itemAction as z-20 sibling buttons never nested in Link, keeping default cards uncluttered", () => {
@@ -467,6 +494,7 @@ describe("MePage (/me) & MeClient", () => {
     expect(emailDisabledHtml).toContain("当前站点暂未开放邮箱绑定与找回密码服务");
     expect(emailDisabledHtml).not.toContain("发送验证码");
     expect(emailDisabledHtml).toContain("修改密码");
+    expect(emailDisabledHtml).toContain("退出登录");
     expect(emailDisabledHtml).toContain("全部设备下线");
     expect(emailDisabledHtml).toContain("注销账号");
     expect(emailDisabledHtml).toContain("divide-y divide-border border-y border-border");

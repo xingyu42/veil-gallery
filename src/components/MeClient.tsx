@@ -2,7 +2,17 @@
 
 import * as Switch from "@radix-ui/react-switch";
 import * as Tabs from "@radix-ui/react-tabs";
-import { Bookmark, Heart, History, Loader2, Trash2, User } from "lucide-react";
+import {
+  Bookmark,
+  Heart,
+  History,
+  Loader2,
+  Moon,
+  Shield,
+  Sun,
+  Trash2,
+  User,
+} from "lucide-react";
 import Link from "next/link";
 import {
   type ReactNode,
@@ -15,11 +25,13 @@ import {
 } from "react";
 import {
   INTERACTION_CHANGE_EVENT,
+  type AuthUser,
   type InteractionChangeEventDetail,
   ME_TABS,
   type MeTab,
   normalizeMeTab,
 } from "@/lib/account-types";
+import { saveAdminReturnPath } from "@/lib/admin-client";
 import {
   clearMeHistory,
   removeMeHistoryItem,
@@ -33,6 +45,7 @@ import type { GalleryCardAction } from "./GalleryCard";
 import { useInteractions } from "./InteractionsProvider";
 import MasonryGrid from "./MasonryGrid";
 import MeSettingsPanel from "./MeSettingsPanel";
+import { useTheme } from "./ThemeProvider";
 
 export { useMeCollection } from "@/lib/use-me-collection";
 
@@ -42,6 +55,42 @@ const TAB_LABELS: Record<MeTab, string> = {
   history: "观看历史",
   settings: "账号设置",
 };
+
+function MobileMeHeaderActions({ user }: { user?: AuthUser | null }) {
+  const { toggle } = useTheme();
+  return (
+    <div className="flex items-center gap-1 md:hidden">
+      {user?.role === "admin" && (
+        <Link
+          href="/admin"
+          onClick={() => saveAdminReturnPath()}
+          aria-label="管理后台"
+          title="管理后台"
+          className="relative flex h-9 w-9 items-center justify-center rounded-full text-muted transition-colors duration-150 ease-[var(--ease-out)] hover:bg-surface hover:text-foreground active:scale-95"
+        >
+          <Shield className="h-4 w-4" strokeWidth={1.75} aria-hidden="true" />
+          {user.mustChangePassword && (
+            <span
+              aria-label="需修改初始密码"
+              title="需修改初始密码"
+              className="absolute right-2 top-2 h-1.5 w-1.5 rounded-full bg-status-warning"
+            />
+          )}
+        </Link>
+      )}
+      <button
+        type="button"
+        onClick={toggle}
+        aria-label="切换明暗主题"
+        title="切换明暗主题"
+        className="flex h-9 w-9 items-center justify-center rounded-full text-muted transition-colors duration-150 ease-[var(--ease-out)] hover:bg-surface hover:text-foreground active:scale-95"
+      >
+        <Sun className="theme-icon-dark h-4 w-4" strokeWidth={1.75} />
+        <Moon className="theme-icon-light h-4 w-4" strokeWidth={1.75} />
+      </button>
+    </div>
+  );
+}
 
 function GridLoadingSkeleton({ label }: { label: string }) {
   const heights = [220, 180, 250, 200, 230, 190, 240, 210, 220, 195, 235, 185];
@@ -533,6 +582,15 @@ export default function MeClient({
     return (
       <>
         <h1 className="sr-only">个人中心</h1>
+        <div className="sticky top-0 z-40 -mx-3 mb-4 flex items-center justify-between border-b border-border/70 bg-header px-3 py-1.5 pt-[calc(0.375rem+env(safe-area-inset-top))] backdrop-blur-xl sm:-mx-6 sm:px-6 md:hidden">
+          <span
+            aria-hidden="true"
+            className="text-base font-semibold tracking-tight text-foreground"
+          >
+            个人中心
+          </span>
+          <MobileMeHeaderActions />
+        </div>
         <MeLoadingSkeleton />
       </>
     );
@@ -542,6 +600,15 @@ export default function MeClient({
     return (
       <div>
         <h1 className="sr-only">个人中心</h1>
+        <div className="sticky top-0 z-40 -mx-3 mb-4 flex items-center justify-between border-b border-border/70 bg-header px-3 py-1.5 pt-[calc(0.375rem+env(safe-area-inset-top))] backdrop-blur-xl sm:-mx-6 sm:px-6 md:hidden">
+          <span
+            aria-hidden="true"
+            className="text-base font-semibold tracking-tight text-foreground"
+          >
+            个人中心
+          </span>
+          <MobileMeHeaderActions />
+        </div>
         <div className="flex flex-col items-center justify-center rounded-xl border border-border bg-surface px-4 py-14 text-center">
           <User
             className="mb-3 h-5 w-5 text-subtle"
@@ -586,31 +653,36 @@ export default function MeClient({
 
   return (
     <Tabs.Root value={activeTab} onValueChange={handleTabChange}>
-      <div className="mb-4 flex flex-wrap items-center justify-between gap-x-5 gap-y-2 border-b border-border/70 pb-1 sm:flex-nowrap sm:gap-5">
-        <h1 className="order-1 shrink-0 text-lg font-semibold tracking-tight text-foreground sm:text-xl">
-          个人中心
-        </h1>
+      <div className="sticky top-0 z-40 -mx-3 mb-4 border-b border-border/70 bg-header px-3 pt-[calc(0.375rem+env(safe-area-inset-top))] backdrop-blur-xl sm:-mx-6 sm:px-6 md:static md:mx-0 md:flex md:flex-nowrap md:items-center md:justify-between md:gap-5 md:bg-transparent md:px-0 md:pb-1 md:pt-0 md:backdrop-blur-none">
+        <div className="flex items-center justify-between gap-3 md:contents">
+          <h1 className="shrink-0 text-base font-semibold tracking-tight text-foreground md:order-1 md:text-xl">
+            个人中心
+          </h1>
+
+          <div className="flex items-center gap-1.5 md:order-3">
+            {activeCountBadge && (
+              <span className="shrink-0 text-xs tabular-nums text-subtle">
+                {activeCountBadge}
+              </span>
+            )}
+            <MobileMeHeaderActions user={user} />
+          </div>
+        </div>
 
         <Tabs.List
           aria-label="个人中心栏目"
-          className="order-3 grid w-full grid-cols-4 gap-1 py-0.5 text-[13px] sm:order-2 sm:flex sm:w-auto sm:flex-1 sm:items-center sm:gap-5"
+          className="mt-1 grid w-full grid-cols-4 gap-1 py-0.5 text-[13px] md:order-2 md:mt-0 md:flex md:w-auto md:flex-1 md:items-center md:gap-5"
         >
           {ME_TABS.map((tab) => (
             <Tabs.Trigger
               key={tab}
               value={tab}
-              className="relative whitespace-nowrap rounded-sm px-1 py-2 text-center text-muted transition-colors duration-150 ease-[var(--ease-out)] hover:text-foreground focus-visible:outline-offset-[-2px] data-[state=active]:font-medium data-[state=active]:text-foreground data-[state=active]:after:absolute data-[state=active]:after:inset-x-0 data-[state=active]:after:bottom-0 data-[state=active]:after:h-[1.5px] data-[state=active]:after:bg-foreground sm:px-0.5 sm:text-left"
+              className="relative whitespace-nowrap rounded-sm px-1 py-2 text-center text-muted transition-colors duration-150 ease-[var(--ease-out)] hover:text-foreground focus-visible:outline-offset-[-2px] data-[state=active]:font-medium data-[state=active]:text-foreground data-[state=active]:after:absolute data-[state=active]:after:inset-x-0 data-[state=active]:after:bottom-0 data-[state=active]:after:h-[1.5px] data-[state=active]:after:bg-foreground md:px-0.5 md:text-left"
             >
               {TAB_LABELS[tab]}
             </Tabs.Trigger>
           ))}
         </Tabs.List>
-
-        {activeCountBadge && (
-          <span className="order-2 shrink-0 text-xs tabular-nums text-subtle sm:order-3">
-            {activeCountBadge}
-          </span>
-        )}
       </div>
 
       <Tabs.Content value="bookmarks" className="outline-none">

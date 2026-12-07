@@ -109,9 +109,9 @@ export default async function GalleryPage({ params }: Props) {
     : "";
 
   return (
-    <div className="mx-auto max-w-[1800px] px-3 pb-12 pt-4 sm:px-6 sm:pt-5">
+    <div className="mx-auto max-w-[1800px] px-3 pb-12 pt-0 sm:px-6 md:pt-5">
       {error && (
-        <div className="mb-6 rounded-xl border border-status-danger/30 bg-status-danger/10 px-4 py-3 text-center text-sm text-status-danger">
+        <div className="mt-4 mb-6 rounded-xl border border-status-danger/30 bg-status-danger/10 px-4 py-3 text-center text-sm text-status-danger md:mt-0">
           {describeUpstreamError(
             error,
             "当前访问较繁忙，请稍后再试"
@@ -128,14 +128,15 @@ export default async function GalleryPage({ params }: Props) {
             category={gallery.category}
             imageCount={gallery.image_count}
           />
+          <div className="sticky top-0 z-40 -mx-3 mb-3 flex items-center justify-between gap-3 border-b border-border/70 bg-header px-3 py-1 pt-[calc(0.25rem+env(safe-area-inset-top))] backdrop-blur-xl sm:-mx-6 sm:px-6 md:static md:mx-0 md:mb-3 md:border-b-0 md:bg-transparent md:px-0 md:py-0 md:backdrop-blur-none">
+            <GalleryBackButton fallbackHref="/" />
+            <GalleryEngagementBar
+              galleryId={gallery.id}
+              galleryTitle={gallery.title}
+            />
+          </div>
+
           <div className="mb-6 border-b border-border/70 pb-5">
-            <div className="mb-3 flex items-center justify-between gap-3">
-              <GalleryBackButton fallbackHref="/" />
-              <GalleryEngagementBar
-                galleryId={gallery.id}
-                galleryTitle={gallery.title}
-              />
-            </div>
 
             <h1
               title={gallery.title}

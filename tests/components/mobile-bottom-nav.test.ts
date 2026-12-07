@@ -301,9 +301,8 @@ afterEach(() => {
 });
 
 describe("MobileBottomNav", () => {
-  it("renders a zero-shadow <md fixed bottom bar with safe-area padding, >=44px targets, and triggers login modal for Visitors clicking 我的", () => {
-    const openAuthModal = vi.fn();
-    const auth = makeAuthValue({ authenticated: false, openAuthModal });
+  it("renders a zero-shadow <md fixed bottom bar with safe-area padding, >=44px targets, and routes 我的 directly to /me for Visitors too", () => {
+    const auth = makeAuthValue({ authenticated: false });
 
     const html = renderToStaticMarkup(
       createElement(
@@ -326,21 +325,19 @@ describe("MobileBottomNav", () => {
     expect(html).toContain("热门");
     expect(html).toContain("搜索");
     expect(html).toContain("我的");
-    expect(html).not.toContain('href="/me"');
+    expect(html).toContain('href="/me"');
 
-    // Interactive click on "我的" for unauthenticated Visitor opens login modal
+    // Interactive check: "我的" is a direct /me link even for unauthenticated Visitors
     installFakeWindow();
     const tree = renderMobileNav(auth);
-    const meButtons = findElements(
+    const meLinks = findElements(
       tree,
-      (el) => el.type === "button" && collectText(el).includes("我的")
+      (el) => el.props.href === "/me" && collectText(el).includes("我的")
     );
-    expect(meButtons).toHaveLength(1);
-    (meButtons[0]!.props.onClick as () => void)();
-    expect(openAuthModal).toHaveBeenCalledWith("login");
+    expect(meLinks).toHaveLength(1);
   });
 
-  it("links 我的 directly to /me for authenticated Members and hides completely on /admin", () => {
+  it("marks /me active when on /me and hides completely on /admin", () => {
     harness.pathname = "/me";
     const memberAuth = makeAuthValue({
       authenticated: true,
@@ -443,19 +440,39 @@ describe("MobileBottomNav", () => {
   });
 });
 
-describe("Mobile header simplification, desktop zero-shift, and floating control bottom offsets", () => {
-  it("simplifies mobile Header duplicates while preserving desktop md+ 3-column grid and centered search box", () => {
+describe("Mobile native sticky headers, desktop Header zero-shift, and floating control bottom offsets", () => {
+  it("hides global Header on < md while preserving desktop md+ 3-column grid and centered search box", () => {
     const html = renderToStaticMarkup(createElement(Header));
 
+    // Global header is desktop-only (hidden on < md, block on md+)
+    expect(html).toMatch(/<header[^>]*class="[^"]*\bhidden\b[^"]*\bmd:block\b[^"]*"/);
     // Desktop 3-column grid preserved for 0px search box shift
     expect(html).toContain("md:grid-cols-[1fr_minmax(0,28rem)_1fr]");
-    // Duplicate mobile discover/popular links hidden on < md, visible on md+
-    expect(html).toMatch(/href="\/"[^>]*class="[^"]*\bhidden\b[^"]*\bmd:inline-block\b[^"]*"[^>]*>发现/);
-    expect(html).toMatch(/href="\/popular"[^>]*class="[^"]*\bhidden\b[^"]*\bmd:inline-block\b[^"]*"[^>]*>热门/);
-    // /tags remains reachable on mobile
-    expect(html).toMatch(/href="\/tags"[^>]*>标签/);
-    // Duplicate mobile-only search icon button removed from Header
+    expect(html).toMatch(/href="\/"[^>]*>发现/);
+    expect(html).toMatch(/href="\/popular"[^>]*>热门/);
+    expect(html).not.toContain('href="/tags"');
+    // Duplicate mobile-only search icon button stays absent from Header
     expect(html).not.toMatch(/<a[^>]*href="\/search"[^>]*aria-label="搜索"/);
+  });
+
+  it("provides mobile sticky page headers with safe-area-inset-top across main and secondary pages", () => {
+    const pageFiles = [
+      "src/components/HomeFeed.tsx",
+      "src/app/popular/page.tsx",
+      "src/components/SearchClient.tsx",
+      "src/components/MeClient.tsx",
+      "src/app/gallery/[id]/page.tsx",
+      "src/app/tags/page.tsx",
+    ];
+    for (const rel of pageFiles) {
+      const src = readFileSync(resolve(process.cwd(), rel), "utf8");
+      expect(src, `${rel} should render a mobile sticky top bar`).toContain(
+        "sticky top-0 z-40"
+      );
+      expect(src, `${rel} should respect safe-area-inset-top`).toContain(
+        "env(safe-area-inset-top)"
+      );
+    }
   });
 
   it("tracks --mobile-nav-offset for BackToTop, keeps GalleryImages free of floating progress overlays, and wires MobileBottomNav into layout and admin CSS", () => {

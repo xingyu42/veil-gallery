@@ -38,9 +38,8 @@ import { useTheme } from "./ThemeProvider";
 const HEADER_SCROLL_THRESHOLD_PX = 8;
 
 const NAV_ITEMS = [
-  { href: "/", label: "发现", hideOnMobile: true },
-  { href: "/popular", label: "热门", hideOnMobile: true },
-  { href: "/tags", label: "标签", hideOnMobile: false },
+  { href: "/", label: "发现" },
+  { href: "/popular", label: "热门" },
 ] as const;
 
 export default function Header() {
@@ -201,7 +200,7 @@ export default function Header() {
   return (
     <header
       data-scrolled={scrolled ? "true" : "false"}
-      className={`sticky top-0 z-50 border-b bg-header backdrop-blur-xl transition-colors duration-150 ease-[var(--ease-out)] ${
+      className={`sticky top-0 z-50 hidden border-b bg-header backdrop-blur-xl transition-colors duration-150 ease-[var(--ease-out)] md:block ${
         scrolled ? "border-border" : "border-transparent"
       }`}
     >
@@ -228,7 +227,7 @@ export default function Header() {
                   key={item.href}
                   href={item.href}
                   aria-current={active ? "page" : undefined}
-                  className={`${item.hideOnMobile ? "hidden md:inline-block" : "inline-block"} py-2 transition-colors duration-150 ease-[var(--ease-out)] sm:py-1 ${
+                  className={`inline-block py-2 transition-colors duration-150 ease-[var(--ease-out)] sm:py-1 ${
                     active
                       ? "font-medium text-foreground"
                       : "text-muted hover:text-foreground"

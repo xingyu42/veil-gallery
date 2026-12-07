@@ -7,7 +7,6 @@ import { Compass, Flame, Search, User } from "lucide-react";
 import { scrollPageToTop } from "@/lib/dom-helpers";
 import { installFeedNavigationTracker } from "@/lib/feed-scroll-cache";
 import { markInAppNavigation } from "@/lib/in-app-navigation";
-import { useAuth } from "./AuthProvider";
 
 export const MOBILE_NAV_HIDE_THRESHOLD_PX = 160;
 const TOP_ALWAYS_VISIBLE_PX = 16;
@@ -52,11 +51,11 @@ const STATIC_TABS = [
   { href: "/", label: "发现", icon: Compass },
   { href: "/popular", label: "热门", icon: Flame },
   { href: "/search", label: "搜索", icon: Search },
+  { href: "/me", label: "我的", icon: User },
 ] as const;
 
 export default function MobileBottomNav() {
   const pathname = usePathname() ?? "/";
-  const { authenticated, openAuthModal } = useAuth();
   const [visible, setVisible] = useState(true);
   const scrollStateRef = useRef<MobileNavScrollState>({
     lastY: 0,
@@ -195,7 +194,6 @@ export default function MobileBottomNav() {
     markInAppNavigation();
   };
 
-  const meActive = pathname.startsWith("/me");
   const itemBaseClass =
     "relative flex h-14 min-h-[44px] flex-col items-center justify-center gap-0.5 text-[11px] leading-tight transition-colors duration-150 ease-[var(--ease-out)] touch-manipulation";
 
@@ -234,42 +232,6 @@ export default function MobileBottomNav() {
             </Link>
           );
         })}
-
-        {authenticated ? (
-          <Link
-            href="/me"
-            aria-current={meActive ? "page" : undefined}
-            tabIndex={visible ? undefined : -1}
-            onClick={(event) => handleLinkClick(event, meActive)}
-            className={`${itemBaseClass} ${
-              meActive
-                ? "font-medium text-foreground"
-                : "text-muted hover:text-foreground"
-            }`}
-          >
-            <User
-              className="h-[18px] w-[18px]"
-              strokeWidth={meActive ? 2.1 : 1.75}
-              aria-hidden="true"
-            />
-            <span>我的</span>
-          </Link>
-        ) : (
-          <button
-            type="button"
-            tabIndex={visible ? undefined : -1}
-            onClick={() => openAuthModal("login")}
-            aria-label="我的，点击登录"
-            className={`${itemBaseClass} text-muted hover:text-foreground`}
-          >
-            <User
-              className="h-[18px] w-[18px]"
-              strokeWidth={1.75}
-              aria-hidden="true"
-            />
-            <span>我的</span>
-          </button>
-        )}
       </div>
     </nav>
   );

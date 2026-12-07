@@ -375,4 +375,62 @@ describe("Search UX (exact_gallery jump bar, compact tag strip, popular guidance
     expect(headerSrc).toContain("parseDirectGalleryJump");
     expect(headerSrc).toContain("useSearchHistory");
   });
+
+  it("always exposes a link to /tags (全部标签) in SearchClient both with popular tags and when no tags match", () => {
+    const withPopularTagsHtml = renderToStaticMarkup(
+      createElement(SearchClient, {
+        initialQuery: "",
+        initialCategory: "",
+        initialTags: [],
+        initialSort: "relevance",
+        initialData: {
+          items: [SAMPLE_GALLERY],
+          total: 1,
+          limit: 24,
+          offset: 0,
+          has_next: false,
+          next_offset: 1,
+          sort: "relevance",
+          q: "",
+          category: null,
+          tags: [],
+          matched_tags: [],
+          matched_categories: [],
+        },
+        categories: [],
+        popularTags: POPULAR_TAGS,
+        initialError: null,
+      })
+    );
+    expect(withPopularTagsHtml).toContain('href="/tags"');
+    expect(withPopularTagsHtml).toContain("全部标签");
+
+    const withoutTagsHtml = renderToStaticMarkup(
+      createElement(SearchClient, {
+        initialQuery: "no-tag-match",
+        initialCategory: "",
+        initialTags: [],
+        initialSort: "relevance",
+        initialData: {
+          items: [],
+          total: 0,
+          limit: 24,
+          offset: 0,
+          has_next: false,
+          next_offset: 0,
+          sort: "relevance",
+          q: "no-tag-match",
+          category: null,
+          tags: [],
+          matched_tags: [],
+          matched_categories: [],
+        },
+        categories: [],
+        popularTags: [],
+        initialError: null,
+      })
+    );
+    expect(withoutTagsHtml).toContain('href="/tags"');
+    expect(withoutTagsHtml).toContain("全部标签");
+  });
 });

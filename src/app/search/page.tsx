@@ -135,7 +135,7 @@ export default async function SearchPage({ searchParams }: Props) {
     }
 
   return (
-    <div className="mx-auto max-w-[1800px] px-3 pb-10 pt-4 sm:px-6 sm:pt-5">
+    <div className="mx-auto max-w-[1800px] px-3 pb-10 pt-0 sm:px-6 md:pt-5">
       <h1 className="sr-only">搜索图集</h1>
       <SearchClient
         initialQuery={q}

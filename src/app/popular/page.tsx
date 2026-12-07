@@ -73,12 +73,10 @@ export default async function PopularPage({ searchParams }: Props) {
       : [];
 
   return (
-    <div className="mx-auto max-w-[1800px] px-3 pb-10 pt-3 sm:px-6 sm:pt-4">
-      <div className="mb-4 flex flex-wrap items-center justify-between gap-x-4 gap-y-2.5 border-b border-border/70 pb-2">
-        <div className="flex min-w-0 items-center gap-5">
-          <h1 className="shrink-0 text-lg font-semibold tracking-tight text-foreground sm:text-xl">
-            热门
-          </h1>
+    <div className="mx-auto max-w-[1800px] px-3 pb-10 pt-0 sm:px-6 md:pt-4">
+      <h1 className="sr-only">热门图集</h1>
+      <div className="contents md:mb-4 md:flex md:flex-wrap md:items-center md:justify-between md:gap-x-4 md:gap-y-2.5 md:border-b md:border-border/70 md:pb-2">
+        <div className="sticky top-0 z-40 -mx-3 mb-3 flex min-w-0 items-center border-b border-border/70 bg-header px-3 pb-1 pt-[calc(0.25rem+env(safe-area-inset-top))] backdrop-blur-xl sm:-mx-6 sm:px-6 md:static md:mx-0 md:mb-0 md:border-b-0 md:bg-transparent md:px-0 md:pb-0 md:pt-0 md:backdrop-blur-none">
           <nav
             aria-label="热门榜单周期"
             className="flex min-w-0 items-center gap-4 overflow-x-auto whitespace-nowrap [scrollbar-width:none] [&::-webkit-scrollbar]:hidden text-[13px] sm:gap-5"
@@ -91,7 +89,7 @@ export default async function PopularPage({ searchParams }: Props) {
                   href={buildPopularHref(tab.key)}
                   replace
                   aria-current={active ? "page" : undefined}
-                  className={`relative shrink-0 whitespace-nowrap py-1.5 transition-colors duration-150 ease-[var(--ease-out)] ${
+                  className={`relative shrink-0 whitespace-nowrap py-2 transition-colors duration-150 ease-[var(--ease-out)] md:py-1.5 ${
                     active
                       ? "font-medium text-foreground after:absolute after:inset-x-0 after:bottom-0 after:h-[1.5px] after:bg-foreground"
                       : "text-muted hover:text-foreground"
@@ -104,7 +102,8 @@ export default async function PopularPage({ searchParams }: Props) {
           </nav>
         </div>
 
-        <div className="flex flex-wrap items-center gap-3">
+        {((window !== "all" && periodState.period) || initial.total > 0) && (
+          <div className="mb-3 flex flex-wrap items-center justify-between gap-2 md:mb-0 md:justify-end md:gap-3">
           {window !== "all" && periodState.period && (
             <nav
               aria-label="历史周期切换"
@@ -187,7 +186,8 @@ export default async function PopularPage({ searchParams }: Props) {
               {initial.total.toLocaleString()} 套上榜
             </span>
           )}
-        </div>
+          </div>
+        )}
       </div>
 
       {initial.items.length > 0 ? (

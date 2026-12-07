@@ -435,6 +435,7 @@ export function MeSettingsPanel() {
     emailEnabled,
     setAuthenticatedUser,
     refreshSession,
+    logout,
   } = useAuth();
 
   const [rebindOpen, setRebindOpen] = useState(false);
@@ -454,6 +455,7 @@ export function MeSettingsPanel() {
   const [passwordError, setPasswordError] = useState<string | null>(null);
   const [passwordNotice, setPasswordNotice] = useState<string | null>(null);
 
+  const [logoutPending, setLogoutPending] = useState(false);
   const [logoutAllPending, setLogoutAllPending] = useState(false);
   const [logoutAllError, setLogoutAllError] = useState<string | null>(null);
 
@@ -602,8 +604,22 @@ export function MeSettingsPanel() {
     }
   };
 
+  const handleLogoutCurrent = async () => {
+    if (logoutPending || logoutAllPending) return;
+    setLogoutPending(true);
+    setLogoutAllError(null);
+    try {
+      const ok = await logout();
+      if (!ok) {
+        setLogoutAllError("退出登录失败，请稍后重试");
+      }
+    } finally {
+      setLogoutPending(false);
+    }
+  };
+
   const handleLogoutAll = async () => {
-    if (logoutAllPending) return;
+    if (logoutAllPending || logoutPending) return;
     setLogoutAllPending(true);
     setLogoutAllError(null);
 
@@ -836,22 +852,37 @@ export function MeSettingsPanel() {
           <div>
             <h2 className="text-sm font-semibold text-foreground">登录设备安全</h2>
             <p className="mt-1 text-xs text-muted">
-              使当前账号在所有设备上的登录立即下线，需重新登录
+              可退出当前设备，或使当前账号在所有设备上的登录立即下线
             </p>
           </div>
-          <button
-            type="button"
-            disabled={logoutAllPending}
-            onClick={() => void handleLogoutAll()}
-            className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-full border border-border bg-surface px-4 text-xs font-medium text-foreground transition-colors duration-150 ease-[var(--ease-out)] hover:bg-surface-hover active:scale-95 disabled:opacity-60"
-          >
-            {logoutAllPending ? (
-              <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
-            ) : (
-              <LogOut className="h-3.5 w-3.5 text-muted" strokeWidth={1.75} aria-hidden="true" />
-            )}
-            <span>全部设备下线</span>
-          </button>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              disabled={logoutPending || logoutAllPending}
+              onClick={() => void handleLogoutCurrent()}
+              className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-full border border-border bg-surface px-4 text-xs font-medium text-foreground transition-colors duration-150 ease-[var(--ease-out)] hover:bg-surface-hover active:scale-95 disabled:opacity-60"
+            >
+              {logoutPending ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+              ) : (
+                <LogOut className="h-3.5 w-3.5 text-muted" strokeWidth={1.75} aria-hidden="true" />
+              )}
+              <span>退出登录</span>
+            </button>
+            <button
+              type="button"
+              disabled={logoutAllPending || logoutPending}
+              onClick={() => void handleLogoutAll()}
+              className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-full border border-border bg-surface px-4 text-xs font-medium text-foreground transition-colors duration-150 ease-[var(--ease-out)] hover:bg-surface-hover active:scale-95 disabled:opacity-60"
+            >
+              {logoutAllPending ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+              ) : (
+                <LogOut className="h-3.5 w-3.5 text-muted" strokeWidth={1.75} aria-hidden="true" />
+              )}
+              <span>全部设备下线</span>
+            </button>
+          </div>
         </div>
         {logoutAllError && (
           <div

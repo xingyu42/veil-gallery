@@ -9,7 +9,7 @@ import {
   useRef,
   useState,
 } from "react";
-import { Search, X } from "lucide-react";
+import { ChevronRight, Search, X } from "lucide-react";
 import MasonryGrid from "./MasonryGrid";
 import SearchHistoryDropdown, {
   useSearchHistoryListbox,
@@ -892,70 +892,74 @@ export default function SearchClient({
 
   return (
     <div>
-      <form
-        onSubmit={handleSubmit}
-        role="search"
-        className="mb-4 flex flex-col gap-2.5 sm:flex-row sm:items-center"
-      >
-        <SearchHistoryDropdown
-          open={historyOpen}
-          onOpenChange={(nextOpen) => {
-            if (!nextOpen) setSearchFocused(false);
-          }}
-          anchorClassName="relative flex flex-1 items-center"
-          items={history}
-          listboxId={historyListbox.listboxId}
-          activeIndex={historyListbox.activeIndex}
-          onActiveIndexChange={historyListbox.setActiveIndex}
-          onSelect={handleSelectHistory}
-          onRemove={removeTerm}
-          onClearAll={clearAll}
+      <div className="contents md:mb-4 md:flex md:items-center md:gap-2.5">
+        <form
+          onSubmit={handleSubmit}
+          role="search"
+          className="sticky top-0 z-40 -mx-3 mb-2.5 border-b border-border/70 bg-header px-3 py-2 pt-[calc(0.5rem+env(safe-area-inset-top))] backdrop-blur-xl sm:-mx-6 sm:px-6 md:static md:mx-0 md:mb-0 md:flex-1 md:border-b-0 md:bg-transparent md:p-0 md:backdrop-blur-none"
         >
-          <Search
-            className="pointer-events-none absolute left-3.5 h-4 w-4 text-subtle"
-            strokeWidth={1.75}
-            aria-hidden="true"
-          />
-          <input
-            type="search"
-            {...historyListbox.inputAriaProps}
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-            onFocus={() => setSearchFocused(true)}
-            onBlur={() => setSearchFocused(false)}
-            onKeyDown={historyListbox.handleKeyDown}
-            placeholder="搜索模特、厂牌、期号或 id:编号..."
-            aria-label="搜索图集关键词"
-            className="h-10 w-full rounded-full bg-surface pl-10 pr-24 text-sm text-foreground placeholder:text-subtle transition-colors duration-150 ease-[var(--ease-out)] hover:bg-surface-hover focus:bg-surface-hover"
-          />
-          {query && (
-            <button
-              type="button"
-              onClick={handleClear}
-              aria-label="清空搜索"
-              className="absolute right-10 top-1/2 -translate-y-1/2 rounded-full px-2.5 py-1.5 text-xs text-muted transition-colors duration-150 ease-[var(--ease-out)] hover:text-foreground"
-            >
-              清空
-            </button>
-          )}
-          <button
-            type="submit"
-            aria-label="搜索"
-            className="absolute right-1.5 top-1/2 flex h-8 w-8 -translate-y-1/2 items-center justify-center rounded-full text-muted transition-colors duration-150 ease-[var(--ease-out)] hover:bg-surface-hover hover:text-foreground"
+          <SearchHistoryDropdown
+            open={historyOpen}
+            onOpenChange={(nextOpen) => {
+              if (!nextOpen) setSearchFocused(false);
+            }}
+            anchorClassName="relative flex flex-1 items-center"
+            items={history}
+            listboxId={historyListbox.listboxId}
+            activeIndex={historyListbox.activeIndex}
+            onActiveIndexChange={historyListbox.setActiveIndex}
+            onSelect={handleSelectHistory}
+            onRemove={removeTerm}
+            onClearAll={clearAll}
           >
-            <Search className="h-3.5 w-3.5" strokeWidth={1.75} aria-hidden="true" />
-          </button>
-        </SearchHistoryDropdown>
+            <Search
+              className="pointer-events-none absolute left-3.5 h-4 w-4 text-subtle"
+              strokeWidth={1.75}
+              aria-hidden="true"
+            />
+            <input
+              type="search"
+              {...historyListbox.inputAriaProps}
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              onFocus={() => setSearchFocused(true)}
+              onBlur={() => setSearchFocused(false)}
+              onKeyDown={historyListbox.handleKeyDown}
+              placeholder="搜索模特、厂牌、期号或 id:编号..."
+              aria-label="搜索图集关键词"
+              className="h-10 w-full rounded-full bg-surface pl-10 pr-24 text-sm text-foreground placeholder:text-subtle transition-colors duration-150 ease-[var(--ease-out)] hover:bg-surface-hover focus:bg-surface-hover"
+            />
+            {query && (
+              <button
+                type="button"
+                onClick={handleClear}
+                aria-label="清空搜索"
+                className="absolute right-10 top-1/2 -translate-y-1/2 rounded-full px-2.5 py-1.5 text-xs text-muted transition-colors duration-150 ease-[var(--ease-out)] hover:text-foreground"
+              >
+                清空
+              </button>
+            )}
+            <button
+              type="submit"
+              aria-label="搜索"
+              className="absolute right-1.5 top-1/2 flex h-8 w-8 -translate-y-1/2 items-center justify-center rounded-full text-muted transition-colors duration-150 ease-[var(--ease-out)] hover:bg-surface-hover hover:text-foreground"
+            >
+              <Search className="h-3.5 w-3.5" strokeWidth={1.75} aria-hidden="true" />
+            </button>
+          </SearchHistoryDropdown>
+        </form>
 
-        <SelectDropdown
-          value={category}
-          options={categorySelectOptions}
-          onChange={handleCategoryChange}
-          ariaLabel="按分类筛选"
-          className="sm:w-56"
-          triggerClassName="h-10"
-        />
-      </form>
+        <div className="mb-3 md:mb-0 md:w-56">
+          <SelectDropdown
+            value={category}
+            options={categorySelectOptions}
+            onChange={handleCategoryChange}
+            ariaLabel="按分类筛选"
+            className="w-full"
+            triggerClassName="h-10"
+          />
+        </div>
+      </div>
 
       <div className="mb-4 flex flex-wrap items-center justify-between gap-3 border-b border-border/70 pb-3">
         <div className="flex flex-wrap items-center gap-2">
@@ -1084,7 +1088,41 @@ export default function SearchClient({
           : popularTags.length > 0
             ? { label: "热门标签", items: popularTags }
             : null;
-        if (!tagStrip) return null;
+        const allTagsLink = (
+          <Link
+            href="/tags"
+            onClick={(e) => {
+              if (
+                e.metaKey ||
+                e.ctrlKey ||
+                e.shiftKey ||
+                e.altKey ||
+                e.button !== 0
+              ) {
+                return;
+              }
+              markInAppNavigation();
+            }}
+            className="inline-flex shrink-0 items-center gap-0.5 whitespace-nowrap rounded-full px-2 py-1 text-xs text-muted transition-colors duration-150 ease-[var(--ease-out)] hover:bg-surface hover:text-foreground"
+          >
+            <span>全部标签</span>
+            <ChevronRight
+              className="h-3.5 w-3.5"
+              strokeWidth={1.75}
+              aria-hidden="true"
+            />
+          </Link>
+        );
+        if (!tagStrip) {
+          return (
+            <section
+              aria-label="标签目录"
+              className="mb-4 flex items-center justify-end"
+            >
+              {allTagsLink}
+            </section>
+          );
+        }
         return (
           <section
             aria-label={tagStrip.label}
@@ -1120,6 +1158,7 @@ export default function SearchClient({
                 );
               })}
             </div>
+            {allTagsLink}
           </section>
         );
       })()}

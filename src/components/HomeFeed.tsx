@@ -627,9 +627,9 @@ export default function HomeFeed({
   };
 
   return (
-    <div className="mx-auto max-w-[1800px] px-3 pb-10 pt-3 sm:px-6 sm:pt-4">
+    <div className="mx-auto max-w-[1800px] px-3 pb-10 pt-0 sm:px-6 md:pt-4">
       <h1 className="sr-only">发现写真图集</h1>
-      <div className="mb-4 flex items-center justify-between gap-4 border-b border-border/70 pb-1">
+      <div className="sticky top-0 z-40 -mx-3 mb-3 flex items-center justify-between gap-4 border-b border-border/70 bg-header px-3 pb-1 pt-[calc(0.25rem+env(safe-area-inset-top))] backdrop-blur-xl sm:-mx-6 sm:px-6 md:static md:mx-0 md:mb-4 md:bg-transparent md:px-0 md:pt-0 md:backdrop-blur-none">
         <div className="flex min-w-0 flex-1 items-center gap-4 sm:gap-5">
           <nav
             aria-label="浏览频道"
