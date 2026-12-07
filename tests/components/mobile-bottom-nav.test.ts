@@ -458,7 +458,7 @@ describe("Mobile header simplification, desktop zero-shift, and floating control
     expect(html).not.toMatch(/<a[^>]*href="\/search"[^>]*aria-label="搜索"/);
   });
 
-  it("tracks --mobile-nav-offset for BackToTop and renders the mobile edge fast-scrubber while keeping the desktop pill on md+", () => {
+  it("tracks --mobile-nav-offset for BackToTop, keeps GalleryImages free of floating progress overlays, and wires MobileBottomNav into layout and admin CSS", () => {
     const backToTopHtml = renderToStaticMarkup(createElement(BackToTop));
     expect(backToTopHtml).toContain(
       "bottom-[calc(var(--mobile-nav-offset,3.5rem)+1rem+env(safe-area-inset-bottom))]"
@@ -469,9 +469,8 @@ describe("Mobile header simplification, desktop zero-shift, and floating control
       resolve(process.cwd(), "src/components/GalleryImages.tsx"),
       "utf8"
     );
-    expect(galleryImagesSrc).toContain("data-gallery-edge-scrubber");
-    expect(galleryImagesSrc).toContain("md:inline-flex");
-    expect(galleryImagesSrc).toContain("md:bottom-7");
+    expect(galleryImagesSrc).not.toContain("data-gallery-progress-pill");
+    expect(galleryImagesSrc).not.toContain("data-gallery-edge-scrubber");
 
     const mobileNavSrc = readFileSync(
       resolve(process.cwd(), "src/components/MobileBottomNav.tsx"),

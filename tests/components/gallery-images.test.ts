@@ -688,117 +688,21 @@ describe("GalleryImages reading modes & progress pill", () => {
     ).toHaveLength(1);
   });
 
-  it("uses a single IntersectionObserver to track the primary frame and opens lightbox at that frame from the progress pill", () => {
+  it("omits floating page-count progress pills and edge scrubbers even after scrolling past the first screen", () => {
     const gallery = makeGallery();
-    const env = createFakeBrowserEnv({ scrollY: 0, innerHeight: 900 });
+    const env = createFakeBrowserEnv({ scrollY: 720, innerHeight: 900 });
 
-    let tree = renderInHarness(gallery, env);
-
-    // Exactly ONE frame-tracking IntersectionObserver observes all 20 frames
-    expect(env.getFrameObservers()).toHaveLength(1);
-    const frameObserver = env.getFrameObserver();
-    expect(frameObserver).toBeDefined();
-    expect(frameObserver!.targets.size).toBe(20);
-
-    // Before scrolling past first screen, progress pill is hidden
+    const tree = renderInHarness(gallery, env);
     expect(
       findElements(tree, (el) => el.props["data-gallery-progress-pill"] === "true")
     ).toHaveLength(0);
-
-    // Scroll past first screen and report frame index 17 (sort_order 18) intersecting
-    env.fireFrameIntersections([
-      { index: 16, isIntersecting: true, overlapHeight: 40 },
-      { index: 17, isIntersecting: true, overlapHeight: 160 },
-    ]);
-    env.fireScroll(720);
-    tree = renderInHarness(gallery, env);
-
-    const pills = findElements(
-      tree,
-      (el) => el.props["data-gallery-progress-pill"] === "true"
-    );
-    expect(pills).toHaveLength(1);
-    const pill = pills[0]!;
-    expect(pill).toBeDefined();
-    expect(String(pill.props.className)).toContain("hidden");
-    expect(String(pill.props.className)).toContain("md:inline-flex");
-    expect(getTextContent(pill)).toContain("18 / 88P");
-    expect(String(pill.props.className)).toContain("tabular-nums");
-    expect(String(pill.props.className)).toContain("safe-area-inset-bottom");
-    // Positioned beside BackToTop so they never collide
-    expect(String(pill.props.className)).toContain("right-[4.75rem]");
-    expect(String(pill.props.className)).toContain("sm:right-[5.25rem]");
-    expect(String(pill.props.className)).toContain("bg-surface");
-    expect(String(pill.props.className)).toContain("border-border");
-    expect(String(pill.props.className)).not.toContain("backdrop-blur");
-    expect(String(pill.props.className)).not.toMatch(/\bshadow-(?:sm|md|lg|xl|2xl)\b/);
-    expect(String(pill.props["aria-label"])).toContain("18");
-    expect(String(pill.props["aria-label"])).toContain("88");
-
-    // Mobile edge fast-scrubber is rendered (<md only) with slider semantics and keyboard jump support
-    const scrubbers = findElements(
-      tree,
-      (el) => el.props["data-gallery-edge-scrubber"] === "true"
-    );
-    expect(scrubbers).toHaveLength(1);
-    const scrubber = scrubbers[0]!;
-    expect(scrubber.props.role).toBe("slider");
-    expect(scrubber.props["aria-valuenow"]).toBe(18);
-    expect(scrubber.props["aria-valuemax"]).toBe(88);
-    expect(String(scrubber.props.className)).toContain("md:hidden");
-    expect(String(scrubber.props.className)).toContain("touch-none");
-    expect(String(scrubber.props.className)).toContain("safe-area-inset-right");
-
-    // Keyboard End jumps cleanly to the last loaded frame (index 19 -> sort_order 20)
-    const preventDefault = vi.fn();
-    (scrubber.props.onKeyDown as (e: { key: string; preventDefault: () => void }) => void)({
-      key: "End",
-      preventDefault,
-    });
-    expect(preventDefault).toHaveBeenCalledTimes(1);
-    tree = renderInHarness(gallery, env);
-    const updatedScrubber = findElements(
-      tree,
-      (el) => el.props["data-gallery-edge-scrubber"] === "true"
-    )[0]!;
-    expect(updatedScrubber.props["aria-valuenow"]).toBe(20);
-
-    // Restore index 17 before testing desktop pill lightbox open
-    env.fireFrameIntersections([{ index: 17, isIntersecting: true, overlapHeight: 160 }]);
-    tree = renderInHarness(gallery, env);
-    const restoredPill = findElements(
-      tree,
-      (el) => el.props["data-gallery-progress-pill"] === "true"
-    )[0]!;
-
-    // Clicking the progress pill opens AppLightbox directly at frame index 17
-    (restoredPill.props.onClick as () => void)();
-    tree = renderInHarness(gallery, env);
-    expect(harness.lastLightboxProps?.index).toBe(17);
-
-    // While lightbox is open, the progress pill is hidden
     expect(
-      findElements(tree, (el) => el.props["data-gallery-progress-pill"] === "true")
+      findElements(tree, (el) => el.props["data-gallery-edge-scrubber"] === "true")
     ).toHaveLength(0);
-
-    // Closing lightbox restores the progress pill while still scrolled past fold
-    (harness.lastLightboxProps?.onClose as () => void)();
-    tree = renderInHarness(gallery, env);
-    expect(
-      findElements(tree, (el) => el.props["data-gallery-progress-pill"] === "true")
-    ).toHaveLength(1);
-
-    // Switching reading mode reuses the exact same single IntersectionObserver instance
-    const singleBtn = findElements(
-      tree,
-      (el) => el.type === "button" && getTextContent(el).trim() === "长图"
-    )[0];
-    (singleBtn!.props.onClick as () => void)();
-    renderInHarness(gallery, env);
-    expect(env.getFrameObservers()).toHaveLength(1);
+    expect(env.getFrameObservers()).toHaveLength(0);
   });
 
-  it("preserves paginated loading and refines missing dimensions onLoad in single-column mode while reusing the single frame observer", async () => {
+  it("preserves paginated loading and refines missing dimensions onLoad in single-column mode", async () => {
     const origFetch = globalThis.fetch;
     const gallery = makeGallery();
     const env = createFakeBrowserEnv({ storedMode: "single", scrollY: 700, innerHeight: 900 });
@@ -848,22 +752,6 @@ describe("GalleryImages reading modes & progress pill", () => {
       expect(
         findElements(tree, (el) => el.props["data-gallery-frame-index"] !== undefined)
       ).toHaveLength(40);
-
-      // Frame observer is STILL the single instance, now observing all 40 loaded frames
-      expect(env.getFrameObservers()).toHaveLength(1);
-      expect(env.getFrameObserver()!.targets.size).toBe(40);
-
-      // Intersect newly paginated frame index 29 (sort_order 30) -> pill shows 30 / 88P
-      env.fireFrameIntersections([{ index: 29, isIntersecting: true, overlapHeight: 180 }]);
-      tree = renderInHarness(gallery, env);
-      const pill = findElements(
-        tree,
-        (el) => el.props["data-gallery-progress-pill"] === "true"
-      )[0];
-      expect(getTextContent(pill)).toContain("30 / 88P");
-      (pill!.props.onClick as () => void)();
-      renderInHarness(gallery, env);
-      expect(harness.lastLightboxProps?.index).toBe(29);
     } finally {
       globalThis.fetch = origFetch;
     }
@@ -886,12 +774,7 @@ describe("GalleryImages reading modes & progress pill", () => {
     expect(galleryImagesSrc).not.toMatch(/\bfocus:outline-none\b/);
     expect(galleryImagesSrc).not.toContain("?r=");
     expect(galleryImagesSrc).not.toMatch(/<Link[\s\S]*?<button/);
-
-    const globalsCss = readFileSync(
-      resolve(process.cwd(), "src/app/globals.css"),
-      "utf8"
-    );
-    expect(globalsCss).toContain("data-gallery-scrubber-enabled");
-    expect(globalsCss).toContain("scrollbar-width: none");
+    expect(galleryImagesSrc).not.toContain("data-gallery-progress-pill");
+    expect(galleryImagesSrc).not.toContain("data-gallery-edge-scrubber");
   });
 });
