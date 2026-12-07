@@ -45,6 +45,12 @@ next-env.d.ts
 .eslintcache
 .claude/
 .codex/
+.cursor/
 .agents/
+
+# mini-trellis (keep only spec/, research/, config.yaml, .gitignore)
+.trellis/workspace/
+.trellis/scripts/
+.trellis/.mini-trellis-manifest.json
 
 .scratch/
