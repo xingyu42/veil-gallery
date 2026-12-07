@@ -154,6 +154,19 @@ export default function MobileBottomNav() {
     };
   }, [pathname]);
 
+  useEffect(() => {
+    if (typeof document === "undefined") return;
+    const root = document.documentElement;
+    if (pathname.startsWith("/admin")) {
+      root.style.setProperty("--mobile-nav-offset", "0px");
+      return;
+    }
+    root.style.setProperty("--mobile-nav-offset", visible ? "3.5rem" : "0px");
+    return () => {
+      root.style.removeProperty("--mobile-nav-offset");
+    };
+  }, [pathname, visible]);
+
   if (pathname.startsWith("/admin")) {
     return null;
   }

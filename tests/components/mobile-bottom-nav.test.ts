@@ -458,19 +458,26 @@ describe("Mobile header simplification, desktop zero-shift, and floating control
     expect(html).not.toMatch(/<a[^>]*href="\/search"[^>]*aria-label="搜索"/);
   });
 
-  it("raises BackToTop and GalleryImages progress pill above MobileBottomNav on <md and wires MobileBottomNav into layout and admin CSS", () => {
+  it("tracks --mobile-nav-offset for BackToTop and renders the mobile edge fast-scrubber while keeping the desktop pill on md+", () => {
     const backToTopHtml = renderToStaticMarkup(createElement(BackToTop));
-    expect(backToTopHtml).toContain("bottom-[calc(4.5rem+env(safe-area-inset-bottom))]");
+    expect(backToTopHtml).toContain(
+      "bottom-[calc(var(--mobile-nav-offset,3.5rem)+1rem+env(safe-area-inset-bottom))]"
+    );
     expect(backToTopHtml).toContain("md:bottom-7");
 
     const galleryImagesSrc = readFileSync(
       resolve(process.cwd(), "src/components/GalleryImages.tsx"),
       "utf8"
     );
-    expect(galleryImagesSrc).toContain(
-      "bottom-[calc(4.5rem+env(safe-area-inset-bottom))]"
-    );
+    expect(galleryImagesSrc).toContain("data-gallery-edge-scrubber");
+    expect(galleryImagesSrc).toContain("md:inline-flex");
     expect(galleryImagesSrc).toContain("md:bottom-7");
+
+    const mobileNavSrc = readFileSync(
+      resolve(process.cwd(), "src/components/MobileBottomNav.tsx"),
+      "utf8"
+    );
+    expect(mobileNavSrc).toContain("--mobile-nav-offset");
 
     const layoutSrc = readFileSync(
       resolve(process.cwd(), "src/app/layout.tsx"),

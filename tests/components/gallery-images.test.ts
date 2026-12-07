@@ -719,6 +719,9 @@ describe("GalleryImages reading modes & progress pill", () => {
     );
     expect(pills).toHaveLength(1);
     const pill = pills[0]!;
+    expect(pill).toBeDefined();
+    expect(String(pill.props.className)).toContain("hidden");
+    expect(String(pill.props.className)).toContain("md:inline-flex");
     expect(getTextContent(pill)).toContain("18 / 88P");
     expect(String(pill.props.className)).toContain("tabular-nums");
     expect(String(pill.props.className)).toContain("safe-area-inset-bottom");
@@ -732,8 +735,44 @@ describe("GalleryImages reading modes & progress pill", () => {
     expect(String(pill.props["aria-label"])).toContain("18");
     expect(String(pill.props["aria-label"])).toContain("88");
 
+    // Mobile edge fast-scrubber is rendered (<md only) with slider semantics and keyboard jump support
+    const scrubbers = findElements(
+      tree,
+      (el) => el.props["data-gallery-edge-scrubber"] === "true"
+    );
+    expect(scrubbers).toHaveLength(1);
+    const scrubber = scrubbers[0]!;
+    expect(scrubber.props.role).toBe("slider");
+    expect(scrubber.props["aria-valuenow"]).toBe(18);
+    expect(scrubber.props["aria-valuemax"]).toBe(88);
+    expect(String(scrubber.props.className)).toContain("md:hidden");
+    expect(String(scrubber.props.className)).toContain("touch-none");
+    expect(String(scrubber.props.className)).toContain("safe-area-inset-right");
+
+    // Keyboard End jumps cleanly to the last loaded frame (index 19 -> sort_order 20)
+    const preventDefault = vi.fn();
+    (scrubber.props.onKeyDown as (e: { key: string; preventDefault: () => void }) => void)({
+      key: "End",
+      preventDefault,
+    });
+    expect(preventDefault).toHaveBeenCalledTimes(1);
+    tree = renderInHarness(gallery, env);
+    const updatedScrubber = findElements(
+      tree,
+      (el) => el.props["data-gallery-edge-scrubber"] === "true"
+    )[0]!;
+    expect(updatedScrubber.props["aria-valuenow"]).toBe(20);
+
+    // Restore index 17 before testing desktop pill lightbox open
+    env.fireFrameIntersections([{ index: 17, isIntersecting: true, overlapHeight: 160 }]);
+    tree = renderInHarness(gallery, env);
+    const restoredPill = findElements(
+      tree,
+      (el) => el.props["data-gallery-progress-pill"] === "true"
+    )[0]!;
+
     // Clicking the progress pill opens AppLightbox directly at frame index 17
-    (pill.props.onClick as () => void)();
+    (restoredPill.props.onClick as () => void)();
     tree = renderInHarness(gallery, env);
     expect(harness.lastLightboxProps?.index).toBe(17);
 
@@ -847,5 +886,12 @@ describe("GalleryImages reading modes & progress pill", () => {
     expect(galleryImagesSrc).not.toMatch(/\bfocus:outline-none\b/);
     expect(galleryImagesSrc).not.toContain("?r=");
     expect(galleryImagesSrc).not.toMatch(/<Link[\s\S]*?<button/);
+
+    const globalsCss = readFileSync(
+      resolve(process.cwd(), "src/app/globals.css"),
+      "utf8"
+    );
+    expect(globalsCss).toContain("data-gallery-scrubber-enabled");
+    expect(globalsCss).toContain("scrollbar-width: none");
   });
 });

@@ -1,6 +1,8 @@
 import { describe, expect, it, vi } from "vitest";
 import {
   GALLERY_READING_MODE_STORAGE_KEY,
+  computeScrubberTargetIndex,
+  computeStreamScrollRatio,
   hasScrolledPastFirstScreen,
   nativeImageAspectRatio,
   normalizeGalleryReadingMode,
@@ -148,5 +150,22 @@ describe("gallery-reading-mode", () => {
         40
       )
     ).toBe(7);
+  });
+
+  it("maps mobile edge-scrubber ratios to clamped frame indices and computes smooth stream progress", () => {
+    expect(computeScrubberTargetIndex(0, 20)).toBe(0);
+    expect(computeScrubberTargetIndex(0.5, 20)).toBe(10);
+    expect(computeScrubberTargetIndex(1, 20)).toBe(19);
+    expect(computeScrubberTargetIndex(-0.4, 20)).toBe(0);
+    expect(computeScrubberTargetIndex(1.8, 20)).toBe(19);
+    expect(computeScrubberTargetIndex(Number.NaN, 20)).toBe(0);
+    expect(computeScrubberTargetIndex(0.5, 1)).toBe(0);
+    expect(computeScrubberTargetIndex(0.5, 0)).toBe(0);
+
+    expect(computeStreamScrollRatio(0, 800, 300, 4000)).toBe(0);
+    expect(computeStreamScrollRatio(2100, 800, 300, 4000)).toBeGreaterThan(0.4);
+    expect(computeStreamScrollRatio(2100, 800, 300, 4000)).toBeLessThan(0.6);
+    expect(computeStreamScrollRatio(5000, 800, 300, 4000)).toBe(1);
+    expect(computeStreamScrollRatio(100, 800, 0, 0)).toBe(0);
   });
 });

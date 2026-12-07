@@ -141,3 +141,37 @@ export function pickPrimaryVisibleFrameIndex(
 
   return best ? best.index : clamp(previousIndex);
 }
+
+export function computeScrubberTargetIndex(
+  rawRatio: number,
+  loadedCount: number
+): number {
+  if (!Number.isInteger(loadedCount) || loadedCount <= 1) return 0;
+  const clamped = Number.isFinite(rawRatio)
+    ? Math.min(1, Math.max(0, rawRatio))
+    : 0;
+  return Math.min(
+    loadedCount - 1,
+    Math.max(0, Math.round(clamped * (loadedCount - 1)))
+  );
+}
+
+export function computeStreamScrollRatio(
+  scrollY: number,
+  viewportHeight: number,
+  streamTop: number,
+  streamHeight: number,
+  headerOffsetPx = 72
+): number {
+  if (!Number.isFinite(streamHeight) || streamHeight <= 0) return 0;
+  const safeViewport =
+    Number.isFinite(viewportHeight) && viewportHeight > 0 ? viewportHeight : 0;
+  const startScrollY = Math.max(0, streamTop - headerOffsetPx);
+  const endScrollY = Math.max(
+    startScrollY + 1,
+    streamTop + streamHeight - safeViewport * 0.65
+  );
+  const progress = (scrollY - startScrollY) / (endScrollY - startScrollY);
+  if (!Number.isFinite(progress)) return 0;
+  return Math.min(1, Math.max(0, progress));
+}

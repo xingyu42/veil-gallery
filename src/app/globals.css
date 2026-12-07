@@ -187,6 +187,19 @@ body:has([data-admin-shell]) > [data-mobile-bottom-nav] {
   display: none;
 }
 
+@media (max-width: 767px) {
+  html:has([data-gallery-scrubber-enabled="true"]),
+  body:has([data-gallery-scrubber-enabled="true"]) {
+    scrollbar-width: none;
+    -ms-overflow-style: none;
+  }
+
+  html:has([data-gallery-scrubber-enabled="true"])::-webkit-scrollbar,
+  body:has([data-gallery-scrubber-enabled="true"])::-webkit-scrollbar {
+    display: none;
+  }
+}
+
 .admin-sticky-table-wrap {
   --admin-table-base: var(--background);
   --admin-table-head-bg: color-mix(
