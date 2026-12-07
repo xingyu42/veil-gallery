@@ -16,13 +16,10 @@ import {
   Shield,
   Sun,
   User,
+  X,
 } from "lucide-react";
 import { saveAdminReturnPath } from "@/lib/admin-client";
-import {
-  canonicalizeRelativeUrl,
-  getCurrentRelativeUrl,
-  notifyBeforeFeedLeave,
-} from "@/lib/feed-scroll-cache";
+import { notifyBeforeFeedLeave } from "@/lib/feed-scroll-cache";
 import { markInAppNavigation } from "@/lib/in-app-navigation";
 import { useSearchHistory } from "@/lib/search-history";
 import {
@@ -48,6 +45,7 @@ export default function Header() {
   const router = useRouter();
   const pathname = usePathname();
   const [query, setQuery] = useState("");
+  const queryRef = useRef("");
   const [scrolled, setScrolled] = useState(false);
   const [searchFocused, setSearchFocused] = useState(false);
   const searchInputRef = useRef<HTMLInputElement>(null);
@@ -90,14 +88,27 @@ export default function Header() {
     if (typeof window === "undefined") return;
     const syncFromUrl = () => {
       if (window.location.pathname === "/search") {
-        setQuery(new URLSearchParams(window.location.search).get("q") ?? "");
+        const next = new URLSearchParams(window.location.search).get("q") ?? "";
+        queryRef.current = next;
+        setQuery(next);
       } else {
+        queryRef.current = "";
         setQuery("");
       }
     };
     const onQuerySync = (event: Event) => {
       const detail = (event as CustomEvent<{ q?: string }>).detail;
-      setQuery(detail?.q ?? "");
+      const synced = detail?.q ?? "";
+      if (
+        synced !== "" &&
+        searchInputRef.current &&
+        document.activeElement === searchInputRef.current &&
+        queryRef.current.trim() === synced
+      ) {
+        return;
+      }
+      queryRef.current = synced;
+      setQuery(synced);
     };
     syncFromUrl();
     window.addEventListener("popstate", syncFromUrl);
@@ -162,17 +173,36 @@ export default function Header() {
     if (trimmed) {
       addTerm(trimmed);
     }
-    const target = trimmed ? `/search?q=${encodeURIComponent(trimmed)}` : "/search";
     if (pathname === "/search" && typeof window !== "undefined") {
-      if (getCurrentRelativeUrl() !== canonicalizeRelativeUrl(target)) {
-        window.history.pushState(null, "", target);
-      }
       window.dispatchEvent(
         new CustomEvent("veil:search-navigate", { detail: { q: trimmed } })
       );
       return;
     }
+    const target = trimmed ? `/search?q=${encodeURIComponent(trimmed)}` : "/search";
     router.push(target);
+  };
+
+  const handleQueryChange = (next: string) => {
+    queryRef.current = next;
+    setQuery(next);
+    if (pathname === "/search" && typeof window !== "undefined") {
+      window.dispatchEvent(
+        new CustomEvent("veil:search-input", { detail: { q: next } })
+      );
+    }
+  };
+
+  const handleHeaderClear = () => {
+    queryRef.current = "";
+    setQuery("");
+    if (pathname === "/search" && typeof window !== "undefined") {
+      window.dispatchEvent(
+        new CustomEvent("veil:search-navigate", { detail: { q: "" } })
+      );
+    } else {
+      searchInputRef.current?.focus();
+    }
   };
 
   const handleSearchSubmit = (e: FormEvent<HTMLFormElement>) => {
@@ -196,6 +226,8 @@ export default function Header() {
       }
     },
   });
+
+  const isSearchPage = pathname === "/search";
 
   return (
     <header
@@ -240,57 +272,71 @@ export default function Header() {
           </nav>
         </div>
 
-        <form
-          onSubmit={handleSearchSubmit}
-          role="search"
-          className="hidden w-full min-w-0 justify-center md:flex"
-        >
-          <SearchHistoryDropdown
-            open={historyOpen}
-            onOpenChange={(nextOpen) => {
-              if (!nextOpen) setSearchFocused(false);
-            }}
-            anchorClassName="relative flex w-full max-w-md items-center"
-            items={history}
-            listboxId={historyListbox.listboxId}
-            activeIndex={historyListbox.activeIndex}
-            onActiveIndexChange={historyListbox.setActiveIndex}
-            onSelect={(term) => {
-              setQuery(term);
-              navigateSearch(term);
-            }}
-            onRemove={removeTerm}
-            onClearAll={clearAll}
+        {isSearchPage ? (
+          <div className="hidden md:block" aria-hidden="true" />
+        ) : (
+          <form
+            onSubmit={handleSearchSubmit}
+            role="search"
+            className="hidden w-full min-w-0 justify-center md:flex"
           >
-            <Search
-              className="pointer-events-none absolute left-3 h-3.5 w-3.5 text-subtle"
-              strokeWidth={1.75}
-              aria-hidden="true"
-            />
-            <input
-              ref={searchInputRef}
-              type="search"
-              {...historyListbox.inputAriaProps}
-              value={query}
-              onChange={(e) => setQuery(e.target.value)}
-              onFocus={() => setSearchFocused(true)}
-              onBlur={() => setSearchFocused(false)}
-              onKeyDown={historyListbox.handleKeyDown}
-              placeholder="搜索模特、厂牌、期号..."
-              aria-label="搜索图集"
-              aria-keyshortcuts="/ Control+K Meta+K"
-              className="h-9 w-full rounded-full bg-surface pl-9 pr-10 text-xs text-foreground placeholder:text-subtle transition-colors duration-150 ease-[var(--ease-out)] hover:bg-surface-hover focus:bg-surface-hover"
-            />
-            {!query.trim() && (
-              <kbd
+            <SearchHistoryDropdown
+              open={historyOpen}
+              onOpenChange={(nextOpen) => {
+                if (!nextOpen) setSearchFocused(false);
+              }}
+              anchorClassName="relative flex w-full max-w-md items-center"
+              items={history}
+              listboxId={historyListbox.listboxId}
+              activeIndex={historyListbox.activeIndex}
+              onActiveIndexChange={historyListbox.setActiveIndex}
+              onSelect={(term) => {
+                queryRef.current = term;
+                setQuery(term);
+                navigateSearch(term);
+              }}
+              onRemove={removeTerm}
+              onClearAll={clearAll}
+            >
+              <Search
+                className="pointer-events-none absolute left-3 h-3.5 w-3.5 text-subtle"
+                strokeWidth={1.75}
                 aria-hidden="true"
-                className="pointer-events-none absolute right-2.5 inline-flex h-5 items-center rounded border border-border bg-background/70 px-1.5 font-mono text-[10px] leading-none text-subtle"
-              >
-                /
-              </kbd>
-            )}
-          </SearchHistoryDropdown>
-        </form>
+              />
+              <input
+                ref={searchInputRef}
+                type="search"
+                {...historyListbox.inputAriaProps}
+                value={query}
+                onChange={(e) => handleQueryChange(e.target.value)}
+                onFocus={() => setSearchFocused(true)}
+                onBlur={() => setSearchFocused(false)}
+                onKeyDown={historyListbox.handleKeyDown}
+                placeholder="搜索模特、厂牌、期号..."
+                aria-label="搜索图集"
+                aria-keyshortcuts="/ Control+K Meta+K"
+                className="h-9 w-full rounded-full bg-surface pl-9 pr-10 text-xs text-foreground placeholder:text-subtle transition-colors duration-150 ease-[var(--ease-out)] hover:bg-surface-hover focus:bg-surface-hover"
+              />
+              {query ? (
+                <button
+                  type="button"
+                  onClick={handleHeaderClear}
+                  aria-label="清空搜索"
+                  className="absolute right-1.5 top-1/2 flex h-6 w-6 -translate-y-1/2 items-center justify-center rounded-full text-muted transition-colors duration-150 ease-[var(--ease-out)] hover:bg-surface-hover hover:text-foreground"
+                >
+                  <X className="h-3.5 w-3.5" strokeWidth={1.75} aria-hidden="true" />
+                </button>
+              ) : (
+                <kbd
+                  aria-hidden="true"
+                  className="pointer-events-none absolute right-2.5 inline-flex h-5 items-center rounded border border-border bg-background/70 px-1.5 font-mono text-[10px] leading-none text-subtle"
+                >
+                  /
+                </kbd>
+              )}
+            </SearchHistoryDropdown>
+          </form>
+        )}
 
         <div className="ml-auto flex shrink-0 items-center justify-end gap-1 sm:gap-2 md:ml-0 md:justify-self-end">
           {authenticated && user ? (

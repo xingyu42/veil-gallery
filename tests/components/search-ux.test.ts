@@ -153,14 +153,59 @@ vi.mock("@radix-ui/react-popover", () => ({
   },
 }));
 
+vi.mock("@radix-ui/react-dialog", () => ({
+  Root: ({
+    open,
+    children,
+  }: {
+    open?: boolean;
+    onOpenChange?: (open: boolean) => void;
+    children?: ReactNode;
+  }) =>
+    createElement(
+      "div",
+      { "data-dialog-root": "true", "data-open": String(Boolean(open)) },
+      open ? children : null
+    ),
+  Portal: ({ children }: { children?: ReactNode }) =>
+    createElement("div", { "data-dialog-portal": "true" }, children),
+  Overlay: ({ className }: { className?: string }) =>
+    createElement("div", { "data-dialog-overlay": "true", className }),
+  Content: ({
+    children,
+    className,
+    ...rest
+  }: {
+    children?: ReactNode;
+    className?: string;
+    [key: string]: unknown;
+  }) =>
+    createElement(
+      "div",
+      { role: "dialog", "aria-modal": "true", className, ...rest },
+      children
+    ),
+  Title: ({
+    children,
+    className,
+  }: {
+    children?: ReactNode;
+    className?: string;
+  }) => createElement("h2", { className }, children),
+  Description: ({
+    children,
+    className,
+  }: {
+    children?: ReactNode;
+    className?: string;
+  }) => createElement("p", { className }, children),
+  Close: ({ children }: { children?: ReactNode; asChild?: boolean }) =>
+    createElement("span", { "data-dialog-close": "true" }, children),
+}));
+
 vi.mock("@/components/MasonryGrid", () => ({
   default: ({ items }: { items: GalleryListItem[] }) =>
     createElement("div", { "data-masonry-count": String(items.length) }),
-}));
-
-vi.mock("@/components/SelectDropdown", () => ({
-  default: ({ ariaLabel }: { ariaLabel?: string }) =>
-    createElement("div", { "data-select-dropdown": ariaLabel ?? "" }),
 }));
 
 import { AuthContext } from "@/components/AuthProvider";
@@ -219,7 +264,7 @@ beforeEach(() => {
 });
 
 describe("Search UX (exact_gallery jump bar, compact tag strip, popular guidance, persistent clear, history, and Header shortcut)", () => {
-  it("renders flat zero-shadow exact_gallery banner without middot or arrow alongside compact horizontal matched tags and TagAutocompleteInput", () => {
+  it("renders flat zero-shadow exact_gallery banner without middot or arrow alongside minimal search + filter trigger header and omits redundant 相关标签/匹配分类 cards", () => {
     const html = renderToStaticMarkup(
       createElement(SearchClient, {
         initialQuery: "447",
@@ -236,6 +281,7 @@ describe("Search UX (exact_gallery jump bar, compact tag strip, popular guidance
           category: null,
           tags: [],
           matched_tags: POPULAR_TAGS,
+          matched_categories: [{ name: "XingYan星颜社", gallery_count: 184 }],
           exact_gallery: SAMPLE_GALLERY,
         },
         popularTags: POPULAR_TAGS,
@@ -244,6 +290,7 @@ describe("Search UX (exact_gallery jump bar, compact tag strip, popular guidance
     );
 
     expect(html).toContain('role="combobox"');
+    expect(html).toContain('aria-label="打开筛选面板"');
     expect(html).toContain('aria-label="图集直达"');
     expect(html).toContain("#447");
     expect(html).toContain('href="/gallery/447"');
@@ -251,15 +298,15 @@ describe("Search UX (exact_gallery jump bar, compact tag strip, popular guidance
     expect(html).toContain("64P");
     expect(html).toContain("tabular-nums");
     expect(html).toContain("清空筛选");
-    expect(html).toContain("相关标签");
-    expect(html).toContain("overflow-x-auto");
+    expect(html).not.toContain("相关标签");
+    expect(html).not.toContain("匹配分类");
     expect(html).not.toContain("热门标签");
     expect(html).not.toContain("·");
     expect(html).not.toContain("→");
     expect(html).not.toContain("shadow-");
   });
 
-  it("renders empty-search popular tags guidance when q is empty and shows persistent 清空筛选 for non-default sort", () => {
+  it("keeps outer surface free of filter chips when unselected, shows active chips + filter count when active, and renders clean filter sheet without redundant 恢复全部分类", () => {
     const emptyHtml = renderToStaticMarkup(
       createElement(SearchClient, {
         initialQuery: "",
@@ -281,10 +328,68 @@ describe("Search UX (exact_gallery jump bar, compact tag strip, popular guidance
       })
     );
 
-    expect(emptyHtml).toContain("热门标签");
-    expect(emptyHtml).toContain("#黑丝");
-    expect(emptyHtml).toContain("overflow-x-auto");
+    expect(emptyHtml).not.toContain("热门标签");
     expect(emptyHtml).not.toContain("清空筛选");
+
+    const withActiveFiltersHtml = renderToStaticMarkup(
+      createElement(SearchClient, {
+        initialQuery: "",
+        initialCategory: "Cosplay",
+        initialTags: ["黑丝"],
+        initialSort: "relevance",
+        initialData: {
+          items: [SAMPLE_GALLERY],
+          total: 1,
+          limit: 24,
+          offset: 0,
+          has_next: false,
+          next_offset: 1,
+          sort: "relevance",
+          q: "",
+          category: "Cosplay",
+          tags: ["黑丝"],
+        },
+        popularTags: POPULAR_TAGS,
+        initialError: null,
+      })
+    );
+
+    expect(withActiveFiltersHtml).toContain("overflow-x-auto");
+    expect(withActiveFiltersHtml).toContain('aria-label="移除分类 Cosplay"');
+    expect(withActiveFiltersHtml).toContain('aria-label="移除标签 黑丝"');
+    expect(withActiveFiltersHtml).toContain("清空筛选");
+
+    const openSheetHtml = renderToStaticMarkup(
+      createElement(SearchClient, {
+        initialQuery: "cos",
+        initialCategory: "Cosplay",
+        initialTags: [],
+        initialSort: "relevance",
+        initialFilterOpen: true,
+        initialData: {
+          items: [SAMPLE_GALLERY],
+          total: 1,
+          limit: 24,
+          offset: 0,
+          has_next: false,
+          next_offset: 1,
+          sort: "relevance",
+          q: "cos",
+          category: "Cosplay",
+          tags: [],
+        },
+        categories: [{ name: "Cosplay", gallery_count: 7045 }],
+        popularTags: POPULAR_TAGS,
+        initialError: null,
+      })
+    );
+
+    expect(openSheetHtml).toContain("筛选图集");
+    expect(openSheetHtml).toContain("全部分类");
+    expect(openSheetHtml).toContain("热门标签");
+    expect(openSheetHtml).toContain("#黑丝");
+    expect(openSheetHtml).not.toContain("恢复全部分类");
+    expect(openSheetHtml).not.toContain("相关标签");
 
     const sortedOnlyHtml = renderToStaticMarkup(
       createElement(SearchClient, {
@@ -376,13 +481,14 @@ describe("Search UX (exact_gallery jump bar, compact tag strip, popular guidance
     expect(headerSrc).toContain("useSearchHistory");
   });
 
-  it("always exposes a link to /tags (全部标签) in SearchClient both with popular tags and when no tags match", () => {
+  it("always exposes a link to /tags (全部标签) inside SearchClient's filter sheet both with popular tags and when no tags match", () => {
     const withPopularTagsHtml = renderToStaticMarkup(
       createElement(SearchClient, {
         initialQuery: "",
         initialCategory: "",
         initialTags: [],
         initialSort: "relevance",
+        initialFilterOpen: true,
         initialData: {
           items: [SAMPLE_GALLERY],
           total: 1,
@@ -411,6 +517,7 @@ describe("Search UX (exact_gallery jump bar, compact tag strip, popular guidance
         initialCategory: "",
         initialTags: [],
         initialSort: "relevance",
+        initialFilterOpen: true,
         initialData: {
           items: [],
           total: 0,

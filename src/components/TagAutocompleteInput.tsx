@@ -1,6 +1,7 @@
 "use client";
 
 import * as Popover from "@radix-ui/react-popover";
+import Link from "next/link";
 import {
   type KeyboardEvent,
   useCallback,
@@ -10,7 +11,8 @@ import {
   useRef,
   useState,
 } from "react";
-import { Plus } from "lucide-react";
+import { ChevronRight, Plus } from "lucide-react";
+import { markInAppNavigation } from "@/lib/in-app-navigation";
 import type { TagItem } from "@/lib/types";
 
 const DEBOUNCE_MS = 300;
@@ -23,6 +25,12 @@ interface TagAutocompleteInputProps {
   onSelectTag: (tagName: string) => void;
   onRemoveLastTag?: () => void;
   onSubmitSearch?: () => void;
+  openPopularOnFocus?: boolean;
+  allTagsHref?: string;
+  onNavigateAllTags?: () => void;
+  portal?: boolean;
+  className?: string;
+  inputClassName?: string;
 }
 
 function normalizeTagKey(tag: string): string {
@@ -50,6 +58,12 @@ export default function TagAutocompleteInput({
   onSelectTag,
   onRemoveLastTag,
   onSubmitSearch,
+  openPopularOnFocus = false,
+  allTagsHref,
+  onNavigateAllTags,
+  portal = true,
+  className = "",
+  inputClassName = "",
 }: TagAutocompleteInputProps) {
   const listboxId = useId();
   const [inputValue, setInputValue] = useState("");
@@ -257,12 +271,114 @@ export default function TagAutocompleteInput({
     }
   };
 
+  const hasPopularFallback =
+    openPopularOnFocus && (visibleOptions.length > 0 || Boolean(allTagsHref));
+
   const isExpanded =
-    open && (visibleOptions.length > 0 || (trimmedInput.length > 0 && !loading));
+    open &&
+    (visibleOptions.length > 0 ||
+      (trimmedInput.length > 0 && !loading) ||
+      (!trimmedInput && Boolean(allTagsHref) && openPopularOnFocus));
   const activeOptionId =
     isExpanded && activeIndex >= 0 && visibleOptions[activeIndex]
       ? `${listboxId}-opt-${activeIndex}`
       : undefined;
+
+  const popoverContent = (
+    <Popover.Content
+      align="start"
+      side="bottom"
+      sideOffset={6}
+      collisionPadding={12}
+      onOpenAutoFocus={(e) => e.preventDefault()}
+      onCloseAutoFocus={(e) => e.preventDefault()}
+      onPointerDownOutside={(e) => {
+        if (containerRef.current?.contains(e.target as Node)) {
+          e.preventDefault();
+          return;
+        }
+        focusedRef.current = false;
+        closeMenu();
+      }}
+      onFocusOutside={(e) => {
+        if (containerRef.current?.contains(e.target as Node)) {
+          e.preventDefault();
+        }
+      }}
+      className="veil-dropdown-content pointer-events-auto z-[60] w-[var(--radix-popover-trigger-width)] min-w-60 max-w-[calc(100vw-1.5rem)] overflow-hidden rounded-xl border border-border bg-surface p-1 text-xs text-foreground outline-none"
+    >
+      <div className="max-h-60 overflow-y-auto">
+        {!trimmedInput && visibleOptions.length > 0 && (
+          <div className="px-2.5 pt-1.5 pb-1 text-[11px] text-subtle">
+            热门标签
+          </div>
+        )}
+        <ul id={listboxId} role="listbox" aria-label="标签建议">
+          {visibleOptions.length > 0 ? (
+            visibleOptions.map((tag, index) => {
+              const highlighted = index === activeIndex;
+              return (
+                <li
+                  key={tag.id}
+                  id={`${listboxId}-opt-${index}`}
+                  role="option"
+                  aria-selected={highlighted}
+                  onPointerDown={(e) => e.preventDefault()}
+                  onMouseDown={(e) => e.preventDefault()}
+                  onMouseEnter={() => setActiveIndex(index)}
+                  onClick={() => commitTag(tag.name)}
+                  className={`flex cursor-pointer select-none items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 transition-colors duration-75 ${
+                    highlighted
+                      ? "bg-surface-hover text-foreground"
+                      : "text-muted hover:bg-surface-hover hover:text-foreground"
+                  }`}
+                >
+                  <span className="min-w-0 truncate">#{tag.name}</span>
+                  <span className="shrink-0 font-mono text-[11px] tabular-nums text-subtle">
+                    {tag.gallery_count.toLocaleString()}
+                  </span>
+                </li>
+              );
+            })
+          ) : trimmedInput ? (
+            <li className="px-2.5 py-2 text-subtle">未找到匹配标签</li>
+          ) : null}
+        </ul>
+      </div>
+
+      {allTagsHref && (
+        <div className="mt-1 border-t border-border pt-1">
+          <Link
+            href={allTagsHref}
+            onPointerDown={(e) => e.preventDefault()}
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={(e) => {
+              if (
+                e.metaKey ||
+                e.ctrlKey ||
+                e.shiftKey ||
+                e.altKey ||
+                e.button !== 0
+              ) {
+                return;
+              }
+              closeMenu();
+              onNavigateAllTags?.();
+              markInAppNavigation();
+            }}
+            className="flex items-center justify-between rounded-lg px-2.5 py-1.5 text-xs text-muted transition-colors duration-100 hover:bg-surface-hover hover:text-foreground"
+          >
+            <span>全部标签</span>
+            <ChevronRight
+              className="h-3.5 w-3.5"
+              strokeWidth={1.75}
+              aria-hidden="true"
+            />
+          </Link>
+        </div>
+      )}
+    </Popover.Content>
+  );
 
   return (
     <Popover.Root
@@ -274,7 +390,10 @@ export default function TagAutocompleteInput({
         }
       }}
     >
-      <Popover.Anchor ref={containerRef} className="relative flex items-center">
+      <Popover.Anchor
+        ref={containerRef}
+        className={`relative flex items-center ${className}`}
+      >
         <input
           type="text"
           role="combobox"
@@ -286,6 +405,15 @@ export default function TagAutocompleteInput({
           value={inputValue}
           onFocus={() => {
             focusedRef.current = true;
+            if (!trimmedInput && hasPopularFallback) {
+              setOpen(true);
+            }
+          }}
+          onClick={() => {
+            focusedRef.current = true;
+            if (!open && !trimmedInput && hasPopularFallback) {
+              setOpen(true);
+            }
           }}
           onChange={(e) => {
             const next = e.target.value;
@@ -294,7 +422,15 @@ export default function TagAutocompleteInput({
             }
             setInputValue(next);
             if (!next.trim()) {
-              closeMenu();
+              if (focusedRef.current && hasPopularFallback) {
+                cancelPendingFetch();
+                setSuggestions([]);
+                setLoading(false);
+                setOpen(true);
+                setActiveIndex(0);
+              } else {
+                closeMenu();
+              }
             }
           }}
           onCompositionStart={() => {
@@ -314,7 +450,7 @@ export default function TagAutocompleteInput({
             closeMenu();
           }}
           placeholder="+ 添加标签"
-          className="h-9 w-40 rounded-full bg-surface pl-3 pr-9 text-xs text-foreground placeholder:text-subtle transition-colors duration-150 ease-[var(--ease-out)] hover:bg-surface-hover focus:bg-surface-hover sm:w-44"
+          className={`h-9 w-40 rounded-full bg-surface pl-3.5 pr-9 text-xs text-foreground placeholder:text-[13px] placeholder:text-subtle transition-colors duration-150 ease-[var(--ease-out)] hover:bg-surface-hover focus:bg-surface-hover sm:w-44 md:placeholder:text-xs ${inputClassName}`}
         />
 
         {trimmedInput && (
@@ -330,61 +466,7 @@ export default function TagAutocompleteInput({
         )}
       </Popover.Anchor>
 
-      <Popover.Portal>
-        <Popover.Content
-          align="start"
-          side="bottom"
-          sideOffset={6}
-          collisionPadding={12}
-          onOpenAutoFocus={(e) => e.preventDefault()}
-          onCloseAutoFocus={(e) => e.preventDefault()}
-          onPointerDownOutside={(e) => {
-            if (containerRef.current?.contains(e.target as Node)) {
-              e.preventDefault();
-              return;
-            }
-            focusedRef.current = false;
-            closeMenu();
-          }}
-          onFocusOutside={(e) => {
-            if (containerRef.current?.contains(e.target as Node)) {
-              e.preventDefault();
-            }
-          }}
-          className="veil-dropdown-content z-50 w-60 max-w-[calc(100vw-1.5rem)] overflow-hidden rounded-xl border border-border bg-surface p-1 text-xs text-foreground outline-none"
-        >
-          <ul id={listboxId} role="listbox" aria-label="标签建议">
-            {visibleOptions.length > 0 ? (
-              visibleOptions.map((tag, index) => {
-                const highlighted = index === activeIndex;
-                return (
-                  <li
-                    key={tag.id}
-                    id={`${listboxId}-opt-${index}`}
-                    role="option"
-                    aria-selected={highlighted}
-                    onMouseDown={(e) => e.preventDefault()}
-                    onMouseEnter={() => setActiveIndex(index)}
-                    onClick={() => commitTag(tag.name)}
-                    className={`flex cursor-pointer select-none items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 transition-colors duration-75 ${
-                      highlighted
-                        ? "bg-surface-hover text-foreground"
-                        : "text-muted hover:bg-surface-hover hover:text-foreground"
-                    }`}
-                  >
-                    <span className="min-w-0 truncate">#{tag.name}</span>
-                    <span className="shrink-0 font-mono text-[11px] tabular-nums text-subtle">
-                      {tag.gallery_count.toLocaleString()}
-                    </span>
-                  </li>
-                );
-              })
-            ) : (
-              <li className="px-2.5 py-2 text-subtle">未找到匹配标签</li>
-            )}
-          </ul>
-        </Popover.Content>
-      </Popover.Portal>
+      {portal ? <Popover.Portal>{popoverContent}</Popover.Portal> : popoverContent}
     </Popover.Root>
   );
 }
