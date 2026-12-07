@@ -44,9 +44,11 @@ export async function GET(req: NextRequest) {
   const clientSource = parseCursorSource(searchParams.get("source"));
 
   let db = null;
+  let dbInitFailed = false;
   try {
     db = getDb();
   } catch (error) {
+    dbInitFailed = true;
     console.warn(
       "[api/galleries] Neon index unavailable, handling fallback:",
       sanitizeDbErrorMessage(error)
@@ -138,7 +140,7 @@ export async function GET(req: NextRequest) {
       : Math.max(0, Number.parseInt(rawOffset!, 10) || 0);
     const data = await getGalleries(limit, offset);
     const filtered = await filterHiddenGalleryItems(data.items ?? [], {
-      db,
+      db: dbInitFailed ? undefined : db,
       strict: true,
     });
     if (!filtered.ok) {

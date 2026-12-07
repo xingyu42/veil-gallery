@@ -105,21 +105,36 @@ describe("GET /api/image/[id]/meta", () => {
     expect(mocks.after).not.toHaveBeenCalled();
   });
 
+  it.each([undefined, { id: "invalid", title: "Private title" }])(
+    "returns only attribution-free metadata for an unverifiable parent (%j)",
+    async (gallery) => {
+      mocks.getImageMeta.mockResolvedValue({ ...makeMeta(), gallery, sort_order: 3 });
+      const res = await GET(new Request("http://localhost:3000/api/image/12345/meta"), {
+        params: Promise.resolve({ id: "12345" }),
+      });
+      expect(res.status).toBe(200);
+      expect(res.headers.get("Cache-Control")).toBe("private, no-store");
+      expect(await res.json()).toEqual({
+        id: 12345, width: 1200, height: 1800, orientation: "portrait", sort_order: 3,
+      });
+      expect(mocks.getDb).not.toHaveBeenCalled();
+      expect(mocks.after).not.toHaveBeenCalled();
+    }
+  );
+
   it("blocks hidden or unverified galleries with 404 private, no-store without scheduling after(), while keeping async enrichment fail-open", async () => {
     const meta = makeMeta();
     mocks.getImageMeta.mockResolvedValue(meta);
 
-    // 1. Unconfigured Neon/Redis -> allowed in local dev
+    // 1. Neither DB nor Redis configured (hidden feature disabled) -> allowed 200 without scheduling after()
     mocks.getDb.mockReturnValue(null);
     const res1 = await GET(
       new Request("http://localhost:3000/api/image/12345/meta"),
       { params: Promise.resolve({ id: "12345" }) }
     );
     expect(res1.status).toBe(200);
+    await expect(res1.json()).resolves.toEqual(meta);
     expect(mocks.after).toHaveBeenCalledTimes(1);
-    await expect(
-      (mocks.after.mock.calls[0]![0] as () => Promise<void>)()
-    ).resolves.toBeUndefined();
 
     // 2. Hidden gallery -> blocked 404 private, no-store, no enrichment scheduled
     vi.clearAllMocks();

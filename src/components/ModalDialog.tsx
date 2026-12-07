@@ -47,7 +47,7 @@ export default function ModalDialog({
     }`;
   } else if (placement === "left") {
     placementClass =
-      "flex h-dvh w-[min(18rem,85vw)] flex-col overflow-y-auto border-r border-border bg-surface p-4 pb-[calc(1rem+env(safe-area-inset-bottom))] text-foreground shadow-none";
+      "flex h-dvh w-[min(18rem,85vw)] flex-col overflow-y-auto border-r border-border bg-surface p-4 pl-[calc(1rem+env(safe-area-inset-left))] pb-[calc(1rem+env(safe-area-inset-bottom))] text-foreground shadow-none";
   } else {
     const panelVariantClass = isAdmin
       ? "max-w-md rounded-lg p-6"

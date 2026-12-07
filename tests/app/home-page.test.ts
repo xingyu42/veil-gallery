@@ -103,6 +103,22 @@ describe("HomePage (/)", () => {
     expect(html).toContain('data-initial-tab="feed"');
   });
 
+  it("rechecks Neon visibility before rendering results from the index", async () => {
+    const query = vi.fn(async (sql: string) => {
+      if (/^SELECT id FROM galleries WHERE id = ANY/.test(sql)) return [{ id: 102 }];
+      if (/LIMIT[\s\S]*OFFSET/.test(sql)) {
+        return [{ id: 101, title: "Public" }, { id: 102, title: "Hidden" }];
+      }
+      return [];
+    });
+    m.getDb.mockReturnValue({ query });
+    m.getRedis.mockReturnValue({ mget: vi.fn().mockResolvedValue(["visible", "visible"]) });
+
+    const html = renderToStaticMarkup(await HomePage({ searchParams: Promise.resolve({}) }));
+    expect(html).toContain('data-item-ids="101"');
+    expect(m.getGalleries).not.toHaveBeenCalled();
+  });
+
   it("filters hidden galleries in upstream fallback via Redis and sets initialError fail-closed when all visibility stores fail", async () => {
     const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
     const upstreamItems: GalleryListItem[] = [
@@ -141,6 +157,9 @@ describe("HomePage (/)", () => {
 
     m.getRedis.mockReturnValue({
       mget: vi.fn().mockResolvedValue(["visible", "hidden"]),
+      smismember: vi.fn().mockResolvedValue([0]),
+      get: vi.fn().mockResolvedValue("1"),
+      ttl: vi.fn().mockResolvedValue(300),
     });
     const filteredHtml = renderToStaticMarkup(
       await HomePage({ searchParams: Promise.resolve({}) })
@@ -247,6 +266,9 @@ describe("HomePage (/)", () => {
     });
     m.getRedis.mockReturnValue({
       mget: vi.fn().mockResolvedValue(items.map(() => "visible")),
+      smismember: vi.fn().mockResolvedValue(items.map(() => 0)),
+      get: vi.fn().mockResolvedValue("1"),
+      ttl: vi.fn().mockResolvedValue(300),
     });
 
     await HomePage({ searchParams: Promise.resolve({}) });
@@ -272,5 +294,47 @@ describe("HomePage (/)", () => {
     m.preload.mockClear();
     await HomePage({ searchParams: Promise.resolve({ tab: "saved" }) });
     expect(m.preload).not.toHaveBeenCalled();
+  });
+
+  it("allows upstream browsing when neither Neon nor Redis is configured, and fails closed when getDb throws", async () => {
+    const upstreamItems: GalleryListItem[] = [
+      {
+        id: 201,
+        title: "Public Upstream",
+        series_number: null,
+        category: "Cosplay",
+        image_count: 10,
+        status: "ready",
+        updated_at: "2026-10-05T00:00:00.000Z",
+        cover: null,
+      },
+    ];
+    m.getGalleries.mockResolvedValue({
+      items: upstreamItems,
+      total: 1,
+      limit: 24,
+      offset: 0,
+      has_next: false,
+      next_offset: 1,
+    });
+    m.getDb.mockReturnValue(null);
+    m.getRedis.mockReturnValue(null);
+
+    const openHtml = renderToStaticMarkup(
+      await HomePage({ searchParams: Promise.resolve({}) })
+    );
+    expect(openHtml).toContain('data-item-ids="201"');
+    expect(openHtml).toContain('data-initial-error=""');
+
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+    m.getDb.mockImplementation(() => {
+      throw new Error("neon init failure");
+    });
+    const failClosedHtml = renderToStaticMarkup(
+      await HomePage({ searchParams: Promise.resolve({}) })
+    );
+    expect(failClosedHtml).toContain('data-item-ids=""');
+    expect(failClosedHtml).toContain('data-initial-error="当前访问较繁忙，请稍后再试"');
+    warnSpy.mockRestore();
   });
 });

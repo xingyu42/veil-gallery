@@ -11,21 +11,14 @@ import type {
   ImageMeta,
 } from "./types";
 import { availableImages } from "./search-sql";
+import { withUpstreamCache } from "./search-cache";
 import { consumeUpstreamRateLimit } from "./rate-limit";
 import { USER_AGENT, upstreamUrl } from "./upstream";
 import { getUpstreamError } from "./upstream-error";
 
-/**
- * JSON upstream fetch. Consumes one shared per-region quota unit before fetch
- * (same bucket as image MISS / random / calibrate).
- *
- * Note: Next data-cache may still satisfy the subsequent fetch without a network
- * hop; we intentionally charge first (conservative). Prefer route/CDN cache so
- * handlers are not re-entered on hot paths.
- */
 export interface ApiFetchOptions {
   timeoutMs?: number;
-  /** When `true`, sends `cache: "no-store"` (omitting `next: { revalidate }`) with an `AbortController` timeout. */
+  /** Skip the Data Cache and apply a 15-second timeout by default. */
   bypassCache?: boolean;
 }
 
@@ -34,38 +27,30 @@ export async function apiFetch<T>(
   revalidateSeconds = 900,
   opts?: ApiFetchOptions
 ): Promise<T> {
-  await consumeUpstreamRateLimit();
-
   const bypassCache = opts?.bypassCache === true;
-  const timeoutMs =
-    opts?.timeoutMs ?? (bypassCache ? 15_000 : undefined);
-
-  let controller: AbortController | null = null;
-  let timer: ReturnType<typeof setTimeout> | null = null;
-  let signal: AbortSignal | undefined;
-
-  if (timeoutMs && timeoutMs > 0) {
-    if (bypassCache) {
-      controller = new AbortController();
-      signal = controller.signal;
-      timer = setTimeout(() => {
-        controller?.abort();
-      }, timeoutMs);
-    } else {
-      signal = AbortSignal.timeout(timeoutMs);
-    }
+  const load = () => fetchUpstream<T>(
+    path,
+    opts?.timeoutMs ?? (bypassCache ? 15_000 : undefined)
+  );
+  if (bypassCache || revalidateSeconds <= 0) {
+    return load();
   }
+  return withUpstreamCache(["upstream-json", path], revalidateSeconds, load);
+}
+
+async function fetchUpstream<T>(path: string, timeoutMs?: number): Promise<T> {
+  await consumeUpstreamRateLimit();
+  const controller = timeoutMs && timeoutMs > 0 ? new AbortController() : null;
+  const timer = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
 
   try {
     const res = await fetch(upstreamUrl(path), {
-      ...(bypassCache
-        ? { cache: "no-store" as const }
-        : { next: { revalidate: revalidateSeconds } }),
+      cache: "no-store",
       headers: {
         Accept: "application/json",
         "User-Agent": USER_AGENT,
       },
-      ...(signal ? { signal } : {}),
+      ...(controller ? { signal: controller.signal } : {}),
     });
     if (!res.ok) {
       const upstreamError = getUpstreamError(res.status);
@@ -253,10 +238,10 @@ export async function getGallery(
     ...(bypassCache ? { bypassCache: true } : {}),
     ...(timeoutMs !== undefined ? { timeoutMs } : {}),
   });
-  gallery.images = availableImages(
-    Array.isArray(gallery.images) ? gallery.images : []
-  );
-  return gallery;
+  return {
+    ...gallery,
+    images: availableImages(Array.isArray(gallery.images) ? gallery.images : []),
+  };
 }
 
 export async function getGalleryImages(

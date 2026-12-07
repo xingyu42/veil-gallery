@@ -7,8 +7,9 @@ import {
   parsePositiveIntId,
 } from "./account-types";
 import { AccountDbUnavailableError } from "./auth-session";
-import { getDb, type DbClient } from "./db";
+import type { DbClient } from "./db";
 import { sanitizeDbErrorMessage } from "./db-error";
+import { filterHiddenGalleryItems } from "./gallery-hidden";
 import {
   getCurrentPopularPeriod,
   POPULAR_WINDOW_RETENTION_DAYS,
@@ -19,11 +20,10 @@ import type { GalleryListItem } from "./types";
 
 const PV_ZSET = "gallery:pv";
 const INFO_HASH = "gallery:info";
-const HIDDEN_SET_KEY = "gallery:hidden";
-const VISIBILITY_PREFIX = "gallery:vis:";
 const LIKES_CACHE_PREFIX = "gallery:likes:";
 const LIKE_WINDOW_LOCK_PREFIX = "like:window_lock:";
 const LIKE_APPLIED_PREFIX = "gallery:like:applied:";
+const LIKE_ALL_TIME_HASH_PREFIX = "gallery:like:all:";
 const LIKE_REVOKED_PREFIX = "gallery:like:revoked:";
 const POPULAR_CLEARED_PREFIX = "gallery:popular:cleared:";
 const LIKE_APPLIED_FAILED_MARKER = "__FAILED__";
@@ -271,181 +271,14 @@ export async function getPopularGalleries(opts?: {
 
     if (!ids.length) return emptyPage(total);
 
-    const hiddenIds = new Set<number>();
-    let visibilityVerified = false;
-
-    // 1. Prefer verified Redis hidden mirror first (avoids Neon point query on every popular read)
-    const redisVisCheck = async (): Promise<boolean> => {
-      const needSetCheck: number[] = [];
-      const unresolvedSet = new Set<number>();
-      let unresolvedHitCount = 0;
-
-      if (typeof (redis as { mget?: unknown }).mget === "function") {
-        try {
-          const visValues = await redis.mget<(string | null)[]>(
-            ...ids.map((id) => `${VISIBILITY_PREFIX}${id}`)
-          );
-          for (let i = 0; i < ids.length; i++) {
-            const id = ids[i]!;
-            const val = Array.isArray(visValues) ? visValues[i] : null;
-            if (val === "hidden") {
-              hiddenIds.add(id);
-            } else {
-              needSetCheck.push(id);
-              if (val !== "visible") unresolvedSet.add(id);
-            }
-          }
-        } catch (error) {
-          console.warn(
-            "[gallery-views] visibility mget failed:",
-            sanitizeDbErrorMessage(error)
-          );
-          return false;
-        }
-      } else {
-        for (const id of ids) {
-          needSetCheck.push(id);
-          unresolvedSet.add(id);
-        }
-      }
-
-      if (needSetCheck.length > 0) {
-        if (
-          typeof (redis as { smismember?: unknown }).smismember !== "function"
-        ) {
-          return false;
-        }
-        try {
-          const flags = await redis.smismember(
-            HIDDEN_SET_KEY,
-            needSetCheck.map(String)
-          );
-          if (!Array.isArray(flags) || flags.length !== needSetCheck.length) {
-            return false;
-          }
-          for (let i = 0; i < needSetCheck.length; i++) {
-            const id = needSetCheck[i]!;
-            if (Number(flags[i]) === 1) {
-              hiddenIds.add(id);
-              if (unresolvedSet.has(id)) unresolvedHitCount += 1;
-            }
-          }
-        } catch (error) {
-          console.warn(
-            "[gallery-views] hidden check failed:",
-            sanitizeDbErrorMessage(error)
-          );
-          return false;
-        }
-      }
-
-      if (unresolvedSet.size > 0 && unresolvedHitCount < unresolvedSet.size) {
-        const canProbeReady =
-          typeof (redis as { get?: unknown }).get === "function" ||
-          typeof (redis as { exists?: unknown }).exists === "function";
-        if (!canProbeReady) return false;
-        try {
-          let ready = false;
-          if (typeof (redis as { get?: unknown }).get === "function") {
-            const marker = await redis.get<string | number | boolean | null>(
-              "gallery:hidden:ready"
-            );
-            ready = marker === "1" || marker === 1 || marker === true;
-          } else if (
-            typeof (redis as { exists?: unknown }).exists === "function"
-          ) {
-            const count = await (
-              redis as { exists: (key: string) => Promise<number> }
-            ).exists("gallery:hidden:ready");
-            ready = Number(count) > 0;
-          }
-          if (!ready) return false;
-        } catch (error) {
-          console.warn(
-            "[gallery-views] hidden ready probe failed:",
-            sanitizeDbErrorMessage(error)
-          );
-          return false;
-        }
-      }
-
-      return true;
-    };
-
-    visibilityVerified = await redisVisCheck();
-
-    // 2. Fallback to authoritative batch Neon lookup when Redis mirror is cold or unavailable
-    if (!visibilityVerified) {
-      hiddenIds.clear();
-      let db: DbClient | null = null;
-      let dbConfigured = false;
-      try {
-        db = getDb();
-        dbConfigured = db !== null;
-      } catch (error) {
-        dbConfigured = true;
-        console.warn(
-          "[gallery-views] getDb failed during popular hidden filter:",
-          sanitizeDbErrorMessage(error)
-        );
-      }
-
-      if (db) {
-        try {
-          const hiddenRows = await db.query(
-            "SELECT id FROM galleries WHERE id = ANY($1::int[]) AND hidden_at IS NOT NULL",
-            [ids]
-          );
-          for (const row of hiddenRows) {
-            const hiddenId = parsePositiveIntId(row.id);
-            if (hiddenId !== null) {
-              hiddenIds.add(hiddenId);
-            }
-          }
-          visibilityVerified = true;
-        } catch (error) {
-          console.warn(
-            "[gallery-views] DB hidden filter failed:",
-            sanitizeDbErrorMessage(error)
-          );
-        }
-      } else if (!dbConfigured) {
-        // Neither DB nor Redis hidden-ready mirror is configured (local dev / unit tests without DB)
-        if (typeof (redis as { smismember?: unknown }).smismember === "function") {
-          try {
-            const flags = await redis.smismember(
-              HIDDEN_SET_KEY,
-              ids.map(String)
-            );
-            if (Array.isArray(flags)) {
-              for (let i = 0; i < ids.length; i++) {
-                if (Number(flags[i]) === 1) hiddenIds.add(ids[i]!);
-              }
-            }
-            visibilityVerified = true;
-          } catch (error) {
-            console.warn(
-              "[gallery-views] hidden check failed:",
-              sanitizeDbErrorMessage(error)
-            );
-          }
-        } else {
-          visibilityVerified = true;
-        }
-      }
-    }
-
-    if (!visibilityVerified) {
-      return emptyPage();
-    }
-
-    const visibleIds =
-      hiddenIds.size > 0 ? ids.filter((id) => !hiddenIds.has(id)) : ids;
+    const visible = await filterHiddenGalleryItems(ids.map((id) => ({ id })));
+    if (!visible.ok) return emptyPage();
+    const visibleIds = new Set(visible.items.map(({ id }) => id));
     const snapshots =
-      visibleIds.length > 0
+      visibleIds.size > 0
         ? await redis.hmget<Record<string, InfoHash | string | null>>(
             INFO_HASH,
-            ...visibleIds.map(String)
+            ...Array.from(visibleIds, String)
           )
         : {};
 
@@ -454,7 +287,7 @@ export async function getPopularGalleries(opts?: {
     for (let i = 0; i < ids.length && items.length < n; i++) {
       scanned = i + 1;
       const id = ids[i]!;
-      if (hiddenIds.has(id)) continue;
+      if (!visibleIds.has(id)) continue;
       const item = mapInfoToListItem(
         id,
         parseInfoHash(snapshots?.[String(id)])
@@ -556,14 +389,16 @@ function likeAppliedKey(userId: number, galleryId: number): string {
   return `${LIKE_APPLIED_PREFIX}${userId}:${galleryId}`;
 }
 
+function likeAllTimeHashKey(galleryId: number): string {
+  return `${LIKE_ALL_TIME_HASH_PREFIX}${galleryId}`;
+}
+
 function likeRevokedKey(userId: number, galleryId: number): string {
   return `${LIKE_REVOKED_PREFIX}${userId}:${galleryId}`;
 }
 
-export function popularClearedKey(
-  scope: PopularWindow,
-  galleryId: number
-): string {
+function popularClearedKey(boardKey: string, galleryId: number): string {
+  const scope = boardKey === PV_ZSET ? "all" : boardKey.slice(PV_ZSET.length + 1);
   return `${POPULAR_CLEARED_PREFIX}${scope}:${galleryId}`;
 }
 
@@ -571,23 +406,12 @@ async function readManyKeys(
   redis: NonNullable<ReturnType<typeof getRedis>>,
   keys: readonly string[]
 ): Promise<unknown[]> {
+  if (keys.length === 0) return [];
   if (typeof (redis as { mget?: unknown }).mget === "function") {
     const res = await redis.mget<unknown[]>(...keys);
     return Array.isArray(res) ? res : [];
   }
   return Promise.all(keys.map((k) => redis.get(k)));
-}
-
-function parseClearedTimestamps(
-  values: readonly unknown[],
-  offset = 0
-): Record<PopularWindow, number | null> {
-  return {
-    day: parseTimestampMs(values[offset]),
-    week: parseTimestampMs(values[offset + 1]),
-    month: parseTimestampMs(values[offset + 2]),
-    all: parseTimestampMs(values[offset + 3]),
-  };
 }
 
 function parseTimestampMs(raw: unknown): number | null {
@@ -832,6 +656,11 @@ export async function applyGalleryLikeScore(
       windows: appliedWindows,
     };
     p.set(appliedKey, JSON.stringify(receipt), { ex: LIKE_RECEIPT_TTL_S });
+    if (typeof (p as { hset?: unknown }).hset === "function") {
+      p.hset(likeAllTimeHashKey(galleryId), {
+        [String(userId)]: String(createdAtMs),
+      });
+    }
     p.del(likesCacheKey(galleryId));
     await p.exec();
   } catch (error) {
@@ -879,13 +708,14 @@ async function rollbackSingleGalleryLike(
     const hasValidCreated = Number.isFinite(createdDate.getTime());
     const createdAtMs = hasValidCreated ? createdDate.getTime() : now.getTime();
 
-    const readValues = await readManyKeys(redis, [
-      revokedKey,
-      appliedKey,
-      lockKey,
-      ...POPULAR_WINDOWS.map((w) => popularClearedKey(w, entry.galleryId)),
+    const allTimeHashKey = likeAllTimeHashKey(entry.galleryId);
+    const userField = String(entry.userId);
+    const [[rawRevoked, rawApplied, rawLocks], rawAllTimeApplied] = await Promise.all([
+      readManyKeys(redis, [revokedKey, appliedKey, lockKey]),
+      typeof (redis as { hget?: unknown }).hget === "function"
+        ? redis.hget<string | number | null>(allTimeHashKey, userField)
+        : Promise.resolve(null),
     ]);
-    const [rawRevoked, rawApplied, rawLocks] = readValues;
 
     const existingRevokedMs = parseTimestampMs(rawRevoked);
     const nextRevokedMs =
@@ -907,27 +737,28 @@ async function rollbackSingleGalleryLike(
     }
 
     const receipt = parseAppliedLikeReceipt(rawApplied);
+    const allTimeAppliedMs = parseTimestampMs(rawAllTimeApplied);
+    const recordedCreatedAtMs =
+      receipt && receipt.createdAtMs > 0
+        ? receipt.createdAtMs
+        : allTimeAppliedMs !== null && allTimeAppliedMs > 0
+          ? allTimeAppliedMs
+          : null;
     if (
-      receipt &&
+      recordedCreatedAtMs !== null &&
       hasValidCreated &&
-      receipt.createdAtMs > 0 &&
-      receipt.createdAtMs !== createdAtMs
+      recordedCreatedAtMs !== createdAtMs
     ) {
-      // Receipt belongs to a different like (e.g. a rapid subsequent re-like);
-      // keep that receipt intact and do not subtract its score.
+      // Receipt / persistent all-time marker belongs to a different like
+      // (e.g. a rapid subsequent re-like); keep it intact and do not subtract.
       p.del(likesCacheKey(entry.galleryId));
       await p.exec();
       return;
     }
 
-    if (
-      (rawApplied === null || rawApplied === undefined) &&
-      hasValidCreated &&
-      Date.now() - createdAtMs < LIKE_REVOKED_TTL_S * 1000
-    ) {
-      // Recent like without an applied receipt means applyGalleryLikeScore has not
-      // committed yet (or is racing in-flight); keep the revoked watermark to block
-      // any delayed apply and skip ZSET -5 so existing PV scores are never eroded.
+    if (!receipt && allTimeAppliedMs === null) {
+      // An absent/invalid receipt without a persistent all-time score record cannot
+      // distinguish a scored like from an unscored or in-flight one.
       if (!recordWindowLock) {
         p.del(lockKey);
       }
@@ -937,75 +768,62 @@ async function rollbackSingleGalleryLike(
     }
 
     const lockedKeys = parseWindowLocks(rawLocks);
-    const clearedAt = parseClearedTimestamps(readValues, 3);
-    const isClearedAtOrAfterLike = (scope: PopularWindow): boolean => {
-      if (!hasValidCreated) return false;
-      const clearedMs = clearedAt[scope];
-      return clearedMs !== null && clearedMs >= createdAtMs;
-    };
+    const appliedWindowSet = receipt
+      ? new Set(
+          receipt.windows.filter((key) =>
+            TIME_WINDOWS.some((window) => key.startsWith(`${PV_ZSET}:${window}:`))
+          )
+        )
+      : new Set<string>();
+    const shouldRollbackAll =
+      (receipt?.all ?? false) || allTimeAppliedMs !== null;
 
-    if (rawApplied !== null && rawApplied !== undefined) {
-      p.del(appliedKey);
-    }
-
-    const shouldDecrementAll = receipt ? receipt.all : true;
-    if (shouldDecrementAll && !isClearedAtOrAfterLike("all")) {
-      p.eval(
-        SAFE_ZINCRBY_FLOOR_SCRIPT,
-        [PV_ZSET],
-        [member, String(-LIKE_WEIGHT)]
-      );
-    }
-
-    let addedLock = false;
-    const appliedWindowSet = receipt ? new Set(receipt.windows) : null;
-    const decrementedKeys = new Set<string>();
-
-    const resolveWindowFromKey = (
-      key: string
-    ): (typeof TIME_WINDOWS)[number] | null => {
-      if (key.startsWith("gallery:pv:day:")) return "day";
-      if (key.startsWith("gallery:pv:week:")) return "week";
-      if (key.startsWith("gallery:pv:month:")) return "month";
-      return null;
-    };
-
-    // Roll back every calendar window recorded in the applied receipt,
-    // including historical day/week/month boards that are still queryable.
-    if (appliedWindowSet) {
-      for (const recordedKey of appliedWindowSet) {
-        const scope = resolveWindowFromKey(recordedKey);
-        if (!scope || decrementedKeys.has(recordedKey)) continue;
-        if (!isClearedAtOrAfterLike(scope)) {
-          p.eval(
-            SAFE_ZINCRBY_FLOOR_SCRIPT,
-            [recordedKey],
-            [member, String(-LIKE_WEIGHT)]
-          );
-          decrementedKeys.add(recordedKey);
-        }
+    // Roll back every calendar window recorded in the applied receipt (still within TTL)
+    // and the persistent all-time board whenever either the receipt or all-time hash proves it scored.
+    const boardKeys = [...appliedWindowSet, ...(shouldRollbackAll ? [PV_ZSET] : [])];
+    const clearMarkers = await readManyKeys(
+      redis,
+      [
+        ...boardKeys.map((key) => popularClearedKey(key, entry.galleryId)),
+        ...TIME_WINDOWS.map((window) => `${POPULAR_CLEARED_PREFIX}${window}:${entry.galleryId}`),
+      ]
+    );
+    const legacyClearedAt = new Map<string, number>();
+    for (const [i, window] of TIME_WINDOWS.entries()) {
+      const clearedAt = parseTimestampMs(clearMarkers[boardKeys.length + i]);
+      if (clearedAt !== null && Number.isFinite(new Date(clearedAt).getTime())) {
+        // The old marker's timestamp identifies which board was actually cleared.
+        legacyClearedAt.set(windowKey(window, new Date(clearedAt)), clearedAt);
       }
     }
 
-    for (const w of TIME_WINDOWS) {
-      const currKey = currentKeys[w];
-      const isLocked = lockedKeys.has(currKey);
-      const appliedInCurrentWindow = appliedWindowSet
-        ? appliedWindowSet.has(currKey)
-        : hasValidCreated && windowKey(w, createdDate) === currKey && !isLocked;
+    if (receipt) {
+      p.del(appliedKey);
+    }
+    if (
+      allTimeAppliedMs !== null &&
+      typeof (p as { hdel?: unknown }).hdel === "function"
+    ) {
+      p.hdel(allTimeHashKey, userField);
+    }
+    const effectiveAppliedMs = recordedCreatedAtMs ?? createdAtMs;
+    for (const [i, boardKey] of boardKeys.entries()) {
+      const clearedAt = Math.max(
+        parseTimestampMs(clearMarkers[i]) ?? -Infinity,
+        legacyClearedAt.get(boardKey) ?? -Infinity
+      );
+      if (clearedAt >= effectiveAppliedMs) continue;
+      p.eval(SAFE_ZINCRBY_FLOOR_SCRIPT, [boardKey], [member, String(-LIKE_WEIGHT)]);
+    }
 
-      if (appliedInCurrentWindow) {
-        if (!decrementedKeys.has(currKey) && !isClearedAtOrAfterLike(w)) {
-          p.eval(
-            SAFE_ZINCRBY_FLOOR_SCRIPT,
-            [currKey],
-            [member, String(-LIKE_WEIGHT)]
-          );
-          decrementedKeys.add(currKey);
+    let addedLock = false;
+    if (receipt) {
+      for (const w of TIME_WINDOWS) {
+        const currKey = currentKeys[w];
+        if (recordWindowLock && !appliedWindowSet.has(currKey) && !lockedKeys.has(currKey)) {
+          lockedKeys.add(currKey);
+          addedLock = true;
         }
-      } else if (recordWindowLock && !isLocked) {
-        lockedKeys.add(currKey);
-        addedLock = true;
       }
     }
 
@@ -1099,11 +917,13 @@ export async function removeGalleryFromPopular(
     if (targetWindow === "all_windows") {
       const p = redis.pipeline();
       for (const w of POPULAR_WINDOWS) {
-        p.zrem(windowKey(w, now), member);
-        p.set(popularClearedKey(w, galleryId), clearedAt, {
+        const boardKey = windowKey(w, now);
+        p.zrem(boardKey, member);
+        p.set(popularClearedKey(boardKey, galleryId), clearedAt, {
           ex: LIKE_RECEIPT_TTL_S,
         });
       }
+      p.del(likeAllTimeHashKey(galleryId));
       await p.exec();
       return { ok: true };
     }
@@ -1112,10 +932,14 @@ export async function removeGalleryFromPopular(
       ? targetWindow
       : "all";
     const p = redis.pipeline();
-    p.zrem(windowKey(validWindow, now), member);
-    p.set(popularClearedKey(validWindow, galleryId), clearedAt, {
+    const boardKey = windowKey(validWindow, now);
+    p.zrem(boardKey, member);
+    p.set(popularClearedKey(boardKey, galleryId), clearedAt, {
       ex: LIKE_RECEIPT_TTL_S,
     });
+    if (validWindow === "all") {
+      p.del(likeAllTimeHashKey(galleryId));
+    }
     await p.exec();
     return { ok: true };
   } catch (error) {

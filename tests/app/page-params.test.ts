@@ -142,4 +142,45 @@ describe("RSC duplicate query param normalization", () => {
     expect(html).toContain("Exact 447");
     expect(html).toContain("黑丝");
   });
+
+  it("keeps SSR results when the exact-gallery visibility query fails", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const query = vi.fn(async (sql: string) => {
+      if (/^SELECT hidden_at/.test(sql)) throw new Error("exact visibility failed");
+      if (/WHERE\s+id\s*=\s*\$1\b/i.test(sql)) return [{ id: 447, title: "Exact candidate" }];
+      if (/COUNT\(\*\) OVER/.test(sql) && /FROM galleries/.test(sql)) {
+        return [{ id: 448, title: "Public series result" }];
+      }
+      return [];
+    });
+    dbMocks.getDb.mockReturnValue({ query });
+    const html = renderToStaticMarkup(await SearchPage({
+      searchParams: Promise.resolve({ q: "447" }),
+    }));
+    expect(html).toContain("Public series result");
+    expect(html).not.toContain("Exact candidate");
+    expect(html).not.toContain("搜索服务暂不可用");
+    warn.mockRestore();
+  });
+
+  it("bounds SSR queries and tags before loading search and matched tags", async () => {
+    const query = vi.fn<(sql: string, params?: unknown[]) => Promise<Record<string, unknown>[]>>(
+      async () => []
+    );
+    dbMocks.getDb.mockReturnValue({ query });
+    const q = "甲 乙 丙 丁 戊 己 庚 辛";
+    const tags = Array.from({ length: 9 }, (_, i) => `label_${i + 1}`);
+    const html = renderToStaticMarkup(await SearchPage({
+      searchParams: Promise.resolve({ q: `${q} ${"越界".repeat(100)}`, tag: tags }),
+    }));
+    expect(html).toContain(q);
+    expect(html).toContain("label_8");
+    expect(html).not.toContain("label_9");
+    const statements = query.mock.calls;
+    expect(statements.find(([sql]) => /GROUP BY model_name\b/.test(sql))?.[1])
+      .toContainEqual(q.split(" "));
+    expect(statements.some(([sql, params]) => /FROM tags/.test(sql) && params?.includes(`%${q}%`)))
+      .toBe(true);
+    expect(JSON.stringify(statements)).not.toMatch(/label_9|越界/);
+  });
 });

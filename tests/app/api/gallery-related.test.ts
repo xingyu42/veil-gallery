@@ -178,8 +178,10 @@ describe("GET /api/gallery/[id]/related", () => {
       }
       if (/AND\s+id\s*<>\s*\$1/i.test(sql)) {
         return [
-          makeDbRow(501, { title: "XingYan星颜社 Vol.450 李丽莎 (65P)" }),
-          makeDbRow(502, { title: "YiTuYu Vol.12 Li Li Sha (58P)", category: "YiTuYu" }),
+          makeDbRow(501, { title: "XingYan星颜社 Vol.450 李丽莎 (65P)", same_model_match: true }),
+          makeDbRow(502, { title: "YiTuYu Vol.12 Li Li Sha (58P)", category: "YiTuYu", same_model_match: true }),
+          makeDbRow(503, { title: "YiTuYu Vol.13 李丽莎 (42P)", same_model_match: false }),
+          makeDbRow(504, { title: "YiTuYu Vol.14 李丽莎夏日 (40P)", same_model_match: false }),
         ];
       }
       if (/NOT\s*\(id\s*=\s*ANY\(\$1::int\[\]\)\)/i.test(sql)) {
@@ -200,22 +202,29 @@ describe("GET /api/gallery/[id]/related", () => {
 
     const body = await res.json();
     expect(body.matched_model).toBe("李丽莎");
-    expect(body.same_model_count).toBe(2);
+    // 501 (explicit CN) + 502 (explicit alias) + 503 (unenriched exact title model);
+    // 504 (substring-only "李丽莎夏日") stays in related items without inflating same_model_count.
+    expect(body.same_model_count).toBe(3);
     expect(body.items.map((item: { id: number }) => item.id)).toEqual([
-      501, 502, 601, 602,
+      501, 502, 503, 504, 601, 602,
     ]);
 
     const sameModelQuery = executed.find((e) => /AND\s+id\s*<>\s*\$1/i.test(e.sql))!;
     expect(sameModelQuery.sql).toMatch(/hidden_at\s+IS\s+NULL/i);
     expect(sameModelQuery.params).toContain("%李丽莎%");
     expect(sameModelQuery.params).toContain("% li li sha %");
+    expect(sameModelQuery.params[1]).toEqual(["李丽莎", "li li sha"]);
+    expect(sameModelQuery.sql).not.toMatch(/model_name(?:_cn)?\s+ILIKE/i);
+    const aliases = executed.find((e) => /GROUP\s+BY\s+model_name\b/i.test(e.sql))!;
+    expect(aliases.params).toEqual([["李丽莎"]]);
+    expect(aliases.sql).not.toMatch(/ILIKE/i);
 
     const backfillQuery = executed.find((e) =>
       /NOT\s*\(id\s*=\s*ANY\(\$1::int\[\]\)\)/i.test(e.sql)
     )!;
     expect(backfillQuery.sql).toMatch(/hidden_at\s+IS\s+NULL/i);
     expect(backfillQuery.sql).toMatch(/tags\s*&&/i);
-    expect(backfillQuery.params[0]).toEqual([447, 501, 502]);
+    expect(backfillQuery.params[0]).toEqual([447, 501, 502, 503, 504]);
     // Redundant title-echo tag must be stripped before tag overlap query
     expect(backfillQuery.params[1]).toEqual(["丝袜", "旗袍"]);
     expect(globalThis.fetch).not.toHaveBeenCalled();
@@ -248,7 +257,10 @@ describe("GET /api/gallery/[id]/related", () => {
         return [{ model_name_cn: "美子", alias_count: 2 }];
       }
       if (/AND\s+id\s*<>\s*\$1/i.test(sql)) {
-        return [makeDbRow(809, { title: "IESS异思趣向 Vol.2042 美子 (60P)" })];
+        return [
+          makeDbRow(809, { title: "IESS异思趣向 Vol.2042 美子 (60P)" }),
+          makeDbRow(811, { title: "IESS异思趣向 Vol.2044 美子夏日 (55P)" }),
+        ];
       }
       if (/NOT\s*\(id\s*=\s*ANY\(\$1::int\[\]\)\)/i.test(sql)) {
         return [makeDbRow(810, { title: "IESS异思趣向 Vol.2043 其他模特 (55P)" })];
@@ -264,7 +276,7 @@ describe("GET /api/gallery/[id]/related", () => {
     const body = await res.json();
     expect(body.matched_model).toBe("Mei Ko");
     expect(body.same_model_count).toBe(1);
-    expect(body.items.map((item: { id: number }) => item.id)).toEqual([809, 810]);
+    expect(body.items.map((item: { id: number }) => item.id)).toEqual([809, 811, 810]);
 
     const sameModelQuery = executed.find((e) => /AND\s+id\s*<>\s*\$1/i.test(e.sql))!;
     expect(sameModelQuery.params).toContain("% mei ko %");
@@ -297,14 +309,16 @@ describe("GET /api/gallery/[id]/related", () => {
       if (/AND\s+id\s*<>\s*\$1/i.test(sql)) {
         return [
           makeDbRow(447), // self should always be excluded
-          makeDbRow(1001),
-          makeDbRow(1002), // will be marked hidden in Redis
+          makeDbRow(1001, { same_model_match: true }),
+          makeDbRow(1002, { same_model_match: true }), // Redis hide
           makeDbRow(1001), // duplicate should be collapsed
+          makeDbRow(1003, { same_model_match: true }), // Neon-only hide
         ];
       }
       if (/NOT\s*\(id\s*=\s*ANY\(\$1::int\[\]\)\)/i.test(sql)) {
         return Array.from({ length: 18 }, (_, i) => makeDbRow(2001 + i));
       }
+      if (/^SELECT id FROM galleries WHERE id = ANY/.test(sql)) return [{ id: 1003 }];
       return [];
     });
     mocks.getDb.mockReturnValue({ query });
@@ -330,10 +344,107 @@ describe("GET /api/gallery/[id]/related", () => {
     expect(ids).toHaveLength(16);
     expect(ids).not.toContain(447);
     expect(ids).not.toContain(1002);
+    expect(ids).not.toContain(1003);
     expect(ids).not.toContain(2002);
     expect(ids[0]).toBe(1001);
     expect(new Set(ids).size).toBe(16);
     expect(body.same_model_count).toBe(1);
     expect(globalThis.fetch).not.toHaveBeenCalled();
+  });
+
+  it.each([["Aoi Sora", "Aoi-Sora", "aoi sora"], ["Mina 77", "Mina77", "mina 77"]])(
+    "uses normalized model identity for %s and %s without a raw Latin prefilter",
+    async (model, variant, normalized) => {
+      const query = vi.fn(async (sql: string, params: unknown[] = []) => {
+        if (/SELECT\s+id,\s*title,[\s\S]*hidden_at\s+FROM\s+galleries/i.test(sql)) {
+          return [{ id: 447, model_name: model, hidden_at: null }];
+        }
+        if (/AND\s+id\s*<>\s*\$1/i.test(sql)) {
+          expect(params[1]).toEqual([normalized]);
+          expect(sql).toMatch(/NORMALIZE\(LOWER\(COALESCE\(model_name,/);
+          expect(sql).not.toMatch(/\bmodel_name\s+ILIKE\b/i);
+          return [makeDbRow(448, { title: variant, same_model_match: true })];
+        }
+        return [];
+      });
+      mocks.getDb.mockReturnValue({ query });
+      const res = await GET(makeRequest("447"), { params: Promise.resolve({ id: "447" }) });
+      expect(await res.json()).toMatchObject({
+        items: [{ id: 448, title: variant }],
+        same_model_count: 1,
+      });
+    }
+  );
+
+  it("preserves full mixed-script model names in exact identity matching", async () => {
+    const query = vi.fn(async (sql: string, params: unknown[] = []) => {
+      if (/SELECT\s+hidden_at\s+FROM\s+galleries/i.test(sql)) {
+        return [{ hidden_at: null }];
+      }
+      if (/SELECT\s+id,\s*title,[\s\S]*hidden_at\s+FROM\s+galleries/i.test(sql)) {
+        return [
+          {
+            id: 447,
+            title: "[XIUREN] Vol.100 小羽 Alice",
+            model_name: "小羽 Alice",
+            model_name_cn: null,
+            tags: [],
+            hidden_at: null,
+          },
+        ];
+      }
+      if (/AND\s+id\s*<>\s*\$1/i.test(sql)) {
+        expect(params[1]).toContain("小羽 alice");
+        expect(params[1]).toContain("小羽");
+        expect(params[1]).toContain("alice");
+        return [makeDbRow(448, { title: "[XIUREN] Vol.101 小羽 Alice", same_model_match: true })];
+      }
+      return [];
+    });
+    mocks.getDb.mockReturnValue({ query });
+    const res = await GET(makeRequest("447"), { params: Promise.resolve({ id: "447" }) });
+    expect(res.status).toBe(200);
+    expect(await res.json()).toMatchObject({
+      matched_model: "小羽 Alice",
+      same_model_count: 1,
+      items: [{ id: 448 }],
+    });
+  });
+
+  it("retains Traditional Chinese model names for exact alias lookup and same-model matching", async () => {
+    const query = vi.fn(async (sql: string, params: unknown[] = []) => {
+      if (/SELECT\s+hidden_at\s+FROM\s+galleries/i.test(sql)) {
+        return [{ hidden_at: null }];
+      }
+      if (/SELECT\s+id,\s*title,[\s\S]*hidden_at\s+FROM\s+galleries/i.test(sql)) {
+        return [
+          {
+            id: 447,
+            title: "[XIUREN] Vol.200 小雲",
+            model_name: null,
+            model_name_cn: "小雲",
+            tags: [],
+            hidden_at: null,
+          },
+        ];
+      }
+      if (/GROUP\s+BY\s+model_name\b/i.test(sql)) {
+        expect(params[0]).toEqual(expect.arrayContaining(["小云", "小雲"]));
+        return [{ model_name: "Xiao Yun", alias_count: 3 }];
+      }
+      if (/AND\s+id\s*<>\s*\$1/i.test(sql)) {
+        expect(params[1]).toEqual(expect.arrayContaining(["小云", "小雲", "xiao yun"]));
+        return [makeDbRow(448, { title: "[XIUREN] Vol.201 Xiao Yun", same_model_match: true })];
+      }
+      return [];
+    });
+    mocks.getDb.mockReturnValue({ query });
+    const res = await GET(makeRequest("447"), { params: Promise.resolve({ id: "447" }) });
+    expect(res.status).toBe(200);
+    expect(await res.json()).toMatchObject({
+      matched_model: "小雲",
+      same_model_count: 1,
+      items: [{ id: 448 }],
+    });
   });
 });

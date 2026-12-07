@@ -1092,7 +1092,14 @@ export function AdminMobileNavDrawer({
 
         <Link
           href={returnHref}
-          onClick={() => onOpenChange(false)}
+          onClick={(e) => {
+            if (batchBusy) {
+              e.preventDefault();
+              toast.warning("批量操作进行中，请等待完成后再离开");
+              return;
+            }
+            onOpenChange(false);
+          }}
           className="inline-flex h-9 w-full items-center justify-center gap-1.5 rounded-md border border-border bg-background px-3 text-xs font-medium text-foreground transition-colors duration-150 ease-[var(--ease-out)] hover:bg-surface-hover"
         >
           <ArrowLeft
@@ -1128,6 +1135,8 @@ export default function AdminConsole({
   );
   const [mobileDrawerOpen, setMobileDrawerOpen] = useState(false);
   const [batchBusy, setBatchBusy] = useState(false);
+  const batchBusyRef = useRef(false);
+  batchBusyRef.current = batchBusy;
 
   const [pwDialogOpen, setPwDialogOpen] = useState(false);
   const [currentPassword, setCurrentPassword] = useState("");
@@ -1198,6 +1207,9 @@ export default function AdminConsole({
       const params = new URLSearchParams(window.location.search);
       const nextTab = normalizeAdminTab(params.get("tab"));
       const filterParam = params.get("filter");
+      if (batchBusyRef.current) {
+        toast.warning("已切换栏目，进行中的批量操作已中止");
+      }
       setActiveTab(nextTab);
       if (nextTab === "members") {
         setMembersFilter(normalizeAdminUserFilter(filterParam));
@@ -1434,6 +1446,12 @@ export default function AdminConsole({
               {!sidebarCollapsed && (
                 <Link
                   href={returnHref}
+                  onClick={(e) => {
+                    if (batchBusy) {
+                      e.preventDefault();
+                      toast.warning("批量操作进行中，请等待完成后再离开");
+                    }
+                  }}
                   className="inline-flex h-7 items-center rounded-md px-2 text-xs text-muted transition-colors duration-150 ease-[var(--ease-out)] hover:bg-surface-hover hover:text-foreground"
                 >
                   返回前台
@@ -1525,6 +1543,12 @@ export default function AdminConsole({
             <div className="flex flex-col items-center gap-2">
               <Link
                 href={returnHref}
+                onClick={(e) => {
+                  if (batchBusy) {
+                    e.preventDefault();
+                    toast.warning("批量操作进行中，请等待完成后再离开");
+                  }
+                }}
                 aria-label="返回前台"
                 title="返回前台"
                 className="flex h-8 w-8 items-center justify-center rounded-md border border-border bg-background text-muted transition-colors duration-150 ease-[var(--ease-out)] hover:bg-surface-hover hover:text-foreground"

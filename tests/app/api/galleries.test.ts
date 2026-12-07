@@ -73,6 +73,14 @@ function makeUpstreamPage(
   };
 }
 
+function readyRedis() {
+  return {
+    get: vi.fn(async (key: string) => key === "gallery:hidden:ready" ? "1" : null),
+    ttl: vi.fn().mockResolvedValue(300),
+    smismember: vi.fn(async (_key: string, members: string[]) => members.map(() => 0)),
+  };
+}
+
 beforeEach(() => {
   vi.clearAllMocks();
   mocks.getRedis.mockReturnValue(null);
@@ -207,6 +215,7 @@ describe("GET /api/galleries", () => {
 
   it("falls back to upstream direct path for unfiltered requests when Neon is unconfigured", async () => {
     mocks.getDb.mockReturnValue(null);
+    mocks.getRedis.mockReturnValue(readyRedis());
     mocks.resolveGalleryBoundary.mockResolvedValue({
       status: "ready",
       offset: 80000,
@@ -418,6 +427,7 @@ describe("GET /api/galleries", () => {
     mocks.getDb.mockImplementation(() => {
       throw new Error("Invalid DATABASE_URL");
     });
+    mocks.getRedis.mockReturnValue(readyRedis());
     mocks.resolveGalleryBoundary.mockResolvedValue({
       status: "ready",
       offset: 80000,
@@ -502,6 +512,7 @@ describe("GET /api/galleries", () => {
     expect(failClosedRes.headers.get("Cache-Control")).toBe("no-store");
 
     mocks.getRedis.mockReturnValue({
+      ...readyRedis(),
       mget: vi.fn().mockResolvedValue(["visible", "hidden"]),
     });
     const filteredRes = await GET(makeRequest("limit=12"));
@@ -511,6 +522,65 @@ describe("GET /api/galleries", () => {
     expect(filteredBody.items.map((item: GalleryListItem) => item.id)).toEqual([
       951,
     ]);
+    warnSpy.mockRestore();
+  });
+
+  it("passes directory offsets beyond 5000 to Neon without changing the cursor", async () => {
+    const query = vi.fn(async (sql: string) => {
+      if (/FROM\s+sync_state/i.test(sql)) return [{ value: { lastFullSyncAt: "ready" } }];
+      if (/COUNT\(\*\)/.test(sql)) return [{ total_count: 12000 }];
+      return [makeDbRow(8001), makeDbRow(8002)];
+    });
+    mocks.getDb.mockReturnValue({ query });
+    const res = await GET(makeRequest("source=index&limit=1&offset=8000"));
+    expect(res.status).toBe(200);
+    expect(await res.json()).toMatchObject({ offset: 8000, next_offset: 8001, has_next: true });
+    expect(query).toHaveBeenCalledWith(expect.stringMatching(/OFFSET/), [2, 8000]);
+  });
+
+  it("allows upstream browsing when neither Neon nor Redis is configured, and fails closed when getDb throws", async () => {
+    mocks.getDb.mockReturnValue(null);
+    mocks.getRedis.mockReturnValue(null);
+    mocks.resolveGalleryBoundary.mockResolvedValue({
+      status: "ready",
+      offset: 0,
+      total: 1,
+      denseCount: 1,
+      checkedAt: Date.now(),
+      source: "binary",
+    });
+    mocks.getGalleries.mockResolvedValue(
+      makeUpstreamPage([
+        {
+          id: 961,
+          title: "Unconfigured Store Upstream",
+          series_number: null,
+          category: "Cosplay",
+          image_count: 10,
+          uploaded_images: 10,
+          status: "ready",
+          updated_at: "2026-10-05T00:00:00.000Z",
+          cover: null,
+        },
+      ])
+    );
+
+    const openRes = await GET(makeRequest("limit=12"));
+    expect(openRes.status).toBe(200);
+    expect(await openRes.json()).toMatchObject({
+      source: "upstream",
+      items: [{ id: 961 }],
+    });
+
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+    mocks.getDb.mockImplementation(() => {
+      throw new Error("neon init failure");
+    });
+    const closedRes = await GET(makeRequest("limit=12"));
+    expect(closedRes.status).toBe(503);
+    expect(await closedRes.json()).toMatchObject({
+      error: "GALLERY_VISIBILITY_UNAVAILABLE",
+    });
     warnSpy.mockRestore();
   });
 });

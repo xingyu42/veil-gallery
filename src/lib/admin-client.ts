@@ -203,15 +203,19 @@ export async function runAdminBatch<TItem>(
 export function formatBatchFailureDetails<TItem>(
   errors: ReadonlyArray<{ item: TItem; error: string }>,
   formatItem: (item: TItem) => string,
-  maxItems = 3
+  options?: number | { maxItems?: number; allFailed?: boolean }
 ): string {
   if (errors.length === 0) return "";
+  const maxItems =
+    typeof options === "number" ? options : (options?.maxItems ?? 3);
+  const allFailed = typeof options === "object" && Boolean(options?.allFailed);
   const shown = errors
     .slice(0, maxItems)
     .map((entry) => `${formatItem(entry.item)}：${entry.error}`);
   const remaining = errors.length - shown.length;
   const suffix = remaining > 0 ? `；另有 ${remaining} 项失败` : "";
-  return `部分失败（共 ${errors.length} 项）：${shown.join("；")}${suffix}`;
+  const prefix = allFailed ? "操作失败" : "部分失败";
+  return `${prefix}（共 ${errors.length} 项）：${shown.join("；")}${suffix}`;
 }
 
 export interface AdminBatchSummary {

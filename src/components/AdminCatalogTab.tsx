@@ -529,8 +529,9 @@ export function AdminCatalogSection({
           <span>{error}</span>
           <button
             type="button"
+            disabled={batchBusy}
             onClick={onRetry}
-            className="inline-flex h-7 shrink-0 items-center rounded-md border border-border bg-background px-2.5 text-xs font-medium text-foreground transition-colors duration-150 ease-[var(--ease-out)] hover:bg-surface-hover"
+            className="inline-flex h-7 shrink-0 items-center rounded-md border border-border bg-background px-2.5 text-xs font-medium text-foreground transition-colors duration-150 ease-[var(--ease-out)] hover:bg-surface-hover disabled:opacity-45"
           >
             重试
           </button>
@@ -726,6 +727,7 @@ export function AdminPopularSection({
   loading,
   error,
   busyGalleryIds,
+  batchBusy = false,
   onWindowChange,
   onRetry,
   onOpenRemoveDialog,
@@ -736,6 +738,7 @@ export function AdminPopularSection({
   loading: boolean;
   error: string | null;
   busyGalleryIds: ReadonlySet<number>;
+  batchBusy?: boolean;
   onWindowChange: (next: AdminPopularWindow) => void;
   onRetry: () => void;
   onOpenRemoveDialog: (item: AdminPopularItem) => void;
@@ -769,9 +772,10 @@ export function AdminPopularSection({
               <button
                 key={opt.key}
                 type="button"
+                disabled={batchBusy}
                 aria-pressed={active}
                 onClick={() => onWindowChange(opt.key)}
-                className={`inline-flex h-full items-center rounded-[4px] px-2.5 text-xs font-medium transition-colors duration-150 ease-[var(--ease-out)] ${
+                className={`inline-flex h-full items-center rounded-[4px] px-2.5 text-xs font-medium transition-colors duration-150 ease-[var(--ease-out)] disabled:cursor-not-allowed disabled:opacity-45 ${
                   active
                     ? "bg-foreground text-background"
                     : "text-muted hover:text-foreground"
@@ -792,8 +796,9 @@ export function AdminPopularSection({
           <span>{error}</span>
           <button
             type="button"
+            disabled={batchBusy}
             onClick={onRetry}
-            className="inline-flex h-7 shrink-0 items-center rounded-md border border-border bg-background px-2.5 text-xs font-medium text-foreground transition-colors duration-150 ease-[var(--ease-out)] hover:bg-surface-hover"
+            className="inline-flex h-7 shrink-0 items-center rounded-md border border-border bg-background px-2.5 text-xs font-medium text-foreground transition-colors duration-150 ease-[var(--ease-out)] hover:bg-surface-hover disabled:opacity-45"
           >
             重试
           </button>
@@ -904,7 +909,7 @@ export function AdminPopularSection({
                       >
                         <button
                           type="button"
-                          disabled={isBusy}
+                          disabled={isBusy || batchBusy}
                           onClick={() => onRecalibrateLikes(item.galleryId)}
                           className="inline-flex items-center justify-center gap-0.5 text-xs font-medium text-muted transition-colors duration-150 ease-[var(--ease-out)] hover:bg-surface-hover hover:text-foreground disabled:opacity-40"
                         >
@@ -918,7 +923,7 @@ export function AdminPopularSection({
                         </button>
                         <button
                           type="button"
-                          disabled={isBusy}
+                          disabled={isBusy || batchBusy}
                           onClick={() => onOpenRemoveDialog(item)}
                           className="inline-flex items-center justify-center text-xs font-medium text-muted transition-colors duration-150 ease-[var(--ease-out)] hover:bg-status-danger/15 hover:text-status-danger disabled:opacity-40"
                         >
@@ -1053,11 +1058,18 @@ export default function AdminCatalogTab({
     setPopularBoard(res.data);
   }, []);
 
+  const prevInitialFilterRef = useRef(initialFilter);
   useEffect(() => {
-    if (initialFilter === undefined || initialFilter === filter) return;
+    if (
+      initialFilter === undefined ||
+      initialFilter === prevInitialFilterRef.current
+    ) {
+      return;
+    }
+    prevInitialFilterRef.current = initialFilter;
     setFilter(initialFilter);
     setOffset(0);
-  }, [filter, initialFilter]);
+  }, [initialFilter]);
 
   useEffect(() => {
     void loadGalleries(filter, submittedQuery, offset);
@@ -1377,7 +1389,9 @@ export default function AdminCatalogTab({
       onComplete: (result) => {
         if (result.failed > 0) {
           setBatchHideError(
-            formatBatchFailureDetails(result.errors, (item) => `#${item.id}`)
+            formatBatchFailureDetails(result.errors, (item) => `#${item.id}`, {
+              allFailed: result.succeeded === 0,
+            })
           );
           catalogSelection.selectOnly(result.errors.map((e) => e.item.id));
         } else {
@@ -1402,6 +1416,7 @@ export default function AdminCatalogTab({
       items: hiddenSelectedGalleries,
       actionLabel: "恢复展示",
       skippedBeforeRun: visibleSelectedGalleries.length,
+      suppressToastOnFailure: true,
       worker: async (item) => {
         const res = await requestAdminJson<{ ok: boolean; hidden: boolean }>(
           `/api/admin/galleries/${item.id}/hide`,
@@ -1412,9 +1427,16 @@ export default function AdminCatalogTab({
       onComplete: (result) => {
         if (result.failed > 0) {
           catalogSelection.selectOnly(result.errors.map((e) => e.item.id));
-          toast.error(
-            formatBatchFailureDetails(result.errors, (item) => `#${item.id}`)
+          const detail = formatBatchFailureDetails(
+            result.errors,
+            (item) => `#${item.id}`,
+            { allFailed: result.succeeded === 0 }
           );
+          if (result.succeeded === 0) {
+            toast.error(`恢复展示${detail}`);
+          } else {
+            toast.warning(`恢复展示成功 ${result.succeeded} 项；${detail}`);
+          }
         } else {
           catalogSelection.clear();
         }
@@ -1433,6 +1455,7 @@ export default function AdminCatalogTab({
     await executeBatch({
       items: selectedGalleries,
       actionLabel: "刷新元数据",
+      suppressToastOnFailure: true,
       worker: async (item) => {
         const res = await requestAdminJson<{
           ok: boolean;
@@ -1448,9 +1471,16 @@ export default function AdminCatalogTab({
       onComplete: (result) => {
         if (result.failed > 0) {
           catalogSelection.selectOnly(result.errors.map((e) => e.item.id));
-          toast.error(
-            formatBatchFailureDetails(result.errors, (item) => `#${item.id}`)
+          const detail = formatBatchFailureDetails(
+            result.errors,
+            (item) => `#${item.id}`,
+            { allFailed: result.succeeded === 0 }
           );
+          if (result.succeeded === 0) {
+            toast.error(`刷新元数据${detail}`);
+          } else {
+            toast.warning(`刷新元数据成功 ${result.succeeded} 项；${detail}`);
+          }
         } else {
           catalogSelection.clear();
         }
@@ -1552,6 +1582,7 @@ export default function AdminCatalogTab({
           loading={popularLoading}
           error={popularError}
           busyGalleryIds={busyPopularIds}
+          batchBusy={batchBusy}
           onWindowChange={(next) => setPopularWindow(next)}
           onRetry={() => void loadPopular(popularWindow)}
           onOpenRemoveDialog={(item) => {

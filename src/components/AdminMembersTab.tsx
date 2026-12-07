@@ -627,8 +627,9 @@ export function AdminMembersList({
           <span>{error}</span>
           <button
             type="button"
+            disabled={batchBusy}
             onClick={onRetry}
-            className="inline-flex h-7 shrink-0 items-center justify-center rounded-md border border-border bg-surface px-2.5 text-xs font-medium text-foreground transition-colors duration-150 ease-[var(--ease-out)] hover:bg-surface-hover"
+            className="inline-flex h-7 shrink-0 items-center justify-center rounded-md border border-border bg-surface px-2.5 text-xs font-medium text-foreground transition-colors duration-150 ease-[var(--ease-out)] hover:bg-surface-hover disabled:opacity-45"
           >
             重试
           </button>
@@ -1040,11 +1041,18 @@ export default function AdminMembersTab({
     []
   );
 
+  const prevInitialFilterRef = useRef(initialFilter);
   useEffect(() => {
-    if (initialFilter === undefined || initialFilter === filter) return;
+    if (
+      initialFilter === undefined ||
+      initialFilter === prevInitialFilterRef.current
+    ) {
+      return;
+    }
+    prevInitialFilterRef.current = initialFilter;
     setFilter(initialFilter);
     setOffset(0);
-  }, [filter, initialFilter]);
+  }, [initialFilter]);
 
   useEffect(() => {
     void loadRegistrationSetting();
@@ -1290,7 +1298,8 @@ export default function AdminMembersTab({
           setBatchLogoutError(
             formatBatchFailureDetails(
               result.errors,
-              (member) => member.username
+              (member) => member.username,
+              { allFailed: result.succeeded === 0 }
             )
           );
           memberSelection.selectOnly(result.errors.map((e) => e.item.id));
@@ -1339,7 +1348,8 @@ export default function AdminMembersTab({
           setBatchBanError(
             formatBatchFailureDetails(
               result.errors,
-              (member) => member.username
+              (member) => member.username,
+              { allFailed: result.succeeded === 0 }
             )
           );
           memberSelection.selectOnly(result.errors.map((e) => e.item.id));

@@ -83,7 +83,13 @@ function makeBoardRedis(boards: Record<string, string[]>, hiddenSet: Set<string>
   });
 
   return {
-    redis: { pipeline, smismember, hmget },
+    redis: {
+      pipeline,
+      smismember,
+      hmget,
+      get: vi.fn(async (key: string) => key === "gallery:hidden:ready" ? "1" : null),
+      ttl: vi.fn().mockResolvedValue(300),
+    },
     zcardKeys,
     zrangeKeys,
     smismember,

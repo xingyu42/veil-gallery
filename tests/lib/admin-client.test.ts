@@ -247,6 +247,14 @@ describe("admin-client", () => {
         (id) => `#${id}`
       )
     ).toBe("部分失败（共 4 项）：#101：无权限；#102：网络超时；#103：已删除；另有 1 项失败");
+
+    expect(
+      formatBatchFailureDetails(
+        [{ item: 201, error: "网络超时" }],
+        (id) => `#${id}`,
+        { allFailed: true }
+      )
+    ).toBe("操作失败（共 1 项）：#201：网络超时");
   });
 
   it("formatBatchSummary classifies full success, partial failure, total failure, and all-skipped outcomes", () => {

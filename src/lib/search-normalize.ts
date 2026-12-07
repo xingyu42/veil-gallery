@@ -23,6 +23,25 @@ export function toSimplifiedChinese(input: string): string {
   return t2sConverter(input);
 }
 
+function normalizeBoundarySpacing(input: string): string {
+  return input
+    .replace(CJK_TO_ALNUM_RE, "$1 $2")
+    .replace(ALNUM_TO_CJK_RE, "$1 $2")
+    .replace(LATIN_TO_DIGIT_RE, "$1 $2")
+    .replace(DIGIT_TO_LATIN_RE, "$1 $2")
+    .replace(NON_WORD_RE, " ")
+    .trim();
+}
+
+/**
+ * Mirror PostgreSQL `normalizedSqlText` (NFKC + lowercase + boundary spacing +
+ * punctuation folding) WITHOUT Traditional-to-Simplified conversion so exact SQL
+ * equality matches Traditional Chinese values stored in `model_name_cn` / `model_name`.
+ */
+export function normalizeSqlIdentityText(input: string): string {
+  return normalizeBoundarySpacing(input.normalize("NFKC").toLowerCase());
+}
+
 /**
  * Normalize text for search indexing and querying:
  * - NFKC fullwidth-to-halfwidth folding + Traditional-to-Simplified Chinese + lowercase
@@ -31,14 +50,7 @@ export function toSimplifiedChinese(input: string): string {
  */
 export function normalizeSearchText(input: string): string {
   const folded = toSimplifiedChinese(input.normalize("NFKC")).toLowerCase();
-  const spaced = folded
-    .replace(CJK_TO_ALNUM_RE, "$1 $2")
-    .replace(ALNUM_TO_CJK_RE, "$1 $2")
-    .replace(LATIN_TO_DIGIT_RE, "$1 $2")
-    .replace(DIGIT_TO_LATIN_RE, "$1 $2")
-    .replace(NON_WORD_RE, " ")
-    .trim();
-  return spaced;
+  return normalizeBoundarySpacing(folded);
 }
 
 /**

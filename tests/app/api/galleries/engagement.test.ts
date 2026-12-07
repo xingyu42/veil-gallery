@@ -66,16 +66,19 @@ describe("GET /api/galleries/[id]/engagement", () => {
     expect(mocks.getSession).not.toHaveBeenCalled();
   });
 
-  it("serves Visitors with 0 DB queries on Redis cache hit (even if Neon is unconfigured)", async () => {
+  it("serves cached like counts while separately verifying gallery visibility", async () => {
     const redis = {
       get: vi.fn(async (key: string) => {
         if (key === "gallery:vis:447") return "visible";
         if (key === "gallery:likes:447") return 23;
+        if (key === "gallery:hidden:ready") return "1";
         return null;
       }),
       set: vi.fn(),
+      ttl: vi.fn().mockResolvedValue(300),
+      sismember: vi.fn().mockResolvedValue(0),
     };
-    const db: DbClient = { query: vi.fn() };
+    const db: DbClient = { query: vi.fn().mockResolvedValue([]) };
     mocks.getRedis.mockReturnValue(redis);
     mocks.getDb.mockReturnValue(null);
 
@@ -96,10 +99,10 @@ describe("GET /api/galleries/[id]/engagement", () => {
 
     mocks.getDb.mockReturnValue(db);
     await GET(makeReq("447"), { params: Promise.resolve({ id: "447" }) });
-    expect(db.query).not.toHaveBeenCalled();
+    expect(db.query).toHaveBeenCalledExactlyOnceWith(expect.stringMatching(/SELECT hidden_at/), [447]);
   });
 
-  it("falls back to Neon on Redis miss for Visitors, caches visibility & like count for 300s, and returns 503 if Neon fails", async () => {
+  it("falls back to Neon on Redis miss for Visitors, caches like count for 300s without writing visible cache keys, and returns 503 if Neon fails", async () => {
     const redis = {
       get: vi.fn().mockResolvedValue(null),
       set: vi.fn().mockResolvedValue("OK"),
@@ -119,10 +122,11 @@ describe("GET /api/galleries/[id]/engagement", () => {
     });
     expect(res.status).toBe(200);
     expect(db.query).toHaveBeenCalledTimes(2);
-    expect(redis.set).toHaveBeenCalledWith("gallery:vis:447", "visible", {
-      ex: 300,
-      nx: true,
-    });
+    expect(redis.set).not.toHaveBeenCalledWith(
+      "gallery:vis:447",
+      expect.anything(),
+      expect.anything()
+    );
     expect(redis.set).toHaveBeenCalledWith("gallery:likes:447", 8, { ex: 300 });
     await expect(res.json()).resolves.toEqual({
       galleryId: 447,

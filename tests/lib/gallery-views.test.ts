@@ -112,10 +112,14 @@ function statefulRedis() {
       if (opts?.ex) ttls.set(key, opts.ex);
       return "OK";
     }),
+    hget: vi.fn(async (key: string, field: string) => {
+      return hashes.get(key)?.get(field) ?? null;
+    }),
     del: vi.fn(async (...keys: string[]) => {
       let deleted = 0;
       for (const k of keys) {
         if (kv.delete(k)) deleted++;
+        if (hashes.delete(k)) deleted++;
       }
       return deleted;
     }),
@@ -171,11 +175,38 @@ function statefulRedis() {
           });
           return p;
         },
+        hset(key: string, entries: Record<string, string>) {
+          ops.push(() => {
+            let h = hashes.get(key);
+            if (!h) {
+              h = new Map();
+              hashes.set(key, h);
+            }
+            for (const [f, v] of Object.entries(entries)) {
+              h.set(f, String(v));
+            }
+            return Object.keys(entries).length;
+          });
+          return p;
+        },
+        hdel(key: string, ...fields: string[]) {
+          ops.push(() => {
+            const h = hashes.get(key);
+            if (!h) return 0;
+            let removed = 0;
+            for (const f of fields) {
+              if (h.delete(f)) removed++;
+            }
+            return removed;
+          });
+          return p;
+        },
         del(...keys: string[]) {
           ops.push(() => {
             let deleted = 0;
             for (const k of keys) {
               if (kv.delete(k)) deleted++;
+              if (hashes.delete(k)) deleted++;
             }
             return deleted;
           });
@@ -279,6 +310,7 @@ describe("gallery info storage", () => {
       hgetall: vi.fn(),
     };
     mocks.getRedis.mockReturnValue(redis);
+    mocks.getDb.mockReturnValue({ query: vi.fn().mockResolvedValue([]) });
     const { getPopularGalleries } = await import("@/lib/gallery-views");
 
     const page = await getPopularGalleries({ window: "all", limit: 2 });
@@ -315,6 +347,8 @@ describe("gallery info storage", () => {
       pipeline: vi.fn(() => boardPipeline),
       smismember,
       hmget,
+      get: vi.fn().mockResolvedValue("1"),
+      ttl: vi.fn().mockResolvedValue(300),
     });
     const { getPopularGalleries } = await import("@/lib/gallery-views");
 
@@ -406,6 +440,9 @@ describe("gallery info storage", () => {
       pipeline: vi.fn(() => boardPipeline),
       smismember,
       hmget,
+      mget: vi.fn().mockResolvedValue(["visible", "visible"]),
+      get: vi.fn().mockResolvedValue("1"),
+      ttl: vi.fn().mockResolvedValue(300),
     });
     const db: DbClient = {
       query: vi.fn().mockResolvedValue([{ id: 10089 }]),
@@ -421,6 +458,7 @@ describe("gallery info storage", () => {
     );
     expect(hmget).toHaveBeenCalledWith("gallery:info", "10088");
     expect(page.items.map((item) => item.id)).toEqual([10088]);
+    expect(smismember).not.toHaveBeenCalled();
   });
 });
 
@@ -645,7 +683,8 @@ describe("like counts & composite popularity score", () => {
     expect(redis.zsets.get("gallery:pv:day:2026-12-06")?.get("447")).toBe(1);
     expect(redis.zsets.get("gallery:pv")?.has("448")).toBe(false);
     expect(redis.zsets.get("gallery:pv:day:2026-12-06")?.has("448")).toBe(false);
-    expect(redis.zsets.get("gallery:pv")?.has("449")).toBe(false);
+    expect(redis.zsets.get("gallery:pv")?.get("449")).toBe(2);
+    expect(redis.zsets.get("gallery:pv:day:2026-12-06")?.get("449")).toBe(2);
     expect(redis.kv.has("like:window_lock:7:447")).toBe(false);
   });
 
@@ -838,6 +877,8 @@ describe("like counts & composite popularity score", () => {
       expire: vi.fn().mockReturnThis(),
       eval: vi.fn().mockReturnThis(),
       set: vi.fn().mockReturnThis(),
+      hset: vi.fn().mockReturnThis(),
+      hdel: vi.fn().mockReturnThis(),
       del: vi.fn().mockReturnThis(),
       exec: vi.fn().mockRejectedValue(new Error("redis pipeline failed")),
     }));
@@ -1017,6 +1058,8 @@ describe("admin popular board controls", () => {
       expire: vi.fn().mockReturnThis(),
       eval: vi.fn().mockReturnThis(),
       set: vi.fn().mockReturnThis(),
+      hset: vi.fn().mockReturnThis(),
+      hdel: vi.fn().mockReturnThis(),
       del: vi.fn().mockReturnThis(),
       exec: vi.fn().mockRejectedValue(new Error("redis timeout")),
     }));
@@ -1034,7 +1077,6 @@ describe("admin popular board controls", () => {
 
     const {
       applyGalleryLikeScore,
-      popularClearedKey,
       recordGalleryView,
       removeGalleryFromPopular,
       rollbackGalleryLikeScores,
@@ -1051,11 +1093,12 @@ describe("admin popular board controls", () => {
     await expect(removeGalleryFromPopular(600, "all_windows")).resolves.toEqual({
       ok: true,
     });
-    for (const scope of ["all", "day", "week", "month"] as const) {
-      expect(redis.kv.get(popularClearedKey(scope, 600))).toBe(
+    for (const scope of ["all", "day:2026-12-06", "week:2026-W49", "month:2026-12"]) {
+      const key = `gallery:popular:cleared:${scope}:600`;
+      expect(redis.kv.get(key)).toBe(
         String(Date.parse(clearTime))
       );
-      expect(redis.ttls.get(popularClearedKey(scope, 600))).toBe(366 * 86_400);
+      expect(redis.ttls.get(key)).toBe(366 * 86_400);
     }
 
     vi.setSystemTime(new Date("2026-12-06T02:10:00.000Z"));
@@ -1158,6 +1201,37 @@ describe("admin popular board controls", () => {
     expect(redis.zsets.get("gallery:pv")?.get("601")).toBe(1);
     expect(redis.zsets.get("gallery:pv:week:2026-W49")?.get("601")).toBe(1);
     expect(redis.zsets.get("gallery:pv:month:2026-12")?.get("601")).toBe(1);
+  });
+
+  it.each([false, true])("rolls back historical scores after clearing only current boards (legacy markers: %s)", async (legacy) => {
+    vi.useFakeTimers();
+    const redis = statefulRedis();
+    mocks.getRedis.mockReturnValue(redis);
+    const { applyGalleryLikeScore, recordGalleryView, removeGalleryFromPopular, rollbackGalleryLikeScores } =
+      await import("@/lib/gallery-views");
+    const view = { id: 600, title: "Gallery", coverId: 1, category: null, imageCount: 10 };
+    const createdAt = "2026-11-29T02:00:00.000Z";
+    vi.setSystemTime(new Date(createdAt));
+    await recordGalleryView(view);
+    await applyGalleryLikeScore(7, 600);
+
+    vi.setSystemTime(new Date("2026-12-07T02:00:00.000Z"));
+    await removeGalleryFromPopular(600, "all_windows");
+    if (legacy) {
+      for (const scope of ["day:2026-12-07", "week:2026-W50", "month:2026-12"]) {
+        const key = `gallery:popular:cleared:${scope}:600`;
+        await redis.set(`gallery:popular:cleared:${scope.split(":")[0]}:600`, redis.kv.get(key));
+        await redis.del(key);
+      }
+    }
+    await recordGalleryView(view);
+    await rollbackGalleryLikeScores([{ userId: 7, galleryId: 600, createdAt }]);
+
+    for (const key of ["day:2026-11-29", "week:2026-W48", "month:2026-11",
+      "day:2026-12-07", "week:2026-W50", "month:2026-12"]) {
+      expect(redis.zsets.get(`gallery:pv:${key}`)?.get("600")).toBe(1);
+    }
+    expect(redis.zsets.get("gallery:pv")?.get("600")).toBe(1);
   });
 
   it("getPopularBoardWithScores parses flat alternating zrange scores and merges gallery:info, user_likes, and DB metadata", async () => {
@@ -1285,5 +1359,47 @@ describe("admin popular board controls", () => {
         },
       ],
     });
+  });
+
+  it("rolls back all-time popular score even after the 366-day receipt expires, without subtracting unscored likes or cleared boards", async () => {
+    const redis = statefulRedis();
+    mocks.getRedis.mockReturnValue(redis);
+    const {
+      applyGalleryLikeScore,
+      removeGalleryFromPopular,
+      rollbackGalleryLikeScores,
+    } = await import("@/lib/gallery-views");
+
+    const likedAt = new Date("2025-01-01T00:00:00.000Z");
+    await applyGalleryLikeScore(7, 447, undefined, { createdAt: likedAt });
+    expect(redis.zsets.get("gallery:pv")?.get("447")).toBe(5);
+    expect(redis.hashes.get("gallery:like:all:447")?.get("7")).toBe(
+      String(likedAt.getTime())
+    );
+
+    // Simulate >366 days passing: timed receipt expired while gallery:pv and all-time hash persist.
+    redis.kv.delete("gallery:like:applied:7:447");
+    await rollbackGalleryLikeScores([{ userId: 7, galleryId: 447, createdAt: likedAt }]);
+    expect(redis.zsets.get("gallery:pv")?.get("447")).toBeUndefined();
+    expect(redis.hashes.get("gallery:like:all:447")?.get("7")).toBeUndefined();
+
+    // Unscored / already-rolled-back like must not erode existing PV score.
+    redis.zsets.get("gallery:pv")?.set("447", 10);
+    await rollbackGalleryLikeScores([{ userId: 7, galleryId: 447, createdAt: likedAt }]);
+    expect(redis.zsets.get("gallery:pv")?.get("447")).toBe(10);
+
+    // Re-liking after >366d unlike scores cleanly without drift.
+    const reLikedAt = new Date("2026-06-01T00:00:00.000Z");
+    await applyGalleryLikeScore(7, 447, undefined, { createdAt: reLikedAt });
+    expect(redis.zsets.get("gallery:pv")?.get("447")).toBe(15);
+
+    // Clearing the all-time board purges persistent all-time markers so old likes cannot subtract new scores later.
+    await removeGalleryFromPopular(447, "all");
+    expect(redis.hashes.has("gallery:like:all:447")).toBe(false);
+    redis.kv.delete("gallery:like:applied:7:447");
+    redis.kv.delete("gallery:popular:cleared:all:447");
+    redis.zsets.get("gallery:pv")?.set("447", 20);
+    await rollbackGalleryLikeScores([{ userId: 7, galleryId: 447, createdAt: reLikedAt }]);
+    expect(redis.zsets.get("gallery:pv")?.get("447")).toBe(20);
   });
 });

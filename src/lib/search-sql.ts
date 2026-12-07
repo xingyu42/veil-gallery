@@ -64,7 +64,7 @@ export function validatePagingParams(
   searchParams: URLSearchParams,
   defaultLimit: number,
   maxLimit: number,
-  maxOffset = MAX_SEARCH_OFFSET
+  maxOffset?: number
 ): PagingValidationResult {
   const parsedLimit = parseStrictPositiveInt(searchParams.get("limit"));
   let limit = defaultLimit;
@@ -81,7 +81,7 @@ export function validatePagingParams(
     if (!Number.isInteger(parsedOffset) || parsedOffset < 0) {
       return { ok: false, message: "Invalid offset parameter" };
     }
-    if (parsedOffset > maxOffset) {
+    if (maxOffset !== undefined && parsedOffset > maxOffset) {
       return { ok: false, message: "Offset exceeds maximum allowed depth" };
     }
     offset = parsedOffset;

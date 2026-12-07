@@ -12,7 +12,7 @@ import {
 } from "@/lib/search-categories";
 import {
   isGalleryIndexReady,
-  loadCachedGallerySearchMeta,
+  loadCachedGallerySearch,
 } from "@/lib/search-galleries";
 import { firstQueryParam } from "@/lib/search-sql";
 import { resolveGalleryBoundaryOffset } from "@/lib/start-offset";
@@ -67,8 +67,8 @@ export default async function HomePage({ searchParams }: Props) {
 
   if (db) {
     try {
-      const [indexSearch, indexCategories, baselineReady] = await Promise.all([
-        loadCachedGallerySearchMeta(db, "home-ssr", {
+      const [indexPage, indexCategories, baselineReady] = await Promise.all([
+        loadCachedGallerySearch(db, "home-ssr", {
           category: category || undefined,
           sort: "latest",
           limit: 24,
@@ -81,27 +81,16 @@ export default async function HomePage({ searchParams }: Props) {
           isGalleryIndexReady(db)
         ),
       ]);
-      const indexPage = indexSearch.data;
       const ready =
         baselineReady ||
         (Boolean(category) && indexPage.total > 0) ||
         indexPage.items.length > 0;
       if (ready) {
-        let verifiedItems = indexPage.items;
-        let verifiedOk = true;
-        if (indexSearch.fromCache && verifiedItems.length > 0) {
-          const cacheFiltered = await filterHiddenGalleryItems(verifiedItems, {
-            db,
-            preferRedisCache: true,
-            strict: true,
-          });
-          verifiedOk = cacheFiltered.ok;
-          verifiedItems = cacheFiltered.items;
-        }
-        if (verifiedOk) {
+        const verified = await filterHiddenGalleryItems(indexPage.items, { db });
+        if (verified.ok) {
           initialPage = {
             ...indexPage,
-            items: verifiedItems,
+            items: verified.items,
             source: "index",
           };
           categories = indexCategories;

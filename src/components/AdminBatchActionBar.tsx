@@ -72,6 +72,7 @@ export function useAdminBatchRunner(options?: {
       items: readonly TItem[];
       actionLabel: string;
       skippedBeforeRun?: number;
+      suppressToastOnFailure?: boolean;
       worker: (item: TItem) => Promise<AdminBatchItemOutcome>;
       onComplete?: (result: AdminBatchResult<TItem>) => void | Promise<void>;
     }): Promise<AdminBatchResult<TItem> | null> => {
@@ -93,11 +94,13 @@ export function useAdminBatchRunner(options?: {
           },
         });
         if (!controller.signal.aborted && mountedRef.current) {
-          emitAdminBatchToast(params.actionLabel, {
-            succeeded: result.succeeded,
-            failed: result.failed,
-            skipped: result.skipped + (params.skippedBeforeRun ?? 0),
-          });
+          if (!(params.suppressToastOnFailure && result.failed > 0)) {
+            emitAdminBatchToast(params.actionLabel, {
+              succeeded: result.succeeded,
+              failed: result.failed,
+              skipped: result.skipped + (params.skippedBeforeRun ?? 0),
+            });
+          }
           await params.onComplete?.(result);
         }
         return result;
@@ -106,8 +109,8 @@ export function useAdminBatchRunner(options?: {
           abortRef.current = null;
         }
         busyRef.current = false;
-        onBusyChangeRef.current?.(false);
         if (mountedRef.current) {
+          onBusyChangeRef.current?.(false);
           setBatchBusy(false);
           setBatchProgressText(null);
         }

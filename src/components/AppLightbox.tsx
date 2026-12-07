@@ -1780,7 +1780,7 @@ export default function AppLightbox({
                 onClick={(e) => {
                   e.stopPropagation();
                   setChromeVisible(true);
-                  if (e.detail > 0) controllerRef.current?.focus();
+                  controllerRef.current?.focus();
                 }}
                 onPointerDown={(e) => e.stopPropagation()}
                 aria-label="恢复界面"
@@ -1817,8 +1817,10 @@ export default function AppLightbox({
                       }
                     : undefined
                 }
-                className={`pointer-events-auto absolute left-1/2 z-[10002] flex max-w-[calc(100vw-24px)] -translate-x-1/2 items-center gap-2.5 rounded-full border border-border bg-surface/90 px-3.5 py-1.5 text-xs backdrop-blur-md transition-[left,max-width,opacity] duration-200 ease-[var(--ease-out)] motion-reduce:transition-opacity ${
-                  stripOpen ? "bottom-[88px] md:bottom-24" : "bottom-4 md:bottom-5"
+                className={`pointer-events-auto absolute left-1/2 z-[10002] flex max-w-[calc(100vw-24px-env(safe-area-inset-left)-env(safe-area-inset-right))] -translate-x-1/2 items-center gap-2.5 rounded-full border border-border bg-surface/90 px-3.5 py-1.5 text-xs backdrop-blur-md transition-[left,max-width,opacity] duration-200 ease-[var(--ease-out)] motion-reduce:transition-opacity ${
+                  stripOpen
+                    ? "bottom-[calc(88px+env(safe-area-inset-bottom))] md:bottom-24"
+                    : "bottom-[calc(1rem+env(safe-area-inset-bottom))] md:bottom-5"
                 }`}
                 onClick={(e) => e.stopPropagation()}
                 onPointerDown={(e) => e.stopPropagation()}
@@ -1896,7 +1898,7 @@ export default function AppLightbox({
                       }
                     : undefined
                 }
-                className={`absolute bottom-3 left-1/2 z-[10002] w-fit max-w-[calc(100vw-24px)] -translate-x-1/2 rounded-2xl border border-border bg-surface/85 px-1.5 py-1.5 backdrop-blur-md transition-[opacity,transform,left,max-width] duration-200 ease-[var(--ease-out)] motion-reduce:transition-opacity md:bottom-4 ${
+                className={`absolute bottom-[calc(0.75rem+env(safe-area-inset-bottom))] left-1/2 z-[10002] w-fit max-w-[calc(100vw-24px-env(safe-area-inset-left)-env(safe-area-inset-right))] -translate-x-1/2 rounded-2xl border border-border bg-surface/85 px-1.5 py-1.5 backdrop-blur-md transition-[opacity,transform,left,max-width] duration-200 ease-[var(--ease-out)] motion-reduce:transition-opacity md:bottom-4 ${
                   isZoomed || chromeHidden
                     ? "pointer-events-none translate-y-2 opacity-0 motion-reduce:translate-y-0"
                     : sheetOccludesStrip
@@ -2034,7 +2036,7 @@ export default function AppLightbox({
                         ? "translate-x-0 opacity-100"
                         : "pointer-events-none translate-x-full opacity-0 motion-reduce:translate-x-0"
                     }`
-                  : `absolute inset-x-3 bottom-3 z-[10003] flex max-h-[54vh] flex-col overflow-hidden rounded-2xl border border-border bg-surface transition-[opacity,transform] duration-200 ease-[var(--ease-out)] motion-reduce:transition-opacity ${
+                  : `absolute bottom-[calc(0.75rem+env(safe-area-inset-bottom))] left-[calc(0.75rem+env(safe-area-inset-left))] right-[calc(0.75rem+env(safe-area-inset-right))] z-[10003] flex max-h-[54vh] flex-col overflow-hidden rounded-2xl border border-border bg-surface transition-[opacity,transform] duration-200 ease-[var(--ease-out)] motion-reduce:transition-opacity ${
                       metaOpen && !chromeHidden
                         ? "translate-y-0 opacity-100"
                         : "pointer-events-none translate-y-4 opacity-0 motion-reduce:translate-y-0"

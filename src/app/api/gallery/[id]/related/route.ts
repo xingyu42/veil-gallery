@@ -11,7 +11,7 @@ import {
   findRelatedGalleries,
   MAX_RELATED_LIMIT,
 } from "@/lib/related-galleries";
-import { withSearchCacheMeta } from "@/lib/search-cache";
+import { withSearchCache } from "@/lib/search-cache";
 import { parseStrictPositiveInt } from "@/lib/search-sql";
 
 export const runtime = "nodejs";
@@ -75,8 +75,8 @@ export async function GET(
       return degradedResponse();
     }
 
-    const { data: result, fromCache } = await withSearchCacheMeta(
-      ["gallery-related", String(galleryId), String(limit)],
+    const result = await withSearchCache(
+      ["gallery-related-v2", String(galleryId), String(limit)],
       300,
       () => findRelatedGalleries(db, galleryId, limit)
     );
@@ -88,19 +88,9 @@ export async function GET(
       );
     }
 
-    let visibleCandidates = result.items;
-    if (visibleCandidates.length > 0) {
-      const filtered = await filterHiddenGalleryItems(visibleCandidates, {
-        db: fromCache ? db : null,
-        preferRedisCache: true,
-        strict: fromCache,
-      });
-      if (fromCache && !filtered.ok) {
-        return degradedResponse();
-      }
-      visibleCandidates = filtered.items;
-    }
-    const visibleItems = visibleCandidates
+    const filtered = await filterHiddenGalleryItems(result.items, { db });
+    if (!filtered.ok) return degradedResponse();
+    const visibleItems = filtered.items
       .filter((item) => item.id !== galleryId)
       .slice(0, limit);
     const sameModelSet = new Set(result.sameModelIds);

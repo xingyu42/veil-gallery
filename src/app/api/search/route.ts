@@ -4,20 +4,16 @@ import { sanitizeDbErrorMessage } from "@/lib/db-error";
 import { withSearchCache } from "@/lib/search-cache";
 import { getSearchCategories } from "@/lib/search-categories";
 import {
-  loadCachedExactGalleryByQueryMeta,
-  loadCachedGallerySearchMeta,
+  loadCachedExactGalleryByQuery,
+  loadCachedGallerySearch,
+  loadCachedMatchedTags,
+  normalizeSearchInput,
   resolveExactGalleryWithVisibility,
   SEARCH_UNAVAILABLE,
   SEARCH_UNAVAILABLE_MESSAGE,
   type SearchSort,
 } from "@/lib/search-galleries";
-import { dedupeTags } from "@/lib/search-normalize";
-import {
-  MAX_SEARCH_QUERY_LENGTH,
-  MAX_SEARCH_TAGS,
-  validatePagingParams,
-} from "@/lib/search-sql";
-import { searchMatchedTags } from "@/lib/search-tags";
+import { MAX_SEARCH_OFFSET, validatePagingParams } from "@/lib/search-sql";
 
 export const dynamic = "force-dynamic";
 
@@ -34,15 +30,17 @@ function badRequest(message: string) {
 
 export async function GET(req: NextRequest) {
   const { searchParams } = req.nextUrl;
-  const q = searchParams.get("q") ?? "";
+  const { q, tags, queryTooLong, tooManyTags } = normalizeSearchInput(
+    searchParams.get("q") ?? "",
+    searchParams.getAll("tag")
+  );
   const category = searchParams.get("category")?.trim() || undefined;
-  const tags = dedupeTags(searchParams.getAll("tag"));
   const includeCategories = searchParams.get("include_categories") === "1";
 
-  if (q.trim().length > MAX_SEARCH_QUERY_LENGTH) {
+  if (queryTooLong) {
     return badRequest("Query exceeds maximum allowed length");
   }
-  if (tags.length > MAX_SEARCH_TAGS) {
+  if (tooManyTags) {
     return badRequest("Too many tag filters");
   }
 
@@ -55,7 +53,7 @@ export async function GET(req: NextRequest) {
     sort = rawSort as SearchSort;
   }
 
-  const paging = validatePagingParams(searchParams, DEFAULT_LIMIT, MAX_LIMIT);
+  const paging = validatePagingParams(searchParams, DEFAULT_LIMIT, MAX_LIMIT, MAX_SEARCH_OFFSET);
   if (!paging.ok) {
     return badRequest(paging.message);
   }
@@ -69,7 +67,6 @@ export async function GET(req: NextRequest) {
         { status: 503, headers: { "Cache-Control": "no-store" } }
       );
     }
-    const trimmedQ = q.trim();
     const includeMetaParam = searchParams.get("include_meta");
     const includeMeta =
       includeMetaParam === "0"
@@ -77,22 +74,21 @@ export async function GET(req: NextRequest) {
         : includeMetaParam === "1"
           ? true
           : offset === 0;
-    const [searchResult, matchedTags, categories, exactGalleryResult] =
+    const [data, matchedTags, categories, exactGallery] =
       await Promise.all([
-        loadCachedGallerySearchMeta(db, "search-api", {
+        loadCachedGallerySearch(db, "search-api", {
           q,
           category,
           tags,
           sort,
           limit,
           offset,
+          maxOffset: MAX_SEARCH_OFFSET,
           includeMatchedCategories: includeMeta,
           cacheExtra: [includeMeta ? "1" : "0"],
         }),
-        includeMeta && trimmedQ
-          ? withSearchCache(["matched-tags", trimmedQ], 300, () =>
-              searchMatchedTags(db, trimmedQ, 12)
-            )
+        includeMeta && q
+          ? loadCachedMatchedTags(db, q)
           : Promise.resolve([]),
         includeCategories
           ? withSearchCache(["search-categories"], 300, () =>
@@ -100,19 +96,10 @@ export async function GET(req: NextRequest) {
             )
           : Promise.resolve(null),
         offset === 0 && includeMeta
-          ? loadCachedExactGalleryByQueryMeta(db, trimmedQ)
-          : Promise.resolve({ data: null, fromCache: false }),
+          ? loadCachedExactGalleryByQuery(db, q)
+          : Promise.resolve(null),
       ]);
-    const data = searchResult.data;
-    const visible = await resolveExactGalleryWithVisibility(
-      data.items,
-      exactGalleryResult.data,
-      {
-        db,
-        verifyItems: searchResult.fromCache,
-        verifyExactGallery: exactGalleryResult.fromCache,
-      }
-    );
+    const visible = await resolveExactGalleryWithVisibility(data.items, exactGallery, db);
     if (!visible.ok) {
       return NextResponse.json(
         { error: SEARCH_UNAVAILABLE, message: SEARCH_UNAVAILABLE_MESSAGE },

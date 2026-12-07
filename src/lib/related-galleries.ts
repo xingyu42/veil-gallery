@@ -3,11 +3,12 @@ import { extractTitleModelCandidate } from "./gallery-title";
 import { cleanGalleryTags } from "./search-enrichment";
 import {
   mapRowToGalleryListItem,
+  NORMALIZED_MODEL_NAME_CN_SQL,
   NORMALIZED_MODEL_NAME_SQL,
   resolveModelAliases,
   SELECT_GALLERY_COLUMNS,
 } from "./search-galleries";
-import { normalizeSearchText } from "./search-normalize";
+import { normalizeSearchText, normalizeSqlIdentityText } from "./search-normalize";
 import { DISPLAYABLE_GALLERY_SQL, escapeLikePattern } from "./search-sql";
 import type { GalleryListItem } from "./types";
 
@@ -112,6 +113,7 @@ async function resolveExpandedModelTerms(
   target: TargetGalleryRow
 ): Promise<{
   matchedModel: string | null;
+  exactTerms: string[];
   cjkTerms: string[];
   latinTerms: string[];
 }> {
@@ -127,9 +129,11 @@ async function resolveExpandedModelTerms(
     (v): v is string => Boolean(v)
   );
   if (seedRaw.length === 0) {
-    return { matchedModel: null, cjkTerms: [], latinTerms: [] };
+    return { matchedModel: null, exactTerms: [], cjkTerms: [], latinTerms: [] };
   }
 
+  const exactTerms: string[] = [];
+  const exactSeen = new Set<string>();
   const cjkTerms: string[] = [];
   const cjkSeen = new Set<string>();
   const latinTerms: string[] = [];
@@ -137,7 +141,16 @@ async function resolveExpandedModelTerms(
   const rawCjkForAliasLookup: string[] = [];
   const rawLatinForReverseLookup: string[] = [];
 
+  const pushExactVariants = (raw: string) => {
+    for (const variant of [normalizeSearchText(raw), normalizeSqlIdentityText(raw)]) {
+      if (variant && variant.length >= 2) {
+        pushUnique(exactTerms, exactSeen, variant, MAX_MODEL_TERMS_PER_SCRIPT * 2);
+      }
+    }
+  };
+
   for (const raw of seedRaw) {
+    pushExactVariants(raw);
     const hasCjk = NON_LATIN_CHAR_RE.test(raw);
     const hasLatin = LATIN_LETTER_RE.test(raw);
 
@@ -174,14 +187,12 @@ async function resolveExpandedModelTerms(
     }
   }
 
-  // Forward Model Alias Expansion: CJK -> Latin/pinyin via shared resolver.
-  // Ignore partial matches that leave unmatched tokens so unrelated aliases are never pulled in.
+  // Related results need a verified exact alias, not search's broader recall.
   for (const rawCjk of rawCjkForAliasLookup) {
     const normCjk = normalizeSearchText(rawCjk);
     if (!normCjk || normCjk.length < 2) continue;
-    const aliases = await resolveModelAliases(db, rawCjk, normCjk);
-    for (const { alias, remainingTokens } of aliases) {
-      if (remainingTokens.length > 0) continue;
+    const aliases = await resolveModelAliases(db, rawCjk, { exactOnly: true });
+    for (const { alias } of aliases) {
       if (LATIN_LETTER_RE.test(alias)) {
         pushUnique(latinTerms, latinSeen, alias, MAX_MODEL_TERMS_PER_SCRIPT);
       }
@@ -196,6 +207,7 @@ async function resolveExpandedModelTerms(
       latinTerms
     );
     for (const cn of reverseCn) {
+      pushExactVariants(cn);
       const norm = normalizeSearchText(cn);
       if (norm && norm.length >= 2) {
         pushUnique(cjkTerms, cjkSeen, norm, MAX_MODEL_TERMS_PER_SCRIPT);
@@ -203,70 +215,77 @@ async function resolveExpandedModelTerms(
     }
   }
 
-  return { matchedModel, cjkTerms, latinTerms };
+  return { matchedModel, exactTerms, cjkTerms, latinTerms };
 }
 
 async function querySameModelGalleries(
   db: DbClient,
   galleryId: number,
+  exactTerms: readonly string[],
   cjkTerms: readonly string[],
   latinTerms: readonly string[],
   limit: number
-): Promise<GalleryListItem[]> {
-  if (cjkTerms.length === 0 && latinTerms.length === 0) {
+): Promise<{ item: GalleryListItem; sameModel: boolean }[]> {
+  if (exactTerms.length === 0 && cjkTerms.length === 0 && latinTerms.length === 0) {
     return [];
   }
 
-  const params: unknown[] = [galleryId];
-  const explicitModelClauses: string[] = [];
+  const identityTerms = new Set([...exactTerms, ...cjkTerms, ...latinTerms]);
+  const params: unknown[] = [galleryId, [...identityTerms]];
   const titleClauses: string[] = [];
 
   for (const term of cjkTerms) {
-    params.push(term);
-    const exactRef = `$${params.length}`;
     params.push(`%${escapeLikePattern(term)}%`);
-    const likeRef = `$${params.length}`;
-    explicitModelClauses.push(
-      `(model_name_cn IS NOT NULL AND (LOWER(BTRIM(model_name_cn)) = ${exactRef} OR model_name_cn ILIKE ${likeRef} ESCAPE '\\'))`
-    );
-    titleClauses.push(`search_title ILIKE ${likeRef} ESCAPE '\\'`);
+    titleClauses.push(`search_title ILIKE $${params.length} ESCAPE '\\'`);
   }
 
   for (const term of latinTerms) {
-    params.push(`%${escapeLikePattern(term)}%`);
-    const indexLikeRef = `$${params.length}`;
     params.push(`% ${escapeLikePattern(term)} %`);
-    const boundedRef = `$${params.length}`;
-    explicitModelClauses.push(
-      `(model_name IS NOT NULL AND model_name ILIKE ${indexLikeRef} ESCAPE '\\' AND (' ' || ${NORMALIZED_MODEL_NAME_SQL} || ' ') ILIKE ${boundedRef} ESCAPE '\\')`
-    );
     titleClauses.push(
-      `(search_title ILIKE ${indexLikeRef} ESCAPE '\\' AND (' ' || search_title || ' ') ILIKE ${boundedRef} ESCAPE '\\')`
+      `(' ' || search_title || ' ') ILIKE $${params.length} ESCAPE '\\'`
     );
   }
 
-  const explicitExpr = explicitModelClauses.join(" OR ");
-  // Only fall back to title matching on un-enriched galleries that lack explicit model metadata,
-  // preventing a different explicit model from being counted in same_model_count via weak title hits.
-  const unenrichedTitleExpr = `(model_name IS NULL AND model_name_cn IS NULL AND (${titleClauses.join(" OR ")}))`;
-  const allMatchExpr = `(${explicitExpr}) OR ${unenrichedTitleExpr}`;
+  const explicitExpr = `(${NORMALIZED_MODEL_NAME_SQL} = ANY($2::text[]) OR ${NORMALIZED_MODEL_NAME_CN_SQL} = ANY($2::text[]))`;
+  const unenrichedTitleExpr =
+    titleClauses.length > 0
+      ? `(model_name IS NULL AND model_name_cn IS NULL AND (${titleClauses.join(" OR ")}))`
+      : null;
+  const allMatchExpr = unenrichedTitleExpr
+    ? `(${explicitExpr}) OR ${unenrichedTitleExpr}`
+    : explicitExpr;
   params.push(limit);
   const limitRef = `$${params.length}`;
 
   const rows = await db.query(
-    `SELECT ${SELECT_GALLERY_COLUMNS}
+    `SELECT ${SELECT_GALLERY_COLUMNS}, ${explicitExpr} AS same_model_match
      FROM galleries
      WHERE ${DISPLAYABLE_GALLERY_SQL}
        AND id <> $1
        AND (${allMatchExpr})
-     ORDER BY CASE WHEN (${explicitExpr}) THEN 2 ELSE 1 END DESC,
+     ORDER BY same_model_match DESC,
               updated_at DESC,
               id DESC
      LIMIT ${limitRef}`,
     params
   );
 
-  return rows.map(mapRowToGalleryListItem);
+  return rows.map((row) => {
+    const item = mapRowToGalleryListItem(row);
+    // Rows with `same_model_match !== true` are guaranteed un-enriched by `unenrichedTitleExpr`;
+    // count them as same-model only when their parsed title model matches a full identity term.
+    const titleModel = !row.same_model_match
+      ? extractTitleModelCandidate(item.title, item.series_number)
+      : null;
+    return {
+      item,
+      sameModel:
+        row.same_model_match === true ||
+        (titleModel !== null &&
+          (identityTerms.has(normalizeSearchText(titleModel)) ||
+            identityTerms.has(normalizeSqlIdentityText(titleModel)))),
+    };
+  });
 }
 
 async function queryTagOrCategoryBackfill(
@@ -384,7 +403,7 @@ export async function findRelatedGalleries(
     };
   }
 
-  const { matchedModel, cjkTerms, latinTerms } =
+  const { matchedModel, exactTerms, cjkTerms, latinTerms } =
     await resolveExpandedModelTerms(db, target);
 
   const seenIds = new Set<number>([galleryId]);
@@ -394,15 +413,16 @@ export async function findRelatedGalleries(
   const sameModelRows = await querySameModelGalleries(
     db,
     galleryId,
+    exactTerms,
     cjkTerms,
     latinTerms,
     fetchTarget
   );
-  for (const item of sameModelRows) {
+  for (const { item, sameModel } of sameModelRows) {
     if (seenIds.has(item.id)) continue;
     seenIds.add(item.id);
     items.push(item);
-    sameModelIds.push(item.id);
+    if (sameModel) sameModelIds.push(item.id);
   }
 
   if (items.length < fetchTarget) {

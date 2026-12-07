@@ -9,16 +9,17 @@ import {
   MAX_MATCHED_CATEGORIES,
 } from "@/lib/search-categories";
 import {
-  loadCachedExactGalleryByQueryMeta,
-  loadCachedGallerySearchMeta,
+  loadCachedExactGalleryByQuery,
+  loadCachedGallerySearch,
+  loadCachedMatchedTags,
+  normalizeSearchInput,
   resolveExactGalleryWithVisibility,
   SEARCH_UNAVAILABLE_MESSAGE,
   type SearchGalleriesResult,
   type SearchSort,
 } from "@/lib/search-galleries";
-import { dedupeTags } from "@/lib/search-normalize";
-import { firstQueryParam } from "@/lib/search-sql";
-import { searchMatchedTags, searchTags } from "@/lib/search-tags";
+import { firstQueryParam, MAX_SEARCH_OFFSET } from "@/lib/search-sql";
+import { searchTags } from "@/lib/search-tags";
 import type { CategoryItem, TagItem } from "@/lib/types";
 
 export const dynamic = "force-dynamic";
@@ -42,14 +43,13 @@ interface Props {
 
 export default async function SearchPage({ searchParams }: Props) {
   const params = await searchParams;
-  const q = firstQueryParam(params.q);
   const category = firstQueryParam(params.category);
   const rawTags = Array.isArray(params.tag)
     ? params.tag
     : params.tag
       ? [params.tag]
       : [];
-  const tags = dedupeTags(rawTags);
+  const { q, tags } = normalizeSearchInput(firstQueryParam(params.q), rawTags);
   const rawSort = firstQueryParam(params.sort);
   const sort: SearchSort =
     rawSort && VALID_SORTS.has(rawSort as SearchSort)
@@ -67,28 +67,24 @@ export default async function SearchPage({ searchParams }: Props) {
     if (!db) {
       initialError = SEARCH_UNAVAILABLE_MESSAGE;
     } else {
-      const trimmedQ = q.trim();
       const [
-        galleriesSearch,
+        galleriesResult,
         matchedTags,
         categoryItems,
         popularTagItems,
-        exactGalleryResult,
+        exactGallery,
       ] = await Promise.all([
-        loadCachedGallerySearchMeta(db, "search-ssr", {
+        loadCachedGallerySearch(db, "search-ssr", {
           q,
           category: category || undefined,
           tags,
           sort,
           limit: 24,
           offset: 0,
+          maxOffset: MAX_SEARCH_OFFSET,
           includeMatchedCategories: false,
         }),
-        trimmedQ
-          ? withSearchCache(["matched-tags", trimmedQ], 300, () =>
-              searchMatchedTags(db, trimmedQ, 12)
-            )
-          : Promise.resolve([]),
+        loadCachedMatchedTags(db, q),
         withSearchCache(["search-categories"], 300, () =>
           getSearchCategories(db)
         ),
@@ -106,23 +102,18 @@ export default async function SearchPage({ searchParams }: Props) {
             return [];
           }
         }),
-        loadCachedExactGalleryByQueryMeta(db, trimmedQ),
+        loadCachedExactGalleryByQuery(db, q),
       ]);
-      const galleriesResult = galleriesSearch.data;
       const visible = await resolveExactGalleryWithVisibility(
         galleriesResult.items,
-        exactGalleryResult.data,
-        {
-          db,
-          verifyItems: galleriesSearch.fromCache,
-          verifyExactGallery: exactGalleryResult.fromCache,
-        }
+        exactGallery,
+        db
       );
       if (!visible.ok) {
         initialError = SEARCH_UNAVAILABLE_MESSAGE;
       } else {
-        const matchedCategories = trimmedQ
-          ? filterMatchedCategories(categoryItems, trimmedQ, MAX_MATCHED_CATEGORIES)
+        const matchedCategories = q
+          ? filterMatchedCategories(categoryItems, q, MAX_MATCHED_CATEGORIES)
           : [];
         initialData = {
           ...galleriesResult,

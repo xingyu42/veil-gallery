@@ -24,21 +24,17 @@ export async function GET(
   try {
     const meta = await getImageMeta(id);
     const galleryId = parsePositiveIntId(meta.gallery?.id);
-    if (galleryId !== null) {
-      const visibility = await checkGalleryVisibility(galleryId);
-      if (visibility !== "visible") {
-        return NextResponse.json(
-          { error: "Not Found" },
-          { status: 404, headers: { "Cache-Control": "private, no-store" } }
-        );
-      }
+    const headers = { "Cache-Control": "private, no-store" };
+    if (galleryId === null) {
+      const { id, width, height, orientation, sort_order } = meta;
+      return NextResponse.json({ id, width, height, orientation, sort_order }, { headers });
     }
+    if (await checkGalleryVisibility(galleryId) !== "visible") {
+      return NextResponse.json({ error: "Not Found" }, { status: 404, headers });
+    }
+
     scheduleGalleryEnrichment(() => upsertGalleryEnrichmentFromImageMeta(meta));
-    return NextResponse.json(meta, {
-      headers: {
-        "Cache-Control": "private, no-store",
-      },
-    });
+    return NextResponse.json(meta, { headers });
   } catch (e) {
     return upstreamJsonError(e, 500);
   }

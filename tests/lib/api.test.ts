@@ -2,13 +2,17 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
   consumeUpstreamRateLimit: vi.fn(),
+  unstableCache: vi.fn(),
 }));
 
 vi.mock("@/lib/rate-limit", () => ({
   consumeUpstreamRateLimit: mocks.consumeUpstreamRateLimit,
 }));
 
-import { getGallery } from "@/lib/api";
+vi.mock("next/cache", () => ({ unstable_cache: mocks.unstableCache }));
+
+import { getGallery, getGalleryImages, getImageMeta } from "@/lib/api";
+import { PUBLIC_CATALOG_CACHE_TAG, UPSTREAM_JSON_CACHE_TAG } from "@/lib/search-cache";
 
 const originalFetch = global.fetch;
 
@@ -20,10 +24,11 @@ beforeEach(() => {
 afterEach(() => {
   global.fetch = originalFetch;
   vi.useRealTimers();
+  vi.unstubAllEnvs();
 });
 
 describe("getGallery cache bypass and timeout", () => {
-  it("uses next.revalidate=3600 by default and switches to cache: no-store + AbortController timeout when bypassCache is true", async () => {
+  it("uses uncached transport in Vitest and applies an AbortController timeout on bypass", async () => {
     const fetchMock = vi.fn().mockResolvedValue(
       new Response(
         JSON.stringify({
@@ -38,8 +43,9 @@ describe("getGallery cache bypass and timeout", () => {
 
     await getGallery(447);
     const defaultInit = fetchMock.mock.calls[0]?.[1] as Record<string, unknown>;
-    expect(defaultInit.next).toEqual({ revalidate: 3600 });
-    expect(defaultInit.cache).toBeUndefined();
+    expect(defaultInit.next).toBeUndefined();
+    expect(defaultInit.cache).toBe("no-store");
+    expect(mocks.unstableCache).not.toHaveBeenCalled();
 
     fetchMock.mockResolvedValueOnce(
       new Response(
@@ -77,4 +83,50 @@ describe("getGallery cache bypass and timeout", () => {
     await vi.advanceTimersByTimeAsync(1_500);
     await assertion;
   });
+});
+
+it("charges image metadata and gallery image pages only on Data Cache misses", async () => {
+  vi.stubEnv("VITEST", "");
+  vi.stubEnv("NODE_ENV", "development");
+  const cache = new Map<string, unknown>();
+  mocks.unstableCache.mockImplementation((loader, keys: string[]) => async () => {
+    const key = JSON.stringify(keys);
+    if (!cache.has(key)) cache.set(key, await loader());
+    return cache.get(key);
+  });
+  const fetchMock = vi.fn<typeof fetch>(async (url) => {
+    const data = String(url).endsWith("/meta")
+      ? { id: 13, gallery: { id: 447 } }
+      : { items: [{ id: 13, sort_order: 1 }], total: 1 };
+    return Response.json(data);
+  });
+  global.fetch = fetchMock;
+
+  await expect(getImageMeta(13)).resolves.toMatchObject({ id: 13 });
+  await expect(getImageMeta(13)).resolves.toMatchObject({ id: 13 });
+  await expect(getGalleryImages(447)).resolves.toMatchObject({ items: [{ id: 13 }] });
+  await expect(getGalleryImages(447)).resolves.toMatchObject({ items: [{ id: 13 }] });
+
+  expect(fetchMock).toHaveBeenCalledTimes(2);
+  expect(mocks.consumeUpstreamRateLimit).toHaveBeenCalledTimes(2);
+  expect(mocks.unstableCache).toHaveBeenCalledWith(
+    expect.any(Function),
+    expect.any(Array),
+    expect.objectContaining({
+      revalidate: 86400,
+      tags: [UPSTREAM_JSON_CACHE_TAG],
+    })
+  );
+  expect(mocks.unstableCache).toHaveBeenCalledWith(
+    expect.any(Function),
+    expect.any(Array),
+    expect.objectContaining({
+      revalidate: 300,
+      tags: [UPSTREAM_JSON_CACHE_TAG],
+    })
+  );
+  for (const call of mocks.unstableCache.mock.calls) {
+    const opts = call[2] as { tags?: string[] } | undefined;
+    expect(opts?.tags ?? []).not.toContain(PUBLIC_CATALOG_CACHE_TAG);
+  }
 });

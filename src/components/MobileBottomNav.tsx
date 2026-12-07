@@ -192,7 +192,7 @@ export default function MobileBottomNav() {
       data-hidden={visible ? "false" : "true"}
       aria-label="底部导航"
       aria-hidden={!visible || undefined}
-      className={`fixed inset-x-0 bottom-0 z-40 border-t border-border bg-header pb-[env(safe-area-inset-bottom)] backdrop-blur-xl transition-transform duration-200 ease-[var(--ease-out)] motion-reduce:transition-none md:hidden ${
+      className={`fixed inset-x-0 bottom-0 z-40 border-t border-border bg-header pb-[env(safe-area-inset-bottom)] pl-[env(safe-area-inset-left)] pr-[env(safe-area-inset-right)] backdrop-blur-xl transition-transform duration-200 ease-[var(--ease-out)] motion-reduce:transition-none md:hidden ${
         visible ? "translate-y-0" : "pointer-events-none translate-y-full"
       }`}
     >

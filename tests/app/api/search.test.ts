@@ -1,9 +1,11 @@
 import { NextRequest } from "next/server";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { DbClient } from "@/lib/db";
 
 const mocks = vi.hoisted(() => ({
   getDb: vi.fn(),
   getRedis: vi.fn(),
+  unstableCache: vi.fn(),
 }));
 
 vi.mock("@/lib/db", () => ({
@@ -14,7 +16,10 @@ vi.mock("@/lib/redis", () => ({
   getRedis: mocks.getRedis,
 }));
 
+vi.mock("next/cache", () => ({ unstable_cache: mocks.unstableCache }));
+
 import { GET } from "@/app/api/search/route";
+import { loadCachedExactGalleryByQuery } from "@/lib/search-galleries";
 
 function makeRequest(queryString = ""): NextRequest {
   const url = queryString
@@ -26,7 +31,23 @@ function makeRequest(queryString = ""): NextRequest {
 beforeEach(() => {
   vi.clearAllMocks();
   mocks.getRedis.mockReturnValue(null);
+  mocks.unstableCache.mockImplementation((loader) => loader);
 });
+
+afterEach(() => {
+  vi.unstubAllEnvs();
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+});
+
+function mockSearchDb(query: DbClient["query"], batchVisibility: DbClient["query"] = async () => []) {
+  mocks.getDb.mockReturnValue({
+    query: (sql: string, params?: unknown[]) =>
+      /^SELECT id FROM galleries WHERE id = ANY/i.test(sql)
+        ? batchVisibility(sql, params)
+        : query(sql, params),
+  });
+}
 
 function makeDbRow(id: number, overrides: Record<string, unknown> = {}) {
   return {
@@ -91,7 +112,7 @@ describe("GET /api/search", () => {
 
   it("validates sort, limit, and offset query parameters and returns 400 on invalid inputs", async () => {
     const query = vi.fn().mockResolvedValue([]);
-    mocks.getDb.mockReturnValue({ query });
+    mockSearchDb(query);
 
     const invalidSort = await GET(makeRequest("q=test&sort=random"));
     expect(invalidSort.status).toBe(400);
@@ -143,7 +164,7 @@ describe("GET /api/search", () => {
       }
       return [];
     });
-    mocks.getDb.mockReturnValue({ query });
+    mockSearchDb(query);
 
     const res = await GET(
       makeRequest(
@@ -221,7 +242,7 @@ describe("GET /api/search", () => {
       if (isCategoryAggSql(sql)) return [];
       return [makeDbRow(101, { total_count: 1 })];
     });
-    mocks.getDb.mockReturnValue({ query });
+    mockSearchDb(query);
 
     const latestRes = await GET(makeRequest("sort=latest&limit=12&offset=0"));
     expect(latestRes.status).toBe(200);
@@ -266,7 +287,7 @@ describe("GET /api/search", () => {
       }
       return [];
     });
-    mocks.getDb.mockReturnValue({ query });
+    mockSearchDb(query);
 
     const categoryOnlyRes = await GET(makeRequest("category=Cosplay&limit=12&offset=0"));
     expect(categoryOnlyRes.status).toBe(200);
@@ -327,7 +348,7 @@ describe("GET /api/search", () => {
       }
       return [];
     });
-    mocks.getDb.mockReturnValue({ query });
+    mockSearchDb(query);
 
     const res = await GET(makeRequest("q=xingy&limit=12&offset=0"));
     expect(res.status).toBe(200);
@@ -357,7 +378,7 @@ describe("GET /api/search", () => {
       }
       return [];
     });
-    mocks.getDb.mockReturnValue({ query });
+    mockSearchDb(query);
 
     const res = await GET(makeRequest("q=Fallback&limit=12&offset=0"));
     expect(res.status).toBe(200);
@@ -393,7 +414,7 @@ describe("GET /api/search", () => {
       }
       return [];
     });
-    mocks.getDb.mockReturnValue({ query });
+    mockSearchDb(query);
 
     const withQueryRes = await GET(
       makeRequest(`q=${encodeURIComponent("丝袜")}&limit=12&offset=0`)
@@ -433,7 +454,7 @@ describe("GET /api/search", () => {
       }
       return [];
     });
-    mocks.getDb.mockReturnValue({ query });
+    mockSearchDb(query);
 
     const singleTagRes = await GET(
       makeRequest(`tag=${encodeURIComponent("丝袜")}&limit=12&offset=0`)
@@ -496,7 +517,7 @@ describe("GET /api/search", () => {
       }
       return [];
     });
-    mocks.getDb.mockReturnValue({ query });
+    mockSearchDb(query);
 
     const res = await GET(makeRequest("q=hoshilily%20cosplay&limit=12&offset=0"));
     expect(res.status).toBe(200);
@@ -543,7 +564,7 @@ describe("GET /api/search", () => {
       }
       return [];
     });
-    mocks.getDb.mockReturnValue({ query });
+    mockSearchDb(query);
 
     const res = await GET(
       makeRequest(`q=${encodeURIComponent("李丽莎")}&limit=12&offset=0`)
@@ -572,7 +593,7 @@ describe("GET /api/search", () => {
       }
       return [];
     });
-    mocks.getDb.mockReturnValue({ query });
+    mockSearchDb(query);
 
     const page1Res = await GET(
       makeRequest(`q=${encodeURIComponent("丝袜")}&tag=${encodeURIComponent("ＣｏｓＰｌａｙ")}&limit=12&offset=0`)
@@ -631,7 +652,7 @@ describe("GET /api/search", () => {
       }
       return [];
     });
-    mocks.getDb.mockReturnValue({ query });
+    mockSearchDb(query);
 
     const galleryQueries = () =>
       executed.filter(
@@ -672,7 +693,7 @@ describe("GET /api/search", () => {
       }
       return [];
     });
-    mocks.getDb.mockReturnValue({ query });
+    mockSearchDb(query);
     mocks.getRedis.mockReturnValue({
       mget: vi.fn().mockResolvedValue(["visible", "hidden"]),
     });
@@ -713,7 +734,7 @@ describe("GET /api/search", () => {
       }
       return [];
     });
-    mocks.getDb.mockReturnValue({ query });
+    mockSearchDb(query);
 
     const res = await GET(makeRequest("q=447&sort=latest&limit=12&offset=0"));
     expect(res.status).toBe(200);
@@ -762,11 +783,12 @@ describe("GET /api/search", () => {
       }
       return [];
     });
-    mocks.getDb.mockReturnValue({ query });
+    mockSearchDb(query);
     mocks.getRedis.mockReturnValue({
       mget: vi.fn(async (...keys: string[]) =>
         keys.map((key) => (key.endsWith(":8888") ? "hidden" : "visible"))
       ),
+      get: vi.fn(async (key: string) => key === "gallery:vis:8888" ? "hidden" : null),
     });
 
     const hiddenRes = await GET(makeRequest("q=8888&limit=12&offset=0"));
@@ -814,7 +836,7 @@ describe("GET /api/search", () => {
       }
       return [];
     });
-    mocks.getDb.mockReturnValue({ query });
+    mockSearchDb(query);
 
     const res = await GET(makeRequest("q=447&sort=latest&limit=12&offset=0"));
     expect(res.status).toBe(200);
@@ -822,5 +844,101 @@ describe("GET /api/search", () => {
     expect(body.exact_gallery).toBeUndefined();
     expect(body.items.map((item: { id: number }) => item.id)).toEqual([1401]);
     warnSpy.mockRestore();
+  });
+
+  it("filters stale SWR results even when the refresh loader runs", async () => {
+    vi.stubEnv("VITEST", "");
+    vi.stubEnv("NODE_ENV", "development");
+    const visibility = vi.fn().mockResolvedValue([{ id: 301 }]);
+    const query = vi.fn(async (sql: string) => {
+      if (/LIMIT[\s\S]*OFFSET/.test(sql)) return [makeDbRow(302, { total_count: 6 })];
+      return [];
+    });
+    mockSearchDb(query, visibility);
+    mocks.getRedis.mockReturnValue({
+      mget: vi.fn().mockResolvedValue(["visible", "visible"]),
+      get: vi.fn().mockResolvedValue("1"),
+      ttl: vi.fn().mockResolvedValue(250),
+      smismember: vi.fn().mockResolvedValue([0, 0]),
+    });
+    let refresh: Promise<unknown> | undefined;
+    mocks.unstableCache.mockImplementation((loader, keys: string[]) => {
+      if (!keys[1]?.includes("search-api")) return loader;
+      return () => {
+        refresh = loader();
+        return Promise.resolve({ items: [{ id: 301 }, { id: 302 }] });
+      };
+    });
+
+    const res = await GET(makeRequest("q=cosplay&include_meta=0"));
+    expect(res.status).toBe(200);
+    expect((await res.json()).items.map(({ id }: { id: number }) => id)).toEqual([302]);
+    expect(visibility).toHaveBeenCalledWith(expect.any(String), [[301, 302]]);
+    expect(refresh).toBeDefined();
+    await refresh;
+  });
+
+  it("omits an exact hit whose visibility query fails without dropping safe search items", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const visibility = vi.fn().mockResolvedValue([]);
+    mockSearchDb(async (sql) => {
+      if (/^SELECT hidden_at/.test(sql)) throw new Error("exact visibility timeout");
+      if (isExactIdLookupSql(sql)) return [makeDbRow(447)];
+      if (/COUNT\(\*\) OVER/.test(sql)) return [makeDbRow(1401)];
+      return [];
+    }, visibility);
+
+    const res = await GET(makeRequest("q=447"));
+    expect(res.status).toBe(200);
+    const body = await res.json();
+    expect(body.exact_gallery).toBeUndefined();
+    expect(body.items.map(({ id }: { id: number }) => id)).toEqual([1401]);
+    expect(visibility).toHaveBeenCalledWith(expect.any(String), [[1401]]);
+  });
+
+  it("ignores a late lookup rejection after the exact-gallery timeout", async () => {
+    vi.useFakeTimers();
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    let rejectLookup!: (error: Error) => void;
+    const lookup = loadCachedExactGalleryByQuery({
+      query: () => new Promise((_, reject) => { rejectLookup = reject; }),
+    }, "447");
+    await vi.advanceTimersByTimeAsync(2500);
+    await expect(lookup).resolves.toBeNull();
+    rejectLookup(new Error("late DB timeout"));
+    await vi.advanceTimersByTimeAsync(0);
+  });
+
+  it("bounds alias and matched-tag inputs before cache key construction", async () => {
+    vi.stubEnv("VITEST", "");
+    vi.stubEnv("NODE_ENV", "development");
+    const query = vi.fn<(sql: string, params?: unknown[]) => Promise<Record<string, unknown>[]>>(
+      async () => []
+    );
+    mockSearchDb(query);
+    const q = "甲 乙 丙 丁 戊 己 庚 辛 越界词";
+    const bounded = "甲 乙 丙 丁 戊 己 庚 辛";
+    const res = await GET(makeRequest(new URLSearchParams({ q }).toString()));
+    expect(res.status).toBe(200);
+    expect((await res.json()).q).toBe(bounded);
+    const sql = query.mock.calls;
+    expect(sql.find(([statement]) => isAliasLookupSql(statement))?.[1])
+      .toContainEqual(bounded.split(" "));
+    expect(sql.some(([statement]) => /FROM\s+tags/i.test(statement))).toBe(true);
+    expect(JSON.stringify(sql)).not.toContain("越界词");
+    expect(JSON.stringify(mocks.unstableCache.mock.calls)).not.toContain("越界词");
+  });
+
+  it.each(["", "q=cosplay&"])("stops pagination at the search depth cap (%s)", async (prefix) => {
+    mockSearchDb(async (sql) => {
+      if (/COUNT\(\*\)::int AS total_count/.test(sql)) return [{ total_count: 7000 }];
+      if (/LIMIT[\s\S]*OFFSET/.test(sql)) {
+        return [makeDbRow(501, { total_count: 7000 }), makeDbRow(502, { total_count: 7000 })];
+      }
+      return [];
+    });
+    const res = await GET(makeRequest(`${prefix}offset=5000&limit=1`));
+    expect(res.status).toBe(200);
+    expect(await res.json()).toMatchObject({ offset: 5000, has_next: false });
   });
 });

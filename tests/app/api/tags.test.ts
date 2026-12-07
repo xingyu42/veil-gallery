@@ -71,6 +71,15 @@ describe("GET /api/tags", () => {
     expect(query).not.toHaveBeenCalled();
   });
 
+  it("allows directory offsets beyond the gallery search depth cap", async () => {
+    const query = vi.fn().mockResolvedValue([]);
+    mocks.getDb.mockReturnValue({ query });
+    const res = await GET(makeRequest("offset=8000"));
+    expect(res.status).toBe(200);
+    expect(await res.json()).toMatchObject({ offset: 8000 });
+    expect(query).toHaveBeenCalledWith(expect.stringMatching(/OFFSET/), expect.arrayContaining([8000]));
+  });
+
   it("returns paginated tags sorted by popular or name with CDN Cache-Control", async () => {
     const executed: Array<{ sql: string; params: unknown[] }> = [];
     const query = vi.fn(async (sql: string, params: unknown[] = []) => {
