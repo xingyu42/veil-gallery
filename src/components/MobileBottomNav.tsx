@@ -12,42 +12,111 @@ import { installFeedNavigationTracker } from "@/lib/feed-scroll-cache";
 import { markInAppNavigation } from "@/lib/in-app-navigation";
 
 const MOBILE_NAV_HIDE_THRESHOLD_PX = 160;
+const MOBILE_NAV_SHOW_THRESHOLD_PX = 120;
 const TOP_ALWAYS_VISIBLE_PX = 16;
+const DIRECTION_CHANGE_JITTER_PX = 4;
 
 export interface MobileNavScrollState {
   lastY: number;
   downDistance: number;
+  upDistance: number;
   visible: boolean;
+}
+
+export interface MobileNavScrollOptions {
+  hideThresholdPx?: number;
+  showThresholdPx?: number;
+  maxScrollY?: number;
+}
+
+function readMaxScrollY(): number | undefined {
+  if (typeof window === "undefined" || typeof document === "undefined") {
+    return undefined;
+  }
+  const docEl = document.documentElement;
+  const body = document.body;
+  const viewportHeight =
+    typeof window.innerHeight === "number" &&
+    Number.isFinite(window.innerHeight) &&
+    window.innerHeight > 0
+      ? window.innerHeight
+      : docEl?.clientHeight ?? 0;
+  const scrollHeight = Math.max(
+    docEl?.scrollHeight ?? 0,
+    body?.scrollHeight ?? 0
+  );
+  if (viewportHeight <= 0 || scrollHeight <= 0) {
+    return undefined;
+  }
+  return Math.max(0, scrollHeight - viewportHeight);
 }
 
 export function computeMobileNavScrollState(
   prev: MobileNavScrollState,
   rawScrollY: number,
-  thresholdPx = MOBILE_NAV_HIDE_THRESHOLD_PX
+  options: MobileNavScrollOptions = {}
 ): MobileNavScrollState {
-  const currentY = Number.isFinite(rawScrollY) ? Math.max(0, rawScrollY) : 0;
+  const hideThresholdPx =
+    options.hideThresholdPx ?? MOBILE_NAV_HIDE_THRESHOLD_PX;
+  const showThresholdPx =
+    options.showThresholdPx ?? MOBILE_NAV_SHOW_THRESHOLD_PX;
+  const maxScrollY =
+    typeof options.maxScrollY === "number" &&
+    Number.isFinite(options.maxScrollY) &&
+    options.maxScrollY >= 0
+      ? options.maxScrollY
+      : undefined;
+
+  const nonNegativeY = Number.isFinite(rawScrollY) ? Math.max(0, rawScrollY) : 0;
+  const currentY =
+    maxScrollY !== undefined ? Math.min(nonNegativeY, maxScrollY) : nonNegativeY;
 
   if (currentY <= TOP_ALWAYS_VISIBLE_PX) {
-    return { lastY: currentY, downDistance: 0, visible: true };
+    return { lastY: currentY, downDistance: 0, upDistance: 0, visible: true };
   }
 
   const delta = currentY - prev.lastY;
-  if (delta < 0) {
-    return { lastY: currentY, downDistance: 0, visible: true };
+  if (delta === 0) {
+    return prev;
   }
 
-  if (delta > 0) {
-    const nextDownDistance = prev.downDistance + delta;
-    const shouldHide =
-      currentY > thresholdPx && nextDownDistance >= thresholdPx;
+  if (delta < 0) {
+    if (maxScrollY !== undefined && currentY >= maxScrollY) {
+      return {
+        lastY: currentY,
+        downDistance: 0,
+        upDistance: 0,
+        visible: prev.visible,
+      };
+    }
+
+    if (prev.upDistance === 0 && -delta < DIRECTION_CHANGE_JITTER_PX) {
+      return prev;
+    }
+
+    const nextUpDistance = prev.upDistance - delta;
+    const shouldShow = prev.visible || nextUpDistance >= showThresholdPx;
     return {
       lastY: currentY,
-      downDistance: nextDownDistance,
-      visible: shouldHide ? false : prev.visible,
+      downDistance: 0,
+      upDistance: nextUpDistance,
+      visible: shouldShow,
     };
   }
 
-  return prev;
+  if (prev.downDistance === 0 && delta < DIRECTION_CHANGE_JITTER_PX) {
+    return prev;
+  }
+
+  const nextDownDistance = prev.downDistance + delta;
+  const shouldHide =
+    currentY > hideThresholdPx && nextDownDistance >= hideThresholdPx;
+  return {
+    lastY: currentY,
+    downDistance: nextDownDistance,
+    upDistance: 0,
+    visible: shouldHide ? false : prev.visible,
+  };
 }
 
 const STATIC_TABS = [
@@ -64,6 +133,7 @@ export default function MobileBottomNav() {
   const scrollStateRef = useRef<MobileNavScrollState>({
     lastY: 0,
     downDistance: 0,
+    upDistance: 0,
     visible: true,
   });
 
@@ -99,6 +169,7 @@ export default function MobileBottomNav() {
     scrollStateRef.current = {
       lastY: initialY,
       downDistance: 0,
+      upDistance: 0,
       visible: true,
     };
     setVisible(true);
@@ -124,7 +195,8 @@ export default function MobileBottomNav() {
       rafId = null;
       const next = computeMobileNavScrollState(
         scrollStateRef.current,
-        window.scrollY
+        window.scrollY,
+        { maxScrollY: readMaxScrollY() }
       );
       scrollStateRef.current = next;
       setVisible((prev) => (prev === next.visible ? prev : next.visible));
@@ -142,6 +214,12 @@ export default function MobileBottomNav() {
     const attachScroll = () => {
       if (listening) return;
       listening = true;
+      scrollStateRef.current = {
+        ...scrollStateRef.current,
+        lastY: Math.max(0, window.scrollY || 0),
+        downDistance: 0,
+        upDistance: 0,
+      };
       window.addEventListener("scroll", handleScroll, { passive: true });
     };
 
@@ -164,6 +242,7 @@ export default function MobileBottomNav() {
         scrollStateRef.current = {
           lastY: Math.max(0, window.scrollY || 0),
           downDistance: 0,
+          upDistance: 0,
           visible: true,
         };
         setVisible(true);

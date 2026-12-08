@@ -6,7 +6,7 @@
 ## 1. 移动端底部悬浮导航栏 (`MobileBottomNav`)
 
 - 统一使用单枚 4-tab 悬浮胶囊（`发现 / 热门 / 搜索 / 我的`），尺寸 `h-[50px]`、`max-w-[296px]`，样式复用 [globals.css](../../../src/app/globals.css) 中的 `.veil-liquid-glass` 与 `.veil-liquid-lens`（[MobileBottomNav.tsx](../../../src/components/MobileBottomNav.tsx)）。
-- 通过 `--mobile-nav-offset`（显隐切换 `3.125rem` / `0px`）联动 `BackToTop`；向下累计滚动 `160px` 收起，向上立即恢复。
+- 通过 `--mobile-nav-offset`（显隐切换 `3.125rem` / `0px`）联动 `BackToTop`；向下累计滚动 `160px` 收起，向上累计滚动 `120px`（或回到顶部 `<= 16px`）恢复，同时忽略 `< 4px` 反向微抖与页面底部回弹。
 - 访问 `/tags` 时保持 `搜索` tab 高亮，点击可回到 `/search`。
 
 ## 2. 独立搜索页（`/search`、`/tags`）与顶栏协调

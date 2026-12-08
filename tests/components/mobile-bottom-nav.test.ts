@@ -131,7 +131,10 @@ vi.mock("next/navigation", () => ({
   useRouter: () => ({ push: vi.fn() }),
 }));
 
-import MobileBottomNav from "@/components/MobileBottomNav";
+import MobileBottomNav, {
+  computeMobileNavScrollState,
+  type MobileNavScrollState,
+} from "@/components/MobileBottomNav";
 import BackToTop from "@/components/BackToTop";
 import Header from "@/components/Header";
 
@@ -428,7 +431,7 @@ describe("MobileBottomNav", () => {
     expect(adminHtml).toBe("");
   });
 
-  it("hides after scrolling down past ~160px via rAF, reveals immediately on scroll up, and smoothly scrolls to top when tapping active tab", () => {
+  it("hides after scrolling down past ~160px via rAF, requires deliberate upward scroll (>=120px) to reveal, and smoothly scrolls to top when tapping active tab", () => {
     const win = installFakeWindow();
     const auth = makeAuthValue();
 
@@ -440,14 +443,24 @@ describe("MobileBottomNav", () => {
     tree = renderMobileNav(auth)!;
     expect(tree.props["data-hidden"]).toBe("false");
 
-    win.scrollToY(180);
+    win.scrollToY(320);
     tree = renderMobileNav(auth)!;
     expect(tree.props["data-hidden"]).toBe("true");
     expect(String(tree.props.className)).toContain(
       "translate-y-[calc(100%+1.25rem)]"
     );
 
-    win.scrollToY(170);
+    // Small upward nudges should not pop the bottom nav back out.
+    win.scrollToY(310);
+    tree = renderMobileNav(auth)!;
+    expect(tree.props["data-hidden"]).toBe("true");
+
+    win.scrollToY(210);
+    tree = renderMobileNav(auth)!;
+    expect(tree.props["data-hidden"]).toBe("true");
+
+    // Reaching cumulative >=120px upward scroll reveals the nav.
+    win.scrollToY(200);
     tree = renderMobileNav(auth)!;
     expect(tree.props["data-hidden"]).toBe("false");
     expect(String(tree.props.className)).toContain("translate-y-0");
@@ -487,6 +500,84 @@ describe("MobileBottomNav", () => {
       preventDefault: preventPopular,
     });
     expect(preventPopular).not.toHaveBeenCalled();
+  });
+
+  it("ignores opposite micro-jitter, resets upward progress on real downward reversal, ignores bottom overscroll bounce, and always reveals near the top", () => {
+    let state: MobileNavScrollState = {
+      lastY: 600,
+      downDistance: 600,
+      upDistance: 0,
+      visible: false,
+    };
+
+    // Tiny <4px upward micro-jitter is ignored.
+    state = computeMobileNavScrollState(state, 597);
+    expect(state).toMatchObject({ lastY: 600, upDistance: 0, visible: false });
+
+    // Partial upward scroll (80px) stays hidden; tiny 2px downward wobble doesn't wipe progress.
+    state = computeMobileNavScrollState(state, 520);
+    expect(state).toMatchObject({ lastY: 520, upDistance: 80, visible: false });
+    state = computeMobileNavScrollState(state, 522);
+    expect(state).toMatchObject({ lastY: 520, upDistance: 80, visible: false });
+
+    // Real downward reversal resets upward accumulator so repeated small nudges don't stack.
+    state = computeMobileNavScrollState(state, 532);
+    expect(state).toMatchObject({
+      lastY: 532,
+      downDistance: 12,
+      upDistance: 0,
+      visible: false,
+    });
+    state = computeMobileNavScrollState(state, 452);
+    expect(state).toMatchObject({ lastY: 452, upDistance: 80, visible: false });
+
+    // Continuing upward to >=120px reveals cleanly.
+    state = computeMobileNavScrollState(state, 412);
+    expect(state).toMatchObject({ lastY: 412, upDistance: 120, visible: true });
+
+    // Bottom overscroll rubber-band bounce (beyond maxScrollY and back) must not reveal.
+    let bottomState: MobileNavScrollState = {
+      lastY: 2000,
+      downDistance: 2000,
+      upDistance: 0,
+      visible: false,
+    };
+    bottomState = computeMobileNavScrollState(bottomState, 2160, {
+      maxScrollY: 2000,
+    });
+    expect(bottomState.visible).toBe(false);
+    bottomState = computeMobileNavScrollState(bottomState, 2000, {
+      maxScrollY: 2000,
+    });
+    expect(bottomState.visible).toBe(false);
+
+    // Mobile toolbar collapsing at the bottom shrinks maxScrollY without false reveal.
+    bottomState = computeMobileNavScrollState(bottomState, 1860, {
+      maxScrollY: 1860,
+    });
+    expect(bottomState).toMatchObject({
+      lastY: 1860,
+      upDistance: 0,
+      visible: false,
+    });
+
+    // Deliberate upward scroll away from the bottom reveals normally.
+    bottomState = computeMobileNavScrollState(bottomState, 1740, {
+      maxScrollY: 1860,
+    });
+    expect(bottomState.visible).toBe(true);
+
+    // Returning within TOP_ALWAYS_VISIBLE_PX always reveals even if upward distance < threshold.
+    const nearTop = computeMobileNavScrollState(
+      { lastY: 90, downDistance: 90, upDistance: 0, visible: false },
+      16
+    );
+    expect(nearTop).toMatchObject({
+      lastY: 16,
+      downDistance: 0,
+      upDistance: 0,
+      visible: true,
+    });
   });
 });
 
