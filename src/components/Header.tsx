@@ -19,6 +19,10 @@ import {
   X,
 } from "lucide-react";
 import { saveAdminReturnPath } from "@/lib/admin-client";
+import {
+  matchesMediaQueryOrMinWidth,
+  subscribeMediaQueryChange,
+} from "@/lib/dom-helpers";
 import { notifyBeforeFeedLeave } from "@/lib/feed-scroll-cache";
 import { markInAppNavigation } from "@/lib/in-app-navigation";
 import { useSearchHistory } from "@/lib/search-history";
@@ -33,6 +37,7 @@ import SearchHistoryDropdown, {
 import { useTheme } from "./ThemeProvider";
 
 const HEADER_SCROLL_THRESHOLD_PX = 8;
+const DESKTOP_HEADER_MEDIA_QUERY = "(min-width: 48rem)";
 
 const NAV_ITEMS = [
   { href: "/", label: "发现" },
@@ -45,7 +50,6 @@ export default function Header() {
   const router = useRouter();
   const pathname = usePathname();
   const [query, setQuery] = useState("");
-  const queryRef = useRef("");
   const [scrolled, setScrolled] = useState(false);
   const [searchFocused, setSearchFocused] = useState(false);
   const searchInputRef = useRef<HTMLInputElement>(null);
@@ -55,6 +59,17 @@ export default function Header() {
     if (typeof window === "undefined") return;
     let pending = false;
     let rafId: number | null = null;
+    let listening = false;
+    const cancelPendingRaf = () => {
+      pending = false;
+      if (
+        rafId !== null &&
+        typeof window.cancelAnimationFrame === "function"
+      ) {
+        window.cancelAnimationFrame(rafId);
+        rafId = null;
+      }
+    };
     const syncScroll = () => {
       pending = false;
       rafId = null;
@@ -71,52 +86,39 @@ export default function Header() {
         syncScroll();
       }
     };
-    syncScroll();
-    window.addEventListener("scroll", onScroll, { passive: true });
-    return () => {
+    const attachScroll = () => {
+      if (listening) return;
+      listening = true;
+      syncScroll();
+      window.addEventListener("scroll", onScroll, { passive: true });
+    };
+    const detachScroll = () => {
+      if (!listening) return;
+      listening = false;
       window.removeEventListener("scroll", onScroll);
-      if (
-        rafId !== null &&
-        typeof window.cancelAnimationFrame === "function"
-      ) {
-        window.cancelAnimationFrame(rafId);
+      cancelPendingRaf();
+    };
+    const syncViewportBinding = () => {
+      if (matchesMediaQueryOrMinWidth(DESKTOP_HEADER_MEDIA_QUERY, 768)) {
+        attachScroll();
+      } else {
+        detachScroll();
+        setScrolled(false);
       }
+    };
+    syncViewportBinding();
+    const unsubscribe = subscribeMediaQueryChange(
+      DESKTOP_HEADER_MEDIA_QUERY,
+      syncViewportBinding
+    );
+    return () => {
+      unsubscribe();
+      detachScroll();
     };
   }, []);
 
   useEffect(() => {
-    if (typeof window === "undefined") return;
-    const syncFromUrl = () => {
-      if (window.location.pathname === "/search") {
-        const next = new URLSearchParams(window.location.search).get("q") ?? "";
-        queryRef.current = next;
-        setQuery(next);
-      } else {
-        queryRef.current = "";
-        setQuery("");
-      }
-    };
-    const onQuerySync = (event: Event) => {
-      const detail = (event as CustomEvent<{ q?: string }>).detail;
-      const synced = detail?.q ?? "";
-      if (
-        synced !== "" &&
-        searchInputRef.current &&
-        document.activeElement === searchInputRef.current &&
-        queryRef.current.trim() === synced
-      ) {
-        return;
-      }
-      queryRef.current = synced;
-      setQuery(synced);
-    };
-    syncFromUrl();
-    window.addEventListener("popstate", syncFromUrl);
-    window.addEventListener("veil:search-query-sync", onQuerySync);
-    return () => {
-      window.removeEventListener("popstate", syncFromUrl);
-      window.removeEventListener("veil:search-query-sync", onQuerySync);
-    };
+    setQuery("");
   }, [pathname]);
 
   useEffect(() => {
@@ -128,20 +130,20 @@ export default function Header() {
   useEffect(() => {
     if (typeof window === "undefined") return;
     const onKeyDown = (event: KeyboardEvent) => {
-      const input = searchInputRef.current;
-      if (!input || input.offsetParent === null) return;
-      const hasOpenOverlay =
-        authModalOpen ||
-        Boolean(
-          document.querySelector(
-            '[role="dialog"], [aria-modal="true"], .yarl__root, [data-admin-shell]'
-          )
-        );
       if (
         !shouldHandleSearchShortcut(event, {
           activeElement: document.activeElement,
-          hasOpenOverlay,
+          hasOpenOverlay: authModalOpen,
         })
+      ) {
+        return;
+      }
+      const input = searchInputRef.current;
+      if (!input || input.offsetParent === null) return;
+      if (
+        document.querySelector(
+          '[role="dialog"], [aria-modal="true"], .yarl__root, [data-admin-shell]'
+        )
       ) {
         return;
       }
@@ -173,36 +175,13 @@ export default function Header() {
     if (trimmed) {
       addTerm(trimmed);
     }
-    if (pathname === "/search" && typeof window !== "undefined") {
-      window.dispatchEvent(
-        new CustomEvent("veil:search-navigate", { detail: { q: trimmed } })
-      );
-      return;
-    }
     const target = trimmed ? `/search?q=${encodeURIComponent(trimmed)}` : "/search";
     router.push(target);
   };
 
-  const handleQueryChange = (next: string) => {
-    queryRef.current = next;
-    setQuery(next);
-    if (pathname === "/search" && typeof window !== "undefined") {
-      window.dispatchEvent(
-        new CustomEvent("veil:search-input", { detail: { q: next } })
-      );
-    }
-  };
-
   const handleHeaderClear = () => {
-    queryRef.current = "";
     setQuery("");
-    if (pathname === "/search" && typeof window !== "undefined") {
-      window.dispatchEvent(
-        new CustomEvent("veil:search-navigate", { detail: { q: "" } })
-      );
-    } else {
-      searchInputRef.current?.focus();
-    }
+    searchInputRef.current?.focus();
   };
 
   const handleSearchSubmit = (e: FormEvent<HTMLFormElement>) => {
@@ -292,7 +271,6 @@ export default function Header() {
               activeIndex={historyListbox.activeIndex}
               onActiveIndexChange={historyListbox.setActiveIndex}
               onSelect={(term) => {
-                queryRef.current = term;
                 setQuery(term);
                 navigateSearch(term);
               }}
@@ -309,7 +287,7 @@ export default function Header() {
                 type="search"
                 {...historyListbox.inputAriaProps}
                 value={query}
-                onChange={(e) => handleQueryChange(e.target.value)}
+                onChange={(e) => setQuery(e.target.value)}
                 onFocus={() => setSearchFocused(true)}
                 onBlur={() => setSearchFocused(false)}
                 onKeyDown={historyListbox.handleKeyDown}

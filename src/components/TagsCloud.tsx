@@ -37,7 +37,7 @@ export function parseTagsUrlParams(search: string): {
   return { q, sort, page };
 }
 
-export function shouldHandleTagsHistoryLocation(pathname: string): boolean {
+function shouldHandleTagsHistoryLocation(pathname: string): boolean {
   return pathname === "/tags";
 }
 
@@ -294,18 +294,19 @@ export default function TagsCloud({
   useEffect(() => {
     if (typeof window === "undefined") return;
     const onKeyDown = (event: KeyboardEvent) => {
-      const input = searchInputRef.current;
-      if (!input || input.offsetParent === null) return;
-      const hasOpenOverlay = Boolean(
-        document.querySelector(
-          '[role="dialog"], [aria-modal="true"], .yarl__root'
-        )
-      );
       if (
         !shouldHandleSearchShortcut(event, {
           activeElement: document.activeElement,
-          hasOpenOverlay,
         })
+      ) {
+        return;
+      }
+      const input = searchInputRef.current;
+      if (!input || input.offsetParent === null) return;
+      if (
+        document.querySelector(
+          '[role="dialog"], [aria-modal="true"], .yarl__root'
+        )
       ) {
         return;
       }

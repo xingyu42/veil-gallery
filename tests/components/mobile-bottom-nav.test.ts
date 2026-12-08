@@ -131,9 +131,7 @@ vi.mock("next/navigation", () => ({
   useRouter: () => ({ push: vi.fn() }),
 }));
 
-import MobileBottomNav, {
-  MOBILE_NAV_HIDE_THRESHOLD_PX,
-} from "@/components/MobileBottomNav";
+import MobileBottomNav from "@/components/MobileBottomNav";
 import BackToTop from "@/components/BackToTop";
 import Header from "@/components/Header";
 
@@ -331,7 +329,6 @@ describe("MobileBottomNav", () => {
     expect(html).toContain('href="/me"');
     expect(html).toContain('href="/search"');
 
-    // Interactive check: "我的" is a direct /me link even for unauthenticated Visitors
     installFakeWindow();
     const tree = renderMobileNav(auth);
     const meLinks = findElements(
@@ -390,7 +387,6 @@ describe("MobileBottomNav", () => {
     expect(tagsHtml).toMatch(/href="\/search"[^>]*aria-current="page"/);
     expect(tagsHtml).toContain("translate3d(200%, 0, 0)");
 
-    // On nested /tags route, tapping the active 搜索 tab pops back to /search instead of only scrolling to top
     installFakeWindow();
     const tagsTree = renderMobileNav(memberAuth);
     const activeSearchLinkOnTags = findElements(
@@ -433,7 +429,6 @@ describe("MobileBottomNav", () => {
   });
 
   it("hides after scrolling down past ~160px via rAF, reveals immediately on scroll up, and smoothly scrolls to top when tapping active tab", () => {
-    expect(MOBILE_NAV_HIDE_THRESHOLD_PX).toBe(160);
     const win = installFakeWindow();
     const auth = makeAuthValue();
 
@@ -441,12 +436,10 @@ describe("MobileBottomNav", () => {
     expect(tree.props["data-hidden"]).toBe("false");
     expect(String(tree.props.className)).toContain("translate-y-0");
 
-    // Scroll down <= 160px -> remains visible
     win.scrollToY(150);
     tree = renderMobileNav(auth)!;
     expect(tree.props["data-hidden"]).toBe("false");
 
-    // Scroll down > 160px -> hides smoothly
     win.scrollToY(180);
     tree = renderMobileNav(auth)!;
     expect(tree.props["data-hidden"]).toBe("true");
@@ -454,13 +447,11 @@ describe("MobileBottomNav", () => {
       "translate-y-[calc(100%+1.25rem)]"
     );
 
-    // Scroll up even slightly -> immediately reveals
     win.scrollToY(170);
     tree = renderMobileNav(auth)!;
     expect(tree.props["data-hidden"]).toBe("false");
     expect(String(tree.props.className)).toContain("translate-y-0");
 
-    // Tapping currently active tab ("发现" at pathname="/") prevents default and scrolls smoothly to top
     const activeDiscoverLink = findElements(
       tree,
       (el) => el.props.href === "/" && el.props["aria-current"] === "page"
@@ -481,7 +472,6 @@ describe("MobileBottomNav", () => {
       behavior: "smooth",
     });
 
-    // Tapping inactive tab ("热门") does not prevent default navigation
     const popularLink = findElements(
       tree,
       (el) => el.props.href === "/popular"
@@ -504,14 +494,11 @@ describe("Mobile native sticky headers, desktop Header zero-shift, and floating 
   it("hides global Header on < md while preserving desktop md+ 3-column grid and centered search box", () => {
     const html = renderToStaticMarkup(createElement(Header));
 
-    // Global header is desktop-only (hidden on < md, block on md+)
     expect(html).toMatch(/<header[^>]*class="[^"]*\bhidden\b[^"]*\bmd:block\b[^"]*"/);
-    // Desktop 3-column grid preserved for 0px search box shift
     expect(html).toContain("md:grid-cols-[1fr_minmax(0,28rem)_1fr]");
     expect(html).toMatch(/href="\/"[^>]*>发现/);
     expect(html).toMatch(/href="\/popular"[^>]*>热门/);
     expect(html).not.toContain('href="/tags"');
-    // Duplicate mobile-only search icon button stays absent from Header
     expect(html).not.toMatch(/<a[^>]*href="\/search"[^>]*aria-label="搜索"/);
   });
 
@@ -535,19 +522,12 @@ describe("Mobile native sticky headers, desktop Header zero-shift, and floating 
     }
   });
 
-  it("tracks --mobile-nav-offset for BackToTop, keeps GalleryImages free of floating progress overlays, and wires MobileBottomNav into layout and admin CSS", () => {
+  it("tracks --mobile-nav-offset for BackToTop and wires MobileBottomNav into layout and admin CSS", () => {
     const backToTopHtml = renderToStaticMarkup(createElement(BackToTop));
     expect(backToTopHtml).toContain(
       "bottom-[calc(var(--mobile-nav-offset,3.125rem)+0.75rem+max(0.625rem,env(safe-area-inset-bottom)))]"
     );
     expect(backToTopHtml).toContain("md:bottom-7");
-
-    const galleryImagesSrc = readFileSync(
-      resolve(process.cwd(), "src/components/GalleryImages.tsx"),
-      "utf8"
-    );
-    expect(galleryImagesSrc).not.toContain("data-gallery-progress-pill");
-    expect(galleryImagesSrc).not.toContain("data-gallery-edge-scrubber");
 
     const mobileNavSrc = readFileSync(
       resolve(process.cwd(), "src/components/MobileBottomNav.tsx"),

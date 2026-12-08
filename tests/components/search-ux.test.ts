@@ -1,17 +1,121 @@
-import { readFileSync } from "node:fs";
-import { resolve } from "node:path";
-import { createElement, type ReactNode } from "react";
+import {
+  createElement,
+  isValidElement,
+  type ReactElement,
+  type ReactNode,
+} from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AuthContextValue } from "@/components/AuthProvider";
+import { SEARCH_HISTORY_STORAGE_KEY } from "@/lib/search-history";
 import type { GalleryListItem, TagItem } from "@/lib/types";
 
-const mocks = vi.hoisted(async () => {
-  const reactMod = await import("react");
-  (globalThis as Record<string, unknown>).React = reactMod;
+interface HookSlot<T = unknown> {
+  value: T;
+  setter?: (action: T | ((prev: T) => T)) => void;
+}
+
+interface EffectSlot {
+  deps: readonly unknown[] | undefined;
+  cleanup?: (() => void) | void;
+  create: () => (() => void) | void;
+  dirty: boolean;
+}
+
+const mocks = vi.hoisted(() => ({
+  pathname: "/",
+  push: vi.fn(),
+  enabled: false,
+  themeValue: { theme: "dark" as const, toggle: () => {} },
+  authValue: null as AuthContextValue | null,
+  stateSlots: [] as HookSlot[],
+  stateCursor: 0,
+  refSlots: [] as Array<{ current: unknown }>,
+  refCursor: 0,
+  passiveEffects: [] as EffectSlot[],
+  passiveCursor: 0,
+  contextCursor: 0,
+  needsRerender: false,
+}));
+
+function depsChanged(
+  prev: readonly unknown[] | undefined,
+  next: readonly unknown[] | undefined
+): boolean {
+  if (!prev || !next) return true;
+  if (prev.length !== next.length) return true;
+  for (let i = 0; i < next.length; i += 1) {
+    if (!Object.is(prev[i], next[i])) return true;
+  }
+  return false;
+}
+
+vi.mock("react", async (importOriginal) => {
+  const original = await importOriginal<typeof import("react")>();
+  (globalThis as Record<string, unknown>).React = original;
+
   return {
-    pathname: "/",
-    push: vi.fn(),
+    ...original,
+    useId() {
+      if (!mocks.enabled) return original.useId();
+      return "search-ux-test-id";
+    },
+    useContext<T>(ctx: Parameters<typeof original.useContext>[0]): T {
+      if (!mocks.enabled) return original.useContext(ctx) as T;
+      const idx = mocks.contextCursor++;
+      if (idx === 0) return mocks.themeValue as unknown as T;
+      return mocks.authValue as unknown as T;
+    },
+    useState<S>(initial: S | (() => S)) {
+      if (!mocks.enabled) return original.useState(initial);
+      const idx = mocks.stateCursor++;
+      if (!(idx in mocks.stateSlots)) {
+        const initialValue =
+          typeof initial === "function" ? (initial as () => S)() : initial;
+        const slot: HookSlot<S> = { value: initialValue };
+        slot.setter = (action: S | ((prev: S) => S)) => {
+          const nextValue =
+            typeof action === "function"
+              ? (action as (prev: S) => S)(slot.value)
+              : action;
+          if (!Object.is(nextValue, slot.value)) {
+            slot.value = nextValue;
+            mocks.needsRerender = true;
+          }
+        };
+        mocks.stateSlots[idx] = slot as HookSlot;
+      }
+      const slot = mocks.stateSlots[idx] as HookSlot<S>;
+      return [slot.value, slot.setter!] as const;
+    },
+    useRef<T>(initial: T) {
+      if (!mocks.enabled) return original.useRef(initial);
+      const idx = mocks.refCursor++;
+      if (!(idx in mocks.refSlots)) {
+        mocks.refSlots[idx] = { current: initial };
+      }
+      return mocks.refSlots[idx] as { current: T };
+    },
+    useCallback<T extends (...args: never[]) => unknown>(
+      fn: T,
+      deps: readonly unknown[]
+    ): T {
+      if (!mocks.enabled) return original.useCallback(fn, deps);
+      return fn;
+    },
+    useEffect(create: () => (() => void) | void, deps?: readonly unknown[]) {
+      if (!mocks.enabled) return original.useEffect(create, deps);
+      const idx = mocks.passiveCursor++;
+      const prev = mocks.passiveEffects[idx];
+      const nextDeps = deps ? [...deps] : undefined;
+      const changed = !prev || depsChanged(prev.deps, nextDeps);
+      mocks.passiveEffects[idx] = {
+        deps: nextDeps,
+        cleanup: prev?.cleanup,
+        create,
+        dirty: changed,
+      };
+    },
   };
 });
 
@@ -27,13 +131,10 @@ vi.mock("next/link", () => ({
   }) => createElement("a", { href, ...rest }, children),
 }));
 
-vi.mock("next/navigation", async () => {
-  const m = await mocks;
-  return {
-    usePathname: () => m.pathname,
-    useRouter: () => ({ push: m.push }),
-  };
-});
+vi.mock("next/navigation", () => ({
+  usePathname: () => mocks.pathname,
+  useRouter: () => ({ push: mocks.push }),
+}));
 
 vi.mock("@radix-ui/react-dropdown-menu", () => ({
   Root: ({ children }: { children?: ReactNode }) =>
@@ -259,8 +360,115 @@ function makeAuthValue(
   };
 }
 
+const ORIG_WINDOW = (globalThis as Record<string, unknown>).window;
+const ORIG_DOCUMENT = (globalThis as Record<string, unknown>).document;
+
+function resetHarness() {
+  for (const eff of mocks.passiveEffects) {
+    eff.cleanup?.();
+  }
+  mocks.stateSlots = [];
+  mocks.stateCursor = 0;
+  mocks.refSlots = [];
+  mocks.refCursor = 0;
+  mocks.passiveEffects = [];
+  mocks.passiveCursor = 0;
+  mocks.contextCursor = 0;
+  mocks.needsRerender = false;
+}
+
+function findElement(
+  node: ReactNode,
+  predicate: (el: ReactElement<Record<string, unknown>>) => boolean
+): ReactElement<Record<string, unknown>> | null {
+  if (Array.isArray(node)) {
+    for (const child of node) {
+      const found = findElement(child, predicate);
+      if (found) return found;
+    }
+    return null;
+  }
+  if (!isValidElement(node)) return null;
+  const el = node as ReactElement<Record<string, unknown>>;
+  if (predicate(el)) return el;
+  return findElement(el.props.children as ReactNode, predicate);
+}
+
+function renderSearchClientWithOpenFilterSheet(
+  props: Parameters<typeof SearchClient>[0]
+): string {
+  resetHarness();
+  mocks.enabled = true;
+  let tree: ReactElement;
+  try {
+    mocks.stateCursor = 0;
+    mocks.refCursor = 0;
+    mocks.passiveCursor = 0;
+    tree = SearchClient(props) as ReactElement;
+    const trigger = findElement(
+      tree,
+      (el) => el.type === "button" && el.props["aria-label"] === "打开筛选面板"
+    );
+    expect(trigger).not.toBeNull();
+    (trigger!.props.onClick as () => void)();
+
+    mocks.stateCursor = 0;
+    mocks.refCursor = 0;
+    mocks.passiveCursor = 0;
+    tree = SearchClient(props) as ReactElement;
+  } finally {
+    mocks.enabled = false;
+  }
+  return renderToStaticMarkup(tree);
+}
+
+function renderHeaderInHarness(auth: AuthContextValue): ReactElement {
+  mocks.enabled = true;
+  mocks.authValue = auth;
+  try {
+    let tree!: ReactElement;
+    for (let pass = 0; pass < 6; pass += 1) {
+      mocks.stateCursor = 0;
+      mocks.refCursor = 0;
+      mocks.passiveCursor = 0;
+      mocks.contextCursor = 0;
+      mocks.needsRerender = false;
+
+      tree = Header() as ReactElement;
+
+      for (const eff of mocks.passiveEffects) {
+        if (eff.dirty) {
+          eff.dirty = false;
+          eff.cleanup?.();
+          eff.cleanup = eff.create();
+        }
+      }
+      if (!mocks.needsRerender) break;
+    }
+    return tree;
+  } finally {
+    mocks.enabled = false;
+  }
+}
+
 beforeEach(() => {
   vi.clearAllMocks();
+  mocks.pathname = "/";
+  resetHarness();
+});
+
+afterEach(() => {
+  resetHarness();
+  if (ORIG_WINDOW === undefined) {
+    delete (globalThis as Record<string, unknown>).window;
+  } else {
+    (globalThis as Record<string, unknown>).window = ORIG_WINDOW;
+  }
+  if (ORIG_DOCUMENT === undefined) {
+    delete (globalThis as Record<string, unknown>).document;
+  } else {
+    (globalThis as Record<string, unknown>).document = ORIG_DOCUMENT;
+  }
 });
 
 describe("Search UX (exact_gallery jump bar, compact tag strip, popular guidance, persistent clear, history, and Header shortcut)", () => {
@@ -359,30 +567,27 @@ describe("Search UX (exact_gallery jump bar, compact tag strip, popular guidance
     expect(withActiveFiltersHtml).toContain('aria-label="移除标签 黑丝"');
     expect(withActiveFiltersHtml).toContain("清空筛选");
 
-    const openSheetHtml = renderToStaticMarkup(
-      createElement(SearchClient, {
-        initialQuery: "cos",
-        initialCategory: "Cosplay",
-        initialTags: [],
-        initialSort: "relevance",
-        initialFilterOpen: true,
-        initialData: {
-          items: [SAMPLE_GALLERY],
-          total: 1,
-          limit: 24,
-          offset: 0,
-          has_next: false,
-          next_offset: 1,
-          sort: "relevance",
-          q: "cos",
-          category: "Cosplay",
-          tags: [],
-        },
-        categories: [{ name: "Cosplay", gallery_count: 7045 }],
-        popularTags: POPULAR_TAGS,
-        initialError: null,
-      })
-    );
+    const openSheetHtml = renderSearchClientWithOpenFilterSheet({
+      initialQuery: "cos",
+      initialCategory: "Cosplay",
+      initialTags: [],
+      initialSort: "relevance",
+      initialData: {
+        items: [SAMPLE_GALLERY],
+        total: 1,
+        limit: 24,
+        offset: 0,
+        has_next: false,
+        next_offset: 1,
+        sort: "relevance",
+        q: "cos",
+        category: "Cosplay",
+        tags: [],
+      },
+      categories: [{ name: "Cosplay", gallery_count: 7045 }],
+      popularTags: POPULAR_TAGS,
+      initialError: null,
+    });
 
     expect(openSheetHtml).toContain("筛选图集");
     expect(openSheetHtml).toContain("全部分类");
@@ -445,25 +650,24 @@ describe("Search UX (exact_gallery jump bar, compact tag strip, popular guidance
     expect(html).not.toMatch(/<button\b(?:(?!<\/button>)[\s\S])*<button\b/);
   });
 
-  it("renders restrained monospace shortcut hint in Header desktop search and removes heavy dropdown shadow", () => {
+  it("renders restrained monospace shortcut hint in Header desktop search, focuses on / shortcut, and navigates via search history", () => {
+    const auth = makeAuthValue({
+      authenticated: true,
+      user: {
+        id: 2,
+        username: "Reader",
+        role: "member",
+        mustChangePassword: false,
+        hasEmail: false,
+        emailMasked: null,
+        historyPaused: false,
+        createdAt: "2026-10-01T00:00:00.000Z",
+      },
+    });
     const html = renderToStaticMarkup(
       createElement(
         AuthContext.Provider,
-        {
-          value: makeAuthValue({
-            authenticated: true,
-            user: {
-              id: 2,
-              username: "Reader",
-              role: "member",
-              mustChangePassword: false,
-              hasEmail: false,
-              emailMasked: null,
-              historyPaused: false,
-              createdAt: "2026-10-01T00:00:00.000Z",
-            },
-          }),
-        },
+        { value: auth },
         createElement(Header)
       )
     );
@@ -472,71 +676,140 @@ describe("Search UX (exact_gallery jump bar, compact tag strip, popular guidance
     expect(html).toContain("font-mono");
     expect(html).not.toContain("shadow-lg");
 
-    const headerSrc = readFileSync(
-      resolve(process.cwd(), "src/components/Header.tsx"),
-      "utf8"
+    const listeners = new Map<string, Set<EventListener>>();
+    const storage = new Map<string, string>([
+      [SEARCH_HISTORY_STORAGE_KEY, JSON.stringify(["星颜社"])],
+    ]);
+    (globalThis as Record<string, unknown>).window = {
+      scrollY: 0,
+      location: { origin: "https://veil.example", pathname: "/", search: "" },
+      localStorage: {
+        getItem: (key: string) => storage.get(key) ?? null,
+        setItem: (key: string, value: string) => {
+          storage.set(key, value);
+        },
+        removeItem: (key: string) => {
+          storage.delete(key);
+        },
+      },
+      addEventListener(type: string, cb: EventListener) {
+        if (!listeners.has(type)) listeners.set(type, new Set());
+        listeners.get(type)!.add(cb);
+      },
+      removeEventListener(type: string, cb: EventListener) {
+        listeners.get(type)?.delete(cb);
+      },
+      dispatchEvent(event: Event) {
+        for (const cb of Array.from(listeners.get(event.type) ?? [])) {
+          cb(event);
+        }
+        return true;
+      },
+    };
+    (globalThis as Record<string, unknown>).document = {
+      activeElement: null,
+      querySelector: () => null,
+    };
+
+    let tree = renderHeaderInHarness(auth);
+    const input = findElement(tree, (el) => el.type === "input");
+    expect(input).not.toBeNull();
+
+    const focusSpy = vi.fn();
+    const selectSpy = vi.fn();
+    const inputRef =
+      (input!.props.ref as { current: unknown } | undefined) ??
+      ((input as unknown as { ref?: { current: unknown } }).ref ?? undefined);
+    expect(inputRef).toBeDefined();
+    inputRef!.current = {
+      offsetParent: {},
+      value: "星颜社",
+      focus: focusSpy,
+      select: selectSpy,
+    };
+
+    const preventDefault = vi.fn();
+    for (const cb of Array.from(listeners.get("keydown") ?? [])) {
+      cb({
+        key: "/",
+        metaKey: false,
+        ctrlKey: false,
+        altKey: false,
+        shiftKey: false,
+        defaultPrevented: false,
+        isComposing: false,
+        target: null,
+        preventDefault,
+      } as unknown as Event);
+    }
+    expect(preventDefault).toHaveBeenCalledTimes(1);
+    expect(focusSpy).toHaveBeenCalledTimes(1);
+    expect(selectSpy).toHaveBeenCalledTimes(1);
+
+    (input!.props.onFocus as () => void)();
+    tree = renderHeaderInHarness(auth);
+    const dropdown = findElement(
+      tree,
+      (el) => el.type === SearchHistoryDropdown
     );
-    expect(headerSrc).toContain("shouldHandleSearchShortcut");
-    expect(headerSrc).toContain("parseDirectGalleryJump");
-    expect(headerSrc).toContain("useSearchHistory");
+    expect(dropdown?.props.open).toBe(true);
+    expect(dropdown?.props.items).toEqual(["星颜社"]);
+    (dropdown!.props.onSelect as (term: string) => void)("星颜社");
+    expect(mocks.push).toHaveBeenCalledWith(
+      `/search?q=${encodeURIComponent("星颜社")}`
+    );
   });
 
   it("always exposes a link to /tags (全部标签) inside SearchClient's filter sheet both with popular tags and when no tags match", () => {
-    const withPopularTagsHtml = renderToStaticMarkup(
-      createElement(SearchClient, {
-        initialQuery: "",
-        initialCategory: "",
-        initialTags: [],
-        initialSort: "relevance",
-        initialFilterOpen: true,
-        initialData: {
-          items: [SAMPLE_GALLERY],
-          total: 1,
-          limit: 24,
-          offset: 0,
-          has_next: false,
-          next_offset: 1,
-          sort: "relevance",
-          q: "",
-          category: null,
-          tags: [],
-          matched_tags: [],
-          matched_categories: [],
-        },
-        categories: [],
-        popularTags: POPULAR_TAGS,
-        initialError: null,
-      })
-    );
+    const withPopularTagsHtml = renderSearchClientWithOpenFilterSheet({
+      initialQuery: "",
+      initialCategory: "",
+      initialTags: [],
+      initialSort: "relevance",
+      initialData: {
+        items: [SAMPLE_GALLERY],
+        total: 1,
+        limit: 24,
+        offset: 0,
+        has_next: false,
+        next_offset: 1,
+        sort: "relevance",
+        q: "",
+        category: null,
+        tags: [],
+        matched_tags: [],
+        matched_categories: [],
+      },
+      categories: [],
+      popularTags: POPULAR_TAGS,
+      initialError: null,
+    });
     expect(withPopularTagsHtml).toContain('href="/tags"');
     expect(withPopularTagsHtml).toContain("全部标签");
 
-    const withoutTagsHtml = renderToStaticMarkup(
-      createElement(SearchClient, {
-        initialQuery: "no-tag-match",
-        initialCategory: "",
-        initialTags: [],
-        initialSort: "relevance",
-        initialFilterOpen: true,
-        initialData: {
-          items: [],
-          total: 0,
-          limit: 24,
-          offset: 0,
-          has_next: false,
-          next_offset: 0,
-          sort: "relevance",
-          q: "no-tag-match",
-          category: null,
-          tags: [],
-          matched_tags: [],
-          matched_categories: [],
-        },
-        categories: [],
-        popularTags: [],
-        initialError: null,
-      })
-    );
+    const withoutTagsHtml = renderSearchClientWithOpenFilterSheet({
+      initialQuery: "no-tag-match",
+      initialCategory: "",
+      initialTags: [],
+      initialSort: "relevance",
+      initialData: {
+        items: [],
+        total: 0,
+        limit: 24,
+        offset: 0,
+        has_next: false,
+        next_offset: 0,
+        sort: "relevance",
+        q: "no-tag-match",
+        category: null,
+        tags: [],
+        matched_tags: [],
+        matched_categories: [],
+      },
+      categories: [],
+      popularTags: [],
+      initialError: null,
+    });
     expect(withoutTagsHtml).toContain('href="/tags"');
     expect(withoutTagsHtml).toContain("全部标签");
   });

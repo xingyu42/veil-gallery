@@ -1,7 +1,6 @@
 "use client";
 
 import * as Popover from "@radix-ui/react-popover";
-import Link from "next/link";
 import {
   type KeyboardEvent,
   useCallback,
@@ -11,8 +10,7 @@ import {
   useRef,
   useState,
 } from "react";
-import { ChevronRight, Plus } from "lucide-react";
-import { markInAppNavigation } from "@/lib/in-app-navigation";
+import { Plus } from "lucide-react";
 import type { TagItem } from "@/lib/types";
 
 const DEBOUNCE_MS = 300;
@@ -25,9 +23,6 @@ interface TagAutocompleteInputProps {
   onSelectTag: (tagName: string) => void;
   onRemoveLastTag?: () => void;
   onSubmitSearch?: () => void;
-  openPopularOnFocus?: boolean;
-  allTagsHref?: string;
-  onNavigateAllTags?: () => void;
   portal?: boolean;
   className?: string;
   inputClassName?: string;
@@ -58,9 +53,6 @@ export default function TagAutocompleteInput({
   onSelectTag,
   onRemoveLastTag,
   onSubmitSearch,
-  openPopularOnFocus = false,
-  allTagsHref,
-  onNavigateAllTags,
   portal = true,
   className = "",
   inputClassName = "",
@@ -271,14 +263,8 @@ export default function TagAutocompleteInput({
     }
   };
 
-  const hasPopularFallback =
-    openPopularOnFocus && (visibleOptions.length > 0 || Boolean(allTagsHref));
-
   const isExpanded =
-    open &&
-    (visibleOptions.length > 0 ||
-      (trimmedInput.length > 0 && !loading) ||
-      (!trimmedInput && Boolean(allTagsHref) && openPopularOnFocus));
+    open && (visibleOptions.length > 0 || (trimmedInput.length > 0 && !loading));
   const activeOptionId =
     isExpanded && activeIndex >= 0 && visibleOptions[activeIndex]
       ? `${listboxId}-opt-${activeIndex}`
@@ -345,38 +331,6 @@ export default function TagAutocompleteInput({
           ) : null}
         </ul>
       </div>
-
-      {allTagsHref && (
-        <div className="mt-1 border-t border-border pt-1">
-          <Link
-            href={allTagsHref}
-            onPointerDown={(e) => e.preventDefault()}
-            onMouseDown={(e) => e.preventDefault()}
-            onClick={(e) => {
-              if (
-                e.metaKey ||
-                e.ctrlKey ||
-                e.shiftKey ||
-                e.altKey ||
-                e.button !== 0
-              ) {
-                return;
-              }
-              closeMenu();
-              onNavigateAllTags?.();
-              markInAppNavigation();
-            }}
-            className="flex items-center justify-between rounded-lg px-2.5 py-1.5 text-xs text-muted transition-colors duration-100 hover:bg-surface-hover hover:text-foreground"
-          >
-            <span>全部标签</span>
-            <ChevronRight
-              className="h-3.5 w-3.5"
-              strokeWidth={1.75}
-              aria-hidden="true"
-            />
-          </Link>
-        </div>
-      )}
     </Popover.Content>
   );
 
@@ -405,15 +359,9 @@ export default function TagAutocompleteInput({
           value={inputValue}
           onFocus={() => {
             focusedRef.current = true;
-            if (!trimmedInput && hasPopularFallback) {
-              setOpen(true);
-            }
           }}
           onClick={() => {
             focusedRef.current = true;
-            if (!open && !trimmedInput && hasPopularFallback) {
-              setOpen(true);
-            }
           }}
           onChange={(e) => {
             const next = e.target.value;
@@ -422,15 +370,7 @@ export default function TagAutocompleteInput({
             }
             setInputValue(next);
             if (!next.trim()) {
-              if (focusedRef.current && hasPopularFallback) {
-                cancelPendingFetch();
-                setSuggestions([]);
-                setLoading(false);
-                setOpen(true);
-                setActiveIndex(0);
-              } else {
-                closeMenu();
-              }
+              closeMenu();
             }
           }}
           onCompositionStart={() => {

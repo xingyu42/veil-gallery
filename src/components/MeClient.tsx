@@ -47,8 +47,6 @@ import MasonryGrid from "./MasonryGrid";
 import MeSettingsPanel from "./MeSettingsPanel";
 import { useTheme } from "./ThemeProvider";
 
-export { useMeCollection } from "@/lib/use-me-collection";
-
 const TAB_LABELS: Record<MeTab, string> = {
   bookmarks: "我的收藏",
   likes: "赞过的图集",
@@ -89,6 +87,23 @@ function MobileMeHeaderActions({ user }: { user?: AuthUser | null }) {
         <Moon className="theme-icon-light h-4 w-4" strokeWidth={1.75} />
       </button>
     </div>
+  );
+}
+
+function MobileMeFallbackHeader() {
+  return (
+    <>
+      <h1 className="sr-only">个人中心</h1>
+      <div className="sticky top-0 z-40 -mx-3 mb-4 flex items-center justify-between border-b border-border/70 bg-header px-3 py-1.5 pt-[calc(0.375rem+env(safe-area-inset-top))] backdrop-blur-xl sm:-mx-6 sm:px-6 md:hidden">
+        <span
+          aria-hidden="true"
+          className="text-base font-semibold tracking-tight text-foreground"
+        >
+          个人中心
+        </span>
+        <MobileMeHeaderActions />
+      </div>
+    </>
   );
 }
 
@@ -587,16 +602,7 @@ export default function MeClient({
   if (!authenticated && authLoading) {
     return (
       <>
-        <h1 className="sr-only">个人中心</h1>
-        <div className="sticky top-0 z-40 -mx-3 mb-4 flex items-center justify-between border-b border-border/70 bg-header px-3 py-1.5 pt-[calc(0.375rem+env(safe-area-inset-top))] backdrop-blur-xl sm:-mx-6 sm:px-6 md:hidden">
-          <span
-            aria-hidden="true"
-            className="text-base font-semibold tracking-tight text-foreground"
-          >
-            个人中心
-          </span>
-          <MobileMeHeaderActions />
-        </div>
+        <MobileMeFallbackHeader />
         <MeLoadingSkeleton />
       </>
     );
@@ -605,16 +611,7 @@ export default function MeClient({
   if (!authenticated || !user) {
     return (
       <div>
-        <h1 className="sr-only">个人中心</h1>
-        <div className="sticky top-0 z-40 -mx-3 mb-4 flex items-center justify-between border-b border-border/70 bg-header px-3 py-1.5 pt-[calc(0.375rem+env(safe-area-inset-top))] backdrop-blur-xl sm:-mx-6 sm:px-6 md:hidden">
-          <span
-            aria-hidden="true"
-            className="text-base font-semibold tracking-tight text-foreground"
-          >
-            个人中心
-          </span>
-          <MobileMeHeaderActions />
-        </div>
+        <MobileMeFallbackHeader />
         <div className="mx-auto flex max-w-sm flex-col items-center justify-center px-4 py-14 text-center md:py-24">
           <div className="mb-3.5 flex h-10 w-10 items-center justify-center rounded-full bg-surface text-subtle">
             <User

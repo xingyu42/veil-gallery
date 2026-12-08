@@ -4,11 +4,14 @@ import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { type MouseEvent, useEffect, useRef, useState } from "react";
 import { Compass, Flame, Search, User } from "lucide-react";
-import { scrollPageToTop } from "@/lib/dom-helpers";
+import {
+  scrollPageToTop,
+  subscribeMediaQueryChange,
+} from "@/lib/dom-helpers";
 import { installFeedNavigationTracker } from "@/lib/feed-scroll-cache";
 import { markInAppNavigation } from "@/lib/in-app-navigation";
 
-export const MOBILE_NAV_HIDE_THRESHOLD_PX = 160;
+const MOBILE_NAV_HIDE_THRESHOLD_PX = 160;
 const TOP_ALWAYS_VISIBLE_PX = 16;
 
 export interface MobileNavScrollState {
@@ -56,6 +59,7 @@ const STATIC_TABS = [
 
 export default function MobileBottomNav() {
   const pathname = usePathname() ?? "/";
+  const isAdmin = pathname.startsWith("/admin");
   const [visible, setVisible] = useState(true);
   const scrollStateRef = useRef<MobileNavScrollState>({
     lastY: 0,
@@ -83,7 +87,13 @@ export default function MobileBottomNav() {
   }, [activeIndex]);
 
   useEffect(() => {
-    installFeedNavigationTracker();
+    if (!isAdmin) {
+      installFeedNavigationTracker();
+    }
+  }, [isAdmin]);
+
+  useEffect(() => {
+    if (isAdmin) return;
     const initialY =
       typeof window !== "undefined" ? Math.max(0, window.scrollY || 0) : 0;
     scrollStateRef.current = {
@@ -92,16 +102,10 @@ export default function MobileBottomNav() {
       visible: true,
     };
     setVisible(true);
-  }, [pathname]);
+  }, [pathname, isAdmin]);
 
   useEffect(() => {
-    if (typeof window === "undefined") return;
-    if (pathname.startsWith("/admin")) return;
-
-    const desktopMq =
-      typeof window.matchMedia === "function"
-        ? window.matchMedia("(min-width: 768px)")
-        : null;
+    if (typeof window === "undefined" || isAdmin) return;
 
     let rafId: number | null = null;
     let listening = false;
@@ -149,7 +153,10 @@ export default function MobileBottomNav() {
     };
 
     const syncViewportBinding = () => {
-      const isDesktop = Boolean(desktopMq?.matches);
+      const isDesktop = Boolean(
+        typeof window.matchMedia === "function" &&
+          window.matchMedia("(min-width: 768px)").matches
+      );
       if (!isDesktop) {
         attachScroll();
       } else {
@@ -164,18 +171,21 @@ export default function MobileBottomNav() {
     };
 
     syncViewportBinding();
-    desktopMq?.addEventListener?.("change", syncViewportBinding);
+    const unsubscribe = subscribeMediaQueryChange(
+      "(min-width: 768px)",
+      syncViewportBinding
+    );
 
     return () => {
-      desktopMq?.removeEventListener?.("change", syncViewportBinding);
+      unsubscribe();
       detachScroll();
     };
-  }, [pathname]);
+  }, [isAdmin]);
 
   useEffect(() => {
     if (typeof document === "undefined") return;
     const root = document.documentElement;
-    if (pathname.startsWith("/admin")) {
+    if (isAdmin) {
       root.style.setProperty("--mobile-nav-offset", "0px");
       return;
     }
@@ -183,9 +193,9 @@ export default function MobileBottomNav() {
     return () => {
       root.style.removeProperty("--mobile-nav-offset");
     };
-  }, [pathname, visible]);
+  }, [isAdmin, visible]);
 
-  if (pathname.startsWith("/admin")) {
+  if (isAdmin) {
     return null;
   }
 

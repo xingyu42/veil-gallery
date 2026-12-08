@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import {
   type FormEvent,
+  type MouseEvent,
   useCallback,
   useEffect,
   useRef,
@@ -21,6 +22,7 @@ import SearchHistoryDropdown, {
   useSearchHistoryListbox,
 } from "./SearchHistoryDropdown";
 import TagAutocompleteInput from "./TagAutocompleteInput";
+import { subscribeMediaQueryChange } from "@/lib/dom-helpers";
 import { parseGalleryTitle } from "@/lib/gallery-title";
 import {
   buildSearchFeedCacheKey,
@@ -66,8 +68,6 @@ interface SearchFeedSnapshot {
   hasMore: boolean;
   total: number;
   exactGallery: GalleryListItem | null;
-  matchedTags: TagItem[];
-  matchedCategories: CategoryItem[];
 }
 
 interface SearchClientProps {
@@ -75,11 +75,20 @@ interface SearchClientProps {
   initialCategory?: string;
   initialTags?: string[];
   initialSort: SearchSort;
-  initialFilterOpen?: boolean;
   initialData: SearchPageData | null;
   categories?: CategoryItem[];
   popularTags?: TagItem[];
   initialError: string | null;
+}
+
+function isPlainLeftClick(event: MouseEvent): boolean {
+  return !(
+    event.metaKey ||
+    event.ctrlKey ||
+    event.shiftKey ||
+    event.altKey ||
+    event.button !== 0
+  );
 }
 
 function normalizeTagKey(tag: string): string {
@@ -128,12 +137,246 @@ function buildSearchPageUrl(
   return qs ? `/search?${qs}` : "/search";
 }
 
+interface SearchFilterDialogProps {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  category: string;
+  categoryOptions: readonly CategoryItem[];
+  tags: readonly string[];
+  popularTags: readonly TagItem[];
+  hasFilters: boolean;
+  total: number;
+  onCategoryChange: (nextCategory: string) => void;
+  onAddTag: (rawTag: string) => void;
+  onRemoveTag: (tagToRemove: string) => void;
+  onRemoveLastTag: () => void;
+  onClearAll: () => void;
+}
+
+function SearchFilterDialog({
+  open,
+  onOpenChange,
+  category,
+  categoryOptions,
+  tags,
+  popularTags,
+  hasFilters,
+  total,
+  onCategoryChange,
+  onAddTag,
+  onRemoveTag,
+  onRemoveLastTag,
+  onClearAll,
+}: SearchFilterDialogProps) {
+  const [isDesktopViewport, setIsDesktopViewport] = useState(false);
+  const [showAllSheetCategories, setShowAllSheetCategories] = useState(false);
+
+  useEffect(() => {
+    if (
+      typeof window === "undefined" ||
+      typeof window.matchMedia !== "function"
+    ) {
+      return;
+    }
+    const sync = () => {
+      const next = window.matchMedia("(min-width: 768px)").matches;
+      setIsDesktopViewport((prev) => (prev === next ? prev : next));
+    };
+    sync();
+    return subscribeMediaQueryChange("(min-width: 768px)", sync);
+  }, []);
+
+  const selectedTagKeys = new Set(tags.map(normalizeTagKey));
+  const unselectedPopularTags = popularTags
+    .filter((tag) => !selectedTagKeys.has(normalizeTagKey(tag.name)))
+    .slice(0, 12);
+
+  const baseSheetCategories = categoryOptions.slice(0, 9);
+  const activeExtraCategory =
+    category && !baseSheetCategories.some((item) => item.name === category)
+      ? categoryOptions.find((item) => item.name === category)
+      : undefined;
+  const visibleSheetCategories = showAllSheetCategories
+    ? categoryOptions
+    : activeExtraCategory
+      ? [...baseSheetCategories, activeExtraCategory]
+      : baseSheetCategories;
+  const hiddenCategoryCount =
+    categoryOptions.length - visibleSheetCategories.length;
+
+  return (
+    <ModalDialog
+      open={open}
+      onOpenChange={onOpenChange}
+      placement={isDesktopViewport ? "center" : "bottom"}
+      contentClassName={
+        isDesktopViewport ? "max-w-lg! bg-surface! p-5!" : ""
+      }
+      title="筛选图集"
+      closeLabel="关闭筛选面板"
+    >
+      <div className="mt-4 space-y-5">
+        <section aria-label="分类筛选">
+          <h3 className="mb-2 text-xs font-medium text-muted">分类</h3>
+          <div className="flex flex-wrap gap-1.5">
+            <button
+              type="button"
+              onClick={() => onCategoryChange("")}
+              aria-pressed={!category}
+              className={`rounded-full px-3 py-1.5 text-xs transition-colors duration-150 ${
+                !category
+                  ? "bg-accent font-medium text-accent-foreground"
+                  : "bg-background text-muted hover:bg-surface-hover hover:text-foreground"
+              }`}
+            >
+              全部分类
+            </button>
+            {visibleSheetCategories.map((cat) => {
+              const active = category === cat.name;
+              return (
+                <button
+                  key={cat.name}
+                  type="button"
+                  onClick={() => onCategoryChange(active ? "" : cat.name)}
+                  aria-pressed={active}
+                  className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 text-xs transition-colors duration-150 ${
+                    active
+                      ? "bg-accent font-medium text-accent-foreground"
+                      : "bg-background text-muted hover:bg-surface-hover hover:text-foreground"
+                  }`}
+                >
+                  <span>{cat.name}</span>
+                  {cat.gallery_count > 0 && (
+                    <span
+                      className={`tabular-nums text-[11px] ${
+                        active ? "text-accent-foreground/70" : "text-subtle"
+                      }`}
+                    >
+                      {cat.gallery_count}
+                    </span>
+                  )}
+                </button>
+              );
+            })}
+            {hiddenCategoryCount > 0 && (
+              <button
+                type="button"
+                onClick={() => setShowAllSheetCategories(true)}
+                className="rounded-full border border-border px-3 py-1.5 text-xs text-muted transition-colors hover:bg-surface-hover hover:text-foreground"
+              >
+                更多分类 +{hiddenCategoryCount}
+              </button>
+            )}
+            {showAllSheetCategories && categoryOptions.length > 9 && (
+              <button
+                type="button"
+                onClick={() => setShowAllSheetCategories(false)}
+                className="rounded-full border border-border px-3 py-1.5 text-xs text-muted transition-colors hover:bg-surface-hover hover:text-foreground"
+              >
+                收起
+              </button>
+            )}
+          </div>
+        </section>
+
+        <section aria-label="标签筛选">
+          <div className="mb-2 flex items-center justify-between">
+            <h3 className="text-xs font-medium text-muted">标签</h3>
+            <Link
+              href="/tags"
+              onClick={(e) => {
+                if (!isPlainLeftClick(e)) return;
+                onOpenChange(false);
+                markInAppNavigation();
+              }}
+              className="inline-flex shrink-0 items-center gap-0.5 whitespace-nowrap rounded-full px-2 py-1 text-xs text-muted transition-colors duration-150 ease-[var(--ease-out)] hover:bg-background hover:text-foreground"
+            >
+              <span>全部标签</span>
+              <ChevronRight
+                className="h-3.5 w-3.5"
+                strokeWidth={1.75}
+                aria-hidden="true"
+              />
+            </Link>
+          </div>
+
+          <TagAutocompleteInput
+            selectedTags={tags}
+            popularTags={popularTags}
+            onSelectTag={onAddTag}
+            onRemoveLastTag={onRemoveLastTag}
+            onSubmitSearch={() => onOpenChange(false)}
+            portal={false}
+            className="w-full"
+            inputClassName="w-full! h-10! bg-background!"
+          />
+
+          {tags.length > 0 && (
+            <div className="mt-2.5 flex flex-wrap gap-1.5">
+              {tags.map((tag) => (
+                <button
+                  key={`sheet-selected-${tag}`}
+                  type="button"
+                  onClick={() => onRemoveTag(tag)}
+                  aria-label={`移除标签 ${tag}`}
+                  className="inline-flex items-center gap-1 rounded-full bg-accent px-2.5 py-1 text-xs font-medium text-accent-foreground"
+                >
+                  <span>#{tag}</span>
+                  <X className="h-3 w-3" strokeWidth={2} aria-hidden="true" />
+                </button>
+              ))}
+            </div>
+          )}
+
+          {unselectedPopularTags.length > 0 && (
+            <div className="mt-3">
+              <p className="mb-1.5 text-[11px] text-subtle">热门标签</p>
+              <div className="flex flex-wrap gap-1.5">
+                {unselectedPopularTags.map((tag) => (
+                  <button
+                    key={`sheet-rec-${tag.id}`}
+                    type="button"
+                    onClick={() => onAddTag(tag.name)}
+                    className="inline-flex items-center gap-1.5 rounded-full bg-background px-2.5 py-1 text-xs text-muted transition-colors hover:bg-surface-hover hover:text-foreground"
+                  >
+                    <span>#{tag.name}</span>
+                    <span className="tabular-nums text-[11px] text-subtle">
+                      {tag.gallery_count}
+                    </span>
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+        </section>
+
+        <div className="flex items-center gap-2.5 border-t border-border pt-3.5">
+          <button
+            type="button"
+            disabled={!hasFilters}
+            onClick={onClearAll}
+            className="h-10 rounded-full border border-border px-4 text-xs font-medium text-muted transition-colors hover:bg-surface-hover hover:text-foreground disabled:cursor-not-allowed disabled:opacity-40"
+          >
+            清空筛选
+          </button>
+          <button
+            type="button"
+            onClick={() => onOpenChange(false)}
+            className="h-10 flex-1 rounded-full bg-accent px-4 text-xs font-medium text-accent-foreground transition-opacity hover:opacity-90 active:scale-[0.98]"
+          >
+            查看 {total.toLocaleString()} 套图集
+          </button>
+        </div>
+      </div>
+    </ModalDialog>
+  );
+}
+
 export default function SearchClient({
   initialQuery,
   initialCategory = "",
   initialTags = EMPTY_TAGS,
   initialSort,
-  initialFilterOpen = false,
   initialData,
   categories = EMPTY_CATEGORIES,
   popularTags = EMPTY_POPULAR_TAGS,
@@ -141,9 +384,7 @@ export default function SearchClient({
 }: SearchClientProps) {
   const router = useRouter();
   const { history, addTerm, removeTerm, clearAll } = useSearchHistory();
-  const [filterSheetOpen, setFilterSheetOpen] = useState(initialFilterOpen);
-  const [isDesktopViewport, setIsDesktopViewport] = useState(false);
-  const [showAllSheetCategories, setShowAllSheetCategories] = useState(false);
+  const [filterSheetOpen, setFilterSheetOpen] = useState(false);
   const [query, setQuery] = useState(initialQuery);
   const [category, setCategory] = useState(initialCategory);
   const [tags, setTags] = useState<string[]>(initialTags);
@@ -155,12 +396,6 @@ export default function SearchClient({
   );
   const [exactGallery, setExactGallery] = useState<GalleryListItem | null>(
     initialData?.exact_gallery ?? null
-  );
-  const [matchedTags, setMatchedTags] = useState<TagItem[]>(
-    initialData?.matched_tags ?? []
-  );
-  const [matchedCategories, setMatchedCategories] = useState<CategoryItem[]>(
-    initialData?.matched_categories ?? []
   );
   const [categoryList, setCategoryList] = useState<CategoryItem[]>(categories);
   const [total, setTotal] = useState(initialData?.total ?? 0);
@@ -254,8 +489,6 @@ export default function SearchClient({
             hasMore,
             total,
             exactGallery,
-            matchedTags,
-            matchedCategories,
           }
         : null,
     hasExtraItems: () => items.length > initialCountRef.current,
@@ -293,8 +526,6 @@ export default function SearchClient({
       setHasMore(Boolean(snapshotState.hasMore));
       setTotal(snapshotState.total);
       setExactGallery(snapshotState.exactGallery ?? null);
-      setMatchedTags(snapshotState.matchedTags ?? []);
-      setMatchedCategories(snapshotState.matchedCategories ?? []);
       setError(null);
       setLoadMoreError(null);
       return true;
@@ -364,41 +595,27 @@ export default function SearchClient({
       if (getCurrentRelativeUrl() !== canonicalizeRelativeUrl(nextUrl)) {
         window.history.replaceState(null, "", nextUrl);
       }
-      window.dispatchEvent(
-        new CustomEvent("veil:search-query-sync", { detail: { q: qVal.trim() } })
-      );
     },
     []
   );
 
   useEffect(() => {
-    if (typeof window === "undefined" || typeof window.matchMedia !== "function") {
-      return;
-    }
-    const mq = window.matchMedia("(min-width: 768px)");
-    const sync = () => setIsDesktopViewport(mq.matches);
-    sync();
-    mq.addEventListener?.("change", sync);
-    return () => mq.removeEventListener?.("change", sync);
-  }, []);
-
-  useEffect(() => {
     if (typeof window === "undefined") return;
     const onKeyDown = (event: KeyboardEvent) => {
-      const input = searchInputRef.current;
-      if (!input || input.offsetParent === null) return;
-      const hasOpenOverlay =
-        filterSheetOpen ||
-        Boolean(
-          document.querySelector(
-            '[role="dialog"], [aria-modal="true"], .yarl__root'
-          )
-        );
       if (
         !shouldHandleSearchShortcut(event, {
           activeElement: document.activeElement,
-          hasOpenOverlay,
+          hasOpenOverlay: filterSheetOpen,
         })
+      ) {
+        return;
+      }
+      const input = searchInputRef.current;
+      if (!input || input.offsetParent === null) return;
+      if (
+        document.querySelector(
+          '[role="dialog"], [aria-modal="true"], .yarl__root'
+        )
       ) {
         return;
       }
@@ -493,8 +710,6 @@ export default function SearchClient({
         }
         setItems(data.items);
         setExactGallery(data.exact_gallery ?? null);
-        setMatchedTags(qVal.trim() ? (data.matched_tags ?? []) : []);
-        setMatchedCategories(data.matched_categories ?? []);
         if (Array.isArray(data.categories) && data.categories.length > 0) {
           setCategoryList(data.categories);
         }
@@ -506,8 +721,6 @@ export default function SearchClient({
         if (controller.signal.aborted && !timedOut) return;
         setItems([]);
         setExactGallery(null);
-        setMatchedTags([]);
-        setMatchedCategories([]);
         setTotal(0);
         setOffset(0);
         setHasMore(false);
@@ -678,8 +891,6 @@ export default function SearchClient({
     setSort(initialSort);
     setItems(initialData?.items ?? []);
     setExactGallery(initialData?.exact_gallery ?? null);
-    setMatchedTags(initialData?.matched_tags ?? []);
-    setMatchedCategories(initialData?.matched_categories ?? []);
     setCategoryList(categories);
     setTotal(initialData?.total ?? 0);
     setOffset(initialData?.next_offset ?? initialData?.items.length ?? 0);
@@ -710,20 +921,6 @@ export default function SearchClient({
   ]);
 
   useEffect(() => {
-    const onHeaderNavigate = (event: Event) => {
-      const detail = (event as CustomEvent<{ q?: string }>).detail;
-      const nextQ = detail?.q ?? "";
-      if (debounceRef.current) clearTimeout(debounceRef.current);
-      const current = committedParamsRef.current;
-      setQuery(nextQ);
-      void runSearch(nextQ, current.category, current.tags, current.sort);
-    };
-
-    const onHeaderInput = (event: Event) => {
-      const detail = (event as CustomEvent<{ q?: string }>).detail;
-      setQuery(detail?.q ?? "");
-    };
-
     const onPopState = () => {
       if (window.location.pathname !== "/search") return;
       const { q: nextQ, category: nextCategory, tags: nextTags, sort: nextSort } =
@@ -738,12 +935,8 @@ export default function SearchClient({
       });
     };
 
-    window.addEventListener("veil:search-navigate", onHeaderNavigate);
-    window.addEventListener("veil:search-input", onHeaderInput);
     window.addEventListener("popstate", onPopState);
     return () => {
-      window.removeEventListener("veil:search-navigate", onHeaderNavigate);
-      window.removeEventListener("veil:search-input", onHeaderInput);
       window.removeEventListener("popstate", onPopState);
     };
   }, [runSearch]);
@@ -878,7 +1071,6 @@ export default function SearchClient({
     void runSearch("", "", [], "relevance");
   };
 
-  const selectedTagKeys = new Set(tags.map(normalizeTagKey));
   const hasFilters = Boolean(
     query.trim() || category.trim() || tags.length > 0 || sort !== "relevance"
   );
@@ -925,47 +1117,6 @@ export default function SearchClient({
   });
 
   const drawerFilterCount = (category.trim() ? 1 : 0) + tags.length;
-
-  const unselectedPopularTags = popularTags
-    .filter((tag) => !selectedTagKeys.has(normalizeTagKey(tag.name)))
-    .slice(0, 12);
-
-  const baseSheetCategories = categoryOptions.slice(0, 9);
-  const activeExtraCategory =
-    category && !baseSheetCategories.some((item) => item.name === category)
-      ? categoryOptions.find((item) => item.name === category)
-      : undefined;
-  const visibleSheetCategories = showAllSheetCategories
-    ? categoryOptions
-    : activeExtraCategory
-      ? [...baseSheetCategories, activeExtraCategory]
-      : baseSheetCategories;
-  const hiddenCategoryCount =
-    categoryOptions.length - visibleSheetCategories.length;
-
-  const renderFilterTriggerButton = (extraClassName: string) => (
-    <button
-      type="button"
-      onClick={() => setFilterSheetOpen(true)}
-      aria-label="打开筛选面板"
-      aria-expanded={filterSheetOpen}
-      className={` shrink-0 items-center gap-1.5 rounded-full text-xs font-medium transition-colors duration-150 ease-[var(--ease-out)] active:scale-95 ${
-        drawerFilterCount > 0
-          ? "bg-accent text-accent-foreground"
-          : "bg-surface text-foreground hover:bg-surface-hover"
-      } ${extraClassName}`}
-    >
-      <SlidersHorizontal
-        className="h-3.5 w-3.5"
-        strokeWidth={1.85}
-        aria-hidden="true"
-      />
-      <span>筛选</span>
-      {drawerFilterCount > 0 && (
-        <span className="tabular-nums">{drawerFilterCount}</span>
-      )}
-    </button>
-  );
 
   return (
     <div>
@@ -1028,7 +1179,27 @@ export default function SearchClient({
           </SearchHistoryDropdown>
         </form>
 
-        {renderFilterTriggerButton("inline-flex h-10 px-3.5")}
+        <button
+          type="button"
+          onClick={() => setFilterSheetOpen(true)}
+          aria-label="打开筛选面板"
+          aria-expanded={filterSheetOpen}
+          className={`inline-flex h-10 shrink-0 items-center gap-1.5 rounded-full px-3.5 text-xs font-medium transition-colors duration-150 ease-[var(--ease-out)] active:scale-95 ${
+            drawerFilterCount > 0
+              ? "bg-accent text-accent-foreground"
+              : "bg-surface text-foreground hover:bg-surface-hover"
+          }`}
+        >
+          <SlidersHorizontal
+            className="h-3.5 w-3.5"
+            strokeWidth={1.85}
+            aria-hidden="true"
+          />
+          <span>筛选</span>
+          {drawerFilterCount > 0 && (
+            <span className="tabular-nums">{drawerFilterCount}</span>
+          )}
+        </button>
       </div>
 
       <div className="mb-3.5 flex items-center justify-between gap-2 border-b border-border/70">
@@ -1127,180 +1298,21 @@ export default function SearchClient({
         </div>
       )}
 
-      <ModalDialog
+      <SearchFilterDialog
         open={filterSheetOpen}
         onOpenChange={setFilterSheetOpen}
-        placement={isDesktopViewport ? "center" : "bottom"}
-        contentClassName={
-          isDesktopViewport ? "max-w-lg! bg-surface! p-5!" : ""
-        }
-        title="筛选图集"
-        closeLabel="关闭筛选面板"
-      >
-        <div className="mt-4 space-y-5">
-          <section aria-label="分类筛选">
-            <h3 className="mb-2 text-xs font-medium text-muted">分类</h3>
-            <div className="flex flex-wrap gap-1.5">
-              <button
-                type="button"
-                onClick={() => handleCategoryChange("")}
-                aria-pressed={!category}
-                className={`rounded-full px-3 py-1.5 text-xs transition-colors duration-150 ${
-                  !category
-                    ? "bg-accent font-medium text-accent-foreground"
-                    : "bg-background text-muted hover:bg-surface-hover hover:text-foreground"
-                }`}
-              >
-                全部分类
-              </button>
-              {visibleSheetCategories.map((cat) => {
-                const active = category === cat.name;
-                return (
-                  <button
-                    key={cat.name}
-                    type="button"
-                    onClick={() =>
-                      handleCategoryChange(active ? "" : cat.name)
-                    }
-                    aria-pressed={active}
-                    className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 text-xs transition-colors duration-150 ${
-                      active
-                        ? "bg-accent font-medium text-accent-foreground"
-                        : "bg-background text-muted hover:bg-surface-hover hover:text-foreground"
-                    }`}
-                  >
-                    <span>{cat.name}</span>
-                    {cat.gallery_count > 0 && (
-                      <span
-                        className={`tabular-nums text-[11px] ${
-                          active ? "text-accent-foreground/70" : "text-subtle"
-                        }`}
-                      >
-                        {cat.gallery_count}
-                      </span>
-                    )}
-                  </button>
-                );
-              })}
-              {hiddenCategoryCount > 0 && (
-                <button
-                  type="button"
-                  onClick={() => setShowAllSheetCategories(true)}
-                  className="rounded-full border border-border px-3 py-1.5 text-xs text-muted transition-colors hover:bg-surface-hover hover:text-foreground"
-                >
-                  更多分类 +{hiddenCategoryCount}
-                </button>
-              )}
-              {showAllSheetCategories && categoryOptions.length > 9 && (
-                <button
-                  type="button"
-                  onClick={() => setShowAllSheetCategories(false)}
-                  className="rounded-full border border-border px-3 py-1.5 text-xs text-muted transition-colors hover:bg-surface-hover hover:text-foreground"
-                >
-                  收起
-                </button>
-              )}
-            </div>
-          </section>
-
-          <section aria-label="标签筛选">
-            <div className="mb-2 flex items-center justify-between">
-              <h3 className="text-xs font-medium text-muted">标签</h3>
-              <Link
-                href="/tags"
-                onClick={(e) => {
-                  if (
-                    e.metaKey ||
-                    e.ctrlKey ||
-                    e.shiftKey ||
-                    e.altKey ||
-                    e.button !== 0
-                  ) {
-                    return;
-                  }
-                  setFilterSheetOpen(false);
-                  markInAppNavigation();
-                }}
-                className="inline-flex shrink-0 items-center gap-0.5 whitespace-nowrap rounded-full px-2 py-1 text-xs text-muted transition-colors duration-150 ease-[var(--ease-out)] hover:bg-background hover:text-foreground"
-              >
-                <span>全部标签</span>
-                <ChevronRight
-                  className="h-3.5 w-3.5"
-                  strokeWidth={1.75}
-                  aria-hidden="true"
-                />
-              </Link>
-            </div>
-
-            <TagAutocompleteInput
-              selectedTags={tags}
-              popularTags={popularTags}
-              onSelectTag={handleAddTag}
-              onRemoveLastTag={handleRemoveLastTag}
-              onSubmitSearch={() => setFilterSheetOpen(false)}
-              portal={false}
-              className="w-full"
-              inputClassName="w-full! h-10! bg-background!"
-            />
-
-            {tags.length > 0 && (
-              <div className="mt-2.5 flex flex-wrap gap-1.5">
-                {tags.map((tag) => (
-                  <button
-                    key={`sheet-selected-${tag}`}
-                    type="button"
-                    onClick={() => handleRemoveTag(tag)}
-                    aria-label={`移除标签 ${tag}`}
-                    className="inline-flex items-center gap-1 rounded-full bg-accent px-2.5 py-1 text-xs font-medium text-accent-foreground"
-                  >
-                    <span>#{tag}</span>
-                    <X className="h-3 w-3" strokeWidth={2} aria-hidden="true" />
-                  </button>
-                ))}
-              </div>
-            )}
-
-            {unselectedPopularTags.length > 0 && (
-              <div className="mt-3">
-                <p className="mb-1.5 text-[11px] text-subtle">热门标签</p>
-                <div className="flex flex-wrap gap-1.5">
-                  {unselectedPopularTags.map((tag) => (
-                    <button
-                      key={`sheet-rec-${tag.id}`}
-                      type="button"
-                      onClick={() => handleAddTag(tag.name)}
-                      className="inline-flex items-center gap-1.5 rounded-full bg-background px-2.5 py-1 text-xs text-muted transition-colors hover:bg-surface-hover hover:text-foreground"
-                    >
-                      <span>#{tag.name}</span>
-                      <span className="tabular-nums text-[11px] text-subtle">
-                        {tag.gallery_count}
-                      </span>
-                    </button>
-                  ))}
-                </div>
-              </div>
-            )}
-          </section>
-
-          <div className="flex items-center gap-2.5 border-t border-border pt-3.5">
-            <button
-              type="button"
-              disabled={!hasFilters}
-              onClick={handleClearAll}
-              className="h-10 rounded-full border border-border px-4 text-xs font-medium text-muted transition-colors hover:bg-surface-hover hover:text-foreground disabled:cursor-not-allowed disabled:opacity-40"
-            >
-              清空筛选
-            </button>
-            <button
-              type="button"
-              onClick={() => setFilterSheetOpen(false)}
-              className="h-10 flex-1 rounded-full bg-accent px-4 text-xs font-medium text-accent-foreground transition-opacity hover:opacity-90 active:scale-[0.98]"
-            >
-              查看 {total.toLocaleString()} 套图集
-            </button>
-          </div>
-        </div>
-      </ModalDialog>
+        category={category}
+        categoryOptions={categoryOptions}
+        tags={tags}
+        popularTags={popularTags}
+        hasFilters={hasFilters}
+        total={total}
+        onCategoryChange={handleCategoryChange}
+        onAddTag={handleAddTag}
+        onRemoveTag={handleRemoveTag}
+        onRemoveLastTag={handleRemoveLastTag}
+        onClearAll={handleClearAll}
+      />
 
       {!error && exactGallery && query.trim() && (() => {
         const parsed = parseGalleryTitle(
@@ -1337,15 +1349,7 @@ export default function SearchClient({
             <Link
               href={`/gallery/${exactGallery.id}`}
               onClick={(e) => {
-                if (
-                  e.metaKey ||
-                  e.ctrlKey ||
-                  e.shiftKey ||
-                  e.altKey ||
-                  e.button !== 0
-                ) {
-                  return;
-                }
+                if (!isPlainLeftClick(e)) return;
                 notifyBeforeFeedLeave();
                 markInAppNavigation();
               }}

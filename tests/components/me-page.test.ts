@@ -41,7 +41,6 @@ vi.mock("react", async (importOriginal) => {
           typeof initial === "function" ? (initial as () => S)() : initial;
       }
       const setState = (next: S | ((prev: S) => S)) => {
-        // React 19 defers state updater functions until the next render commit.
         hookHarness.pendingSetters.push(() => {
           const prev = hookHarness.stateSlots[idx] as S;
           hookHarness.stateSlots[idx] =
@@ -155,8 +154,8 @@ import MasonryGrid from "@/components/MasonryGrid";
 import MeClient, {
   ClearHistoryDialog,
   CollectionSection,
-  useMeCollection,
 } from "@/components/MeClient";
+import { useMeCollection } from "@/lib/use-me-collection";
 import {
   DeleteAccountDialog,
   MeSettingsPanel,
@@ -386,6 +385,8 @@ describe("MePage (/me) & MeClient", () => {
     );
     expect(bookmarksHtml).toContain("我的收藏");
     expect(bookmarksHtml).toContain('role="tabpanel"');
+    expect(bookmarksHtml).toContain('role="status"');
+    expect(bookmarksHtml).toContain("正在加载图集");
 
     const likesHtml = renderToStaticMarkup(
       createElement(
@@ -402,6 +403,8 @@ describe("MePage (/me) & MeClient", () => {
     );
     expect(likesHtml).toContain("赞过的图集");
     expect(likesHtml).toContain('role="tabpanel"');
+    expect(likesHtml).toContain('role="status"');
+    expect(likesHtml).toContain("正在加载图集");
   });
 
   it("renders history tab with Radix Switch, paused note, clear button, remove itemAction, and zero image progress", () => {

@@ -455,8 +455,9 @@ export function MeSettingsPanel() {
   const [passwordError, setPasswordError] = useState<string | null>(null);
   const [passwordNotice, setPasswordNotice] = useState<string | null>(null);
 
-  const [logoutPending, setLogoutPending] = useState(false);
-  const [logoutAllPending, setLogoutAllPending] = useState(false);
+  const [logoutScopePending, setLogoutScopePending] = useState<
+    "current" | "all" | null
+  >(null);
   const [logoutAllError, setLogoutAllError] = useState<string | null>(null);
 
   const [deleteDialogOpen, setDeleteDialogOpen] = useState(false);
@@ -604,26 +605,18 @@ export function MeSettingsPanel() {
     }
   };
 
-  const handleLogoutCurrent = async () => {
-    if (logoutPending || logoutAllPending) return;
-    setLogoutPending(true);
+  const handleLogout = async (scope: "current" | "all") => {
+    if (logoutScopePending !== null) return;
+    setLogoutScopePending(scope);
     setLogoutAllError(null);
     try {
-      const ok = await logout();
-      if (!ok) {
-        setLogoutAllError("退出登录失败，请稍后重试");
+      if (scope === "current") {
+        const ok = await logout();
+        if (!ok) {
+          setLogoutAllError("退出登录失败，请稍后重试");
+        }
+        return;
       }
-    } finally {
-      setLogoutPending(false);
-    }
-  };
-
-  const handleLogoutAll = async () => {
-    if (logoutAllPending || logoutPending) return;
-    setLogoutAllPending(true);
-    setLogoutAllError(null);
-
-    try {
       const res = await logoutAllMeSessions();
       if (!res.ok && !res.unauthorized) {
         setLogoutAllError(res.error);
@@ -631,7 +624,7 @@ export function MeSettingsPanel() {
       }
       setAuthenticatedUser(null);
     } finally {
-      setLogoutAllPending(false);
+      setLogoutScopePending(null);
     }
   };
 
@@ -856,32 +849,27 @@ export function MeSettingsPanel() {
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
-            <button
-              type="button"
-              disabled={logoutPending || logoutAllPending}
-              onClick={() => void handleLogoutCurrent()}
-              className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-full border border-border bg-surface px-4 text-xs font-medium text-foreground transition-colors duration-150 ease-[var(--ease-out)] hover:bg-surface-hover active:scale-95 disabled:opacity-60"
-            >
-              {logoutPending ? (
-                <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
-              ) : (
-                <LogOut className="h-3.5 w-3.5 text-muted" strokeWidth={1.75} aria-hidden="true" />
-              )}
-              <span>退出登录</span>
-            </button>
-            <button
-              type="button"
-              disabled={logoutAllPending || logoutPending}
-              onClick={() => void handleLogoutAll()}
-              className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-full border border-border bg-surface px-4 text-xs font-medium text-foreground transition-colors duration-150 ease-[var(--ease-out)] hover:bg-surface-hover active:scale-95 disabled:opacity-60"
-            >
-              {logoutAllPending ? (
-                <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
-              ) : (
-                <LogOut className="h-3.5 w-3.5 text-muted" strokeWidth={1.75} aria-hidden="true" />
-              )}
-              <span>全部设备下线</span>
-            </button>
+            {(
+              [
+                { scope: "current", label: "退出登录" },
+                { scope: "all", label: "全部设备下线" },
+              ] as const
+            ).map(({ scope, label }) => (
+              <button
+                key={scope}
+                type="button"
+                disabled={logoutScopePending !== null}
+                onClick={() => void handleLogout(scope)}
+                className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-full border border-border bg-surface px-4 text-xs font-medium text-foreground transition-colors duration-150 ease-[var(--ease-out)] hover:bg-surface-hover active:scale-95 disabled:opacity-60"
+              >
+                {logoutScopePending === scope ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                ) : (
+                  <LogOut className="h-3.5 w-3.5 text-muted" strokeWidth={1.75} aria-hidden="true" />
+                )}
+                <span>{label}</span>
+              </button>
+            ))}
           </div>
         </div>
         {logoutAllError && (
