@@ -318,6 +318,7 @@ describe("MePage (/me) & MeClient", () => {
     expect(html).toContain('role="tab"');
     expect(html).toContain('role="tabpanel"');
     expect(html).toMatch(/aria-selected="true"[^>]*>赞过的图集/);
+    expect(html).toContain("data-[state=active]:after:-bottom-px");
     expect(html).toContain('aria-label="切换明暗主题"');
     expect(html).not.toContain('href="/admin"');
 
@@ -497,7 +498,8 @@ describe("MePage (/me) & MeClient", () => {
     expect(emailDisabledHtml).toContain("退出登录");
     expect(emailDisabledHtml).toContain("全部设备下线");
     expect(emailDisabledHtml).toContain("注销账号");
-    expect(emailDisabledHtml).toContain("divide-y divide-border border-y border-border");
+    expect(emailDisabledHtml).toContain("mx-auto max-w-2xl divide-y divide-border");
+    expect(emailDisabledHtml).not.toContain("border-y border-border");
     expect(emailDisabledHtml).not.toContain("rounded-xl border border-border bg-surface p-5");
     expect(emailDisabledHtml).toMatch(/<button[^>]*>注销账号<\/button>/);
     expect(emailDisabledHtml).not.toMatch(/<button[^>]*disabled=""[^>]*>注销账号<\/button>/);
@@ -535,6 +537,9 @@ describe("MePage (/me) & MeClient", () => {
     );
     expect(unboundEmailHtml).toContain("绑定邮箱");
     expect(unboundEmailHtml).toContain("发送验证码");
+    expect(unboundEmailHtml).toContain("h-10 w-full min-w-0");
+    expect(unboundEmailHtml).toContain("sm:flex-1");
+    expect(unboundEmailHtml).not.toContain("h-10 min-w-0 flex-1");
     expect(unboundEmailHtml).not.toContain("解除绑定");
 
     const boundEmailHtml = renderToStaticMarkup(
@@ -791,7 +796,9 @@ describe("MePage (/me) & MeClient", () => {
         endLabel: (count: number) => `已加载全部 ${count} 套收藏图集`,
       })
     );
+    expect(emptyHtml).toContain("max-w-sm");
     expect(emptyHtml).toContain("py-14");
+    expect(emptyHtml).not.toContain("rounded-xl border border-border bg-surface");
     expect(emptyHtml).not.toContain("py-20");
 
     const errorHtml = renderToStaticMarkup(

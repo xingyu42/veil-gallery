@@ -414,10 +414,19 @@ export default function GalleryCard({
           </h2>
           {openInNewTab && <span className="sr-only">（在新标签页打开）</span>}
         </Link>
-        <div className="flex shrink-0 items-center gap-1">
-          <span className="text-[11px] tabular-nums text-subtle">
-            {gallery.image_count}P
-          </span>
+        <span className="hidden shrink-0 text-[11px] tabular-nums text-subtle md:inline [@media(hover:none)]:hidden">
+          {gallery.image_count}P
+        </span>
+      </div>
+
+      <div className="mt-1 flex items-center justify-between gap-1.5 px-0.5 md:hidden [@media(hover:none)]:flex">
+        <div className="flex min-w-0 items-center gap-1.5 text-[11px] leading-tight text-subtle">
+          {brandIssueLabel && (
+            <span className="min-w-0 truncate">{brandIssueLabel}</span>
+          )}
+          <span className="shrink-0 tabular-nums">{gallery.image_count}P</span>
+        </div>
+        <div className="flex shrink-0 items-center gap-0.5">
           {itemAction && (
             <button
               type="button"
@@ -425,7 +434,7 @@ export default function GalleryCard({
               onClick={() => itemAction.onTrigger(gallery.id)}
               aria-label={itemActionAriaLabel}
               title={itemAction.label}
-              className="relative z-20 -my-1.5 flex h-9 w-9 items-center justify-center rounded-full text-subtle transition-colors duration-150 ease-[var(--ease-out)] hover:text-foreground active:scale-95 disabled:opacity-60 md:hidden [@media(hover:none)]:flex"
+              className="relative z-20 -mt-1 -mb-1.5 flex h-8 w-8 items-center justify-center rounded-full text-subtle transition-colors duration-150 ease-[var(--ease-out)] hover:text-foreground active:scale-95 disabled:opacity-60"
             >
               {itemAction.kind === "unlike" ? (
                 <Heart
@@ -448,7 +457,7 @@ export default function GalleryCard({
             aria-label={saved ? `取消收藏 ${parsed.primaryTitle}` : `收藏 ${parsed.primaryTitle}`}
             aria-pressed={saved}
             title={saved ? "取消收藏" : "收藏图集"}
-            className="relative z-20 -my-1.5 -mr-1.5 flex h-9 w-9 items-center justify-center rounded-full text-subtle transition-colors duration-150 ease-[var(--ease-out)] hover:text-foreground active:scale-95 md:hidden [@media(hover:none)]:flex"
+            className="relative z-20 -mt-1 -mb-1.5 -mr-1.5 flex h-8 w-8 items-center justify-center rounded-full text-subtle transition-colors duration-150 ease-[var(--ease-out)] hover:text-foreground active:scale-95"
           >
             <Bookmark
               className={`h-3.5 w-3.5 ${saved ? "fill-saved text-saved" : "text-muted"}`}
@@ -458,12 +467,6 @@ export default function GalleryCard({
           </button>
         </div>
       </div>
-
-      {brandIssueLabel && (
-        <p className="mt-0.5 truncate px-0.5 text-[11px] leading-tight text-subtle md:hidden [@media(hover:none)]:block">
-          {brandIssueLabel}
-        </p>
-      )}
     </article>
   );
 }

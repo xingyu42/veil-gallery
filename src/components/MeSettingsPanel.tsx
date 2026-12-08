@@ -102,7 +102,7 @@ function EmailVerificationSection({
         >
           {isRebinding ? "新邮箱地址" : "邮箱地址"}
         </label>
-        <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
+        <div className="flex flex-col items-start gap-2.5 sm:flex-row sm:items-center sm:gap-2">
           <input
             id={emailFieldId}
             name="email"
@@ -112,13 +112,13 @@ function EmailVerificationSection({
             onChange={(e) => onEmailInputChange(e.target.value)}
             placeholder="name@example.com"
             disabled={submitting}
-            className="h-10 min-w-0 flex-1 rounded-lg border border-border bg-surface px-3 text-sm text-foreground placeholder:text-subtle transition-colors duration-150 ease-[var(--ease-out)] hover:bg-surface-hover focus:bg-surface-hover disabled:opacity-60"
+            className="h-10 w-full min-w-0 rounded-lg border border-border bg-surface px-3 text-sm text-foreground placeholder:text-subtle transition-colors duration-150 ease-[var(--ease-out)] hover:bg-surface-hover focus:bg-surface-hover disabled:opacity-60 sm:flex-1"
           />
           <button
             type="button"
             onClick={onRequestCode}
             disabled={submitting || resendCooldown > 0}
-            className="inline-flex h-9 shrink-0 items-center justify-center rounded-full border border-border bg-surface px-4 text-xs font-medium tabular-nums text-foreground transition-colors duration-150 ease-[var(--ease-out)] hover:bg-surface-hover active:scale-95 disabled:opacity-50"
+            className="inline-flex h-9 shrink-0 items-center justify-center rounded-full border border-border bg-surface px-4 text-xs font-medium tabular-nums text-foreground transition-colors duration-150 ease-[var(--ease-out)] hover:bg-surface-hover active:scale-95 disabled:opacity-50 sm:h-10"
           >
             {resendCooldown > 0 ? `重新发送 (${resendCooldown}s)` : "发送验证码"}
           </button>
@@ -133,7 +133,7 @@ function EmailVerificationSection({
           >
             6 位验证码
           </label>
-          <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
+          <div className="flex flex-col items-start gap-2.5 sm:flex-row sm:items-center sm:gap-2">
             <input
               id={emailCodeId}
               name="code"
@@ -145,12 +145,12 @@ function EmailVerificationSection({
               onChange={(e) => onEmailCodeChange(e.target.value)}
               placeholder="请输入 6 位数字验证码"
               disabled={submitting}
-              className="h-10 min-w-0 flex-1 rounded-lg border border-border bg-surface px-3 font-mono text-sm tabular-nums text-foreground placeholder:font-sans placeholder:text-subtle transition-colors duration-150 ease-[var(--ease-out)] hover:bg-surface-hover focus:bg-surface-hover disabled:opacity-60"
+              className="h-10 w-full min-w-0 rounded-lg border border-border bg-surface px-3 font-mono text-sm tabular-nums text-foreground placeholder:font-sans placeholder:text-subtle transition-colors duration-150 ease-[var(--ease-out)] hover:bg-surface-hover focus:bg-surface-hover disabled:opacity-60 sm:flex-1"
             />
             <button
               type="submit"
               disabled={submitting}
-              className="inline-flex h-9 shrink-0 items-center justify-center gap-1.5 rounded-full bg-accent px-4 text-xs font-medium text-accent-foreground transition-opacity duration-150 ease-[var(--ease-out)] hover:opacity-90 active:scale-95 disabled:opacity-60"
+              className="inline-flex h-9 shrink-0 items-center justify-center gap-1.5 rounded-full bg-accent px-4 text-xs font-medium text-accent-foreground transition-opacity duration-150 ease-[var(--ease-out)] hover:opacity-90 active:scale-95 disabled:opacity-60 sm:h-10"
             >
               {submitting && (
                 <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
@@ -636,8 +636,8 @@ export function MeSettingsPanel() {
   };
 
   return (
-    <div className="mx-auto max-w-2xl divide-y divide-border border-y border-border">
-      <section className="py-5 first:pt-4 last:pb-6">
+    <div className="mx-auto max-w-2xl divide-y divide-border">
+      <section className="py-5 first:pt-2 last:pb-6">
         <h2 className="text-sm font-semibold text-foreground">基本信息</h2>
         <dl className="mt-3.5 grid grid-cols-1 gap-3 text-xs sm:grid-cols-2">
           <div>

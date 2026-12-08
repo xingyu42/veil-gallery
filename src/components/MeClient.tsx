@@ -150,13 +150,13 @@ export function CollectionSection({
     return (
       <div
         role="alert"
-        className="rounded-xl border border-border bg-surface px-4 py-14 text-center"
+        className="mx-auto flex max-w-sm flex-col items-center justify-center px-4 py-14 text-center md:py-24"
       >
         <p className="text-sm text-muted">{collection.error}</p>
         <button
           type="button"
           onClick={() => void collection.reload()}
-          className="mt-4 rounded-full bg-accent px-4 py-2 text-xs font-medium text-accent-foreground transition-opacity duration-150 ease-[var(--ease-out)] hover:opacity-90 active:scale-95"
+          className="mt-4 inline-flex h-9 items-center rounded-full bg-accent px-4 text-xs font-medium text-accent-foreground transition-opacity duration-150 ease-[var(--ease-out)] hover:opacity-90 active:scale-95"
         >
           重试
         </button>
@@ -166,13 +166,19 @@ export function CollectionSection({
 
   if (collection.items.length === 0) {
     return (
-      <div className="flex flex-col items-center justify-center rounded-xl border border-border bg-surface px-4 py-14 text-center">
-        {emptyIcon}
-        <p className="text-sm text-foreground">{emptyTitle}</p>
-        <p className="mt-1 text-xs text-subtle">{emptyDescription}</p>
+      <div className="mx-auto flex max-w-sm flex-col items-center justify-center px-4 py-14 text-center md:py-24">
+        {emptyIcon && (
+          <div className="mb-3.5 flex h-10 w-10 items-center justify-center rounded-full bg-surface text-subtle">
+            {emptyIcon}
+          </div>
+        )}
+        <p className="text-sm font-medium text-foreground">{emptyTitle}</p>
+        <p className="mt-1.5 max-w-xs text-xs leading-relaxed text-subtle">
+          {emptyDescription}
+        </p>
         <Link
           href="/"
-          className="mt-5 inline-flex items-center rounded-full bg-accent px-4 py-2 text-xs font-medium text-accent-foreground transition-opacity duration-150 ease-[var(--ease-out)] hover:opacity-90 active:scale-95"
+          className="mt-5 inline-flex h-9 items-center rounded-full bg-accent px-4 text-xs font-medium text-accent-foreground transition-opacity duration-150 ease-[var(--ease-out)] hover:opacity-90 active:scale-95"
         >
           去发现图集
         </Link>
@@ -609,30 +615,32 @@ export default function MeClient({
           </span>
           <MobileMeHeaderActions />
         </div>
-        <div className="flex flex-col items-center justify-center rounded-xl border border-border bg-surface px-4 py-14 text-center">
-          <User
-            className="mb-3 h-5 w-5 text-subtle"
-            strokeWidth={1.75}
-            aria-hidden="true"
-          />
-          <p className="text-sm text-foreground">
+        <div className="mx-auto flex max-w-sm flex-col items-center justify-center px-4 py-14 text-center md:py-24">
+          <div className="mb-3.5 flex h-10 w-10 items-center justify-center rounded-full bg-surface text-subtle">
+            <User
+              className="h-5 w-5"
+              strokeWidth={1.75}
+              aria-hidden="true"
+            />
+          </div>
+          <p className="text-sm font-medium text-foreground">
             登录后查看个人收藏、喜欢与观看历史
           </p>
-          <p className="mt-1 text-xs text-subtle">
+          <p className="mt-1.5 max-w-xs text-xs leading-relaxed text-subtle">
             登录或注册后即可跨设备同步你的收藏、喜欢与观看记录
           </p>
           <div className="mt-5 flex items-center gap-2.5">
             <button
               type="button"
               onClick={() => openAuthModal("login")}
-              className="rounded-full bg-accent px-4 py-2 text-xs font-medium text-accent-foreground transition-opacity duration-150 ease-[var(--ease-out)] hover:opacity-90 active:scale-95"
+              className="inline-flex h-9 items-center rounded-full bg-accent px-4 text-xs font-medium text-accent-foreground transition-opacity duration-150 ease-[var(--ease-out)] hover:opacity-90 active:scale-95"
             >
               登录
             </button>
             <button
               type="button"
               onClick={() => openAuthModal("register")}
-              className="rounded-full bg-background px-4 py-2 text-xs font-medium text-foreground transition-colors duration-150 ease-[var(--ease-out)] hover:bg-surface-hover active:scale-95"
+              className="inline-flex h-9 items-center rounded-full border border-border bg-surface px-4 text-xs font-medium text-foreground transition-colors duration-150 ease-[var(--ease-out)] hover:bg-surface-hover active:scale-95"
             >
               注册
             </button>
@@ -653,7 +661,7 @@ export default function MeClient({
 
   return (
     <Tabs.Root value={activeTab} onValueChange={handleTabChange}>
-      <div className="sticky top-0 z-40 -mx-3 mb-4 border-b border-border/70 bg-header px-3 pt-[calc(0.375rem+env(safe-area-inset-top))] backdrop-blur-xl sm:-mx-6 sm:px-6 md:static md:mx-0 md:flex md:flex-nowrap md:items-center md:justify-between md:gap-5 md:bg-transparent md:px-0 md:pb-1 md:pt-0 md:backdrop-blur-none">
+      <div className="sticky top-0 z-40 -mx-3 mb-4 border-b border-border/70 bg-header px-3 pt-[calc(0.375rem+env(safe-area-inset-top))] backdrop-blur-xl sm:-mx-6 sm:px-6 md:static md:mx-0 md:flex md:flex-nowrap md:items-center md:justify-between md:gap-6 md:bg-transparent md:px-0 md:pt-0 md:backdrop-blur-none">
         <div className="flex items-center justify-between gap-3 md:contents">
           <h1 className="shrink-0 text-base font-semibold tracking-tight text-foreground md:order-1 md:text-xl">
             个人中心
@@ -671,13 +679,13 @@ export default function MeClient({
 
         <Tabs.List
           aria-label="个人中心栏目"
-          className="mt-1 grid w-full grid-cols-4 gap-1 py-0.5 text-[13px] md:order-2 md:mt-0 md:flex md:w-auto md:flex-1 md:items-center md:gap-5"
+          className="mt-0.5 grid w-full grid-cols-4 gap-1 text-[13px] md:order-2 md:mt-0 md:flex md:w-auto md:flex-1 md:items-center md:gap-5"
         >
           {ME_TABS.map((tab) => (
             <Tabs.Trigger
               key={tab}
               value={tab}
-              className="relative whitespace-nowrap rounded-sm px-1 py-2 text-center text-muted transition-colors duration-150 ease-[var(--ease-out)] hover:text-foreground focus-visible:outline-offset-[-2px] data-[state=active]:font-medium data-[state=active]:text-foreground data-[state=active]:after:absolute data-[state=active]:after:inset-x-0 data-[state=active]:after:bottom-0 data-[state=active]:after:h-[1.5px] data-[state=active]:after:bg-foreground md:px-0.5 md:text-left"
+              className="relative whitespace-nowrap rounded-sm px-1 py-2 text-center text-muted transition-colors duration-150 ease-[var(--ease-out)] hover:text-foreground focus-visible:outline-offset-[-2px] data-[state=active]:font-medium data-[state=active]:text-foreground data-[state=active]:after:absolute data-[state=active]:after:inset-x-0 data-[state=active]:after:-bottom-px data-[state=active]:after:h-[1.5px] data-[state=active]:after:bg-foreground md:px-0.5 md:py-2.5 md:text-left"
             >
               {TAB_LABELS[tab]}
             </Tabs.Trigger>
@@ -691,7 +699,7 @@ export default function MeClient({
             collection={bookmarksCollection}
             emptyIcon={
               <Bookmark
-                className="mb-3 h-5 w-5 text-subtle"
+                className="h-5 w-5"
                 strokeWidth={1.75}
                 aria-hidden="true"
               />
@@ -709,7 +717,7 @@ export default function MeClient({
             collection={likesCollection}
             emptyIcon={
               <Heart
-                className="mb-3 h-5 w-5 text-subtle"
+                className="h-5 w-5"
                 strokeWidth={1.75}
                 aria-hidden="true"
               />
@@ -803,7 +811,7 @@ export default function MeClient({
               collection={historyCollection}
               emptyIcon={
                 <History
-                  className="mb-3 h-5 w-5 text-subtle"
+                  className="h-5 w-5"
                   strokeWidth={1.75}
                   aria-hidden="true"
                 />
